@@ -916,6 +916,26 @@ activation or loop turn).
     by replay of a recording, where the clock is input: the repeating
     timer of the note above now prints one line fewer at threshold 1
     every time.
+- **A lineage's id released** (eighteenth step, 2026-11-27). A full
+  collection that cleans the feedback gives the ids of dead lineages
+  out again, and all compiled code was discarded for it: an id it
+  tests may come to name another lineage. The heap now reports which
+  ids it released, and the collection discards the code that names one,
+  by the dependencies of the step before, and what megamorphic sites
+  noted. Over the kernel tests at threshold 1 the 34 releases discard 5
+  methods' code, where they discarded 5.3 thousand; 6.3 thousand
+  compilations, from 8.2 thousand; 22 s. Splay, which collects in full
+  as it runs, goes from 875 to 1020; the other benchmarks are
+  unchanged.
+  - **The test for it** has a method compiled for the instances of a
+    class that then dies, and the first instance of another class take
+    the id: it fails with the invalidation taken out. The agreement
+    checks do not: they passed without it, since nothing in them has a
+    released id reused under code that tests it.
+  - **What the loop looks at.** The interpreter's loop looks for
+    compiled code only when its fast path returns to it (after a
+    collection, among others), not at each activation: a test that
+    wants a method compiled must bring that about.
 - **Next:** the graph and inlining of 7.1, which is where values start
   to live in registers and where a closure that does not escape need
   not be created at all.
@@ -924,8 +944,7 @@ activation or loop turn).
   recompilation makes more of); enclosing objects more than one level
   out at megamorphic sites; compiling on another thread;
   per-loop counters; on-stack replacement as such (entries at every
-  instruction do its work); discarding by dependency when a lineage's
-  id is released; compiled code inside a
+  instruction do its work); compiled code inside a
   callback that the host makes during a turn.
 
 ### 7.2 The back end

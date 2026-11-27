@@ -875,16 +875,57 @@ activation or loop turn).
   interpreted (`TimerTests`, a repeating timer): the build before this
   step does the same, one run in two. Thresholds 1 and 3, which the
   checks compare, have not shown it.
-- **Next:** dependencies for commits (7.6), so that a commit discards
-  what it breaks and no more; then the graph and inlining of 7.1, which
-  is where values start to live in registers and where a closure that
-  does not escape need not be created at all.
+- **Dependencies for commits** (seventeenth step, 2026-11-27; 7.6). A
+  commit discarded all compiled code, all feedback and the lookup
+  cache, and so did the refresh of lineages that follows it.
+  - **A lineage is the dependency.** Everything looked up, learned or
+    compiled is keyed by lineage, and a lineage is its chain of mixins,
+    whichever classes have it. A class given another mixin or
+    superclass gets another lineage; what is known of the old one stays
+    right and is simply no longer met. So refreshing lineages discards
+    nothing; only what is kept by class (the headers of fresh objects)
+    is read again.
+  - **What a commit touches.** Before it forwards the old objects, a
+    commit finds the mixins it touches: a mixin that is one of the old
+    objects, or has a field that is, or a method that is, or a method
+    with a field that is (not a literal: code reads literals as it
+    runs), or whose enclosing mixin is touched, since sends to an
+    implicit receiver look there. The lineages with a touched mixin in
+    their chain are the ones for which what was looked up may be wrong.
+  - **What goes.** Each compiled method records the lineages of the
+    cases its sites were compiled from, and of the enclosing objects on
+    the way to them. A commit discards the code that names a touched
+    lineage, forgets the feedback cases that do, and empties the lookup
+    cache and the table of megamorphic sites, which are cheap to fill.
+    If SmallInteger's or Float's lineage is touched, everything goes as
+    before: every method's arithmetic assumes them.
+  - **Code that is running.** Compiled code is given a token (the
+    discard epoch and its own number) and passes it when it asks
+    whether it may go on after a call; a frame whose code was discarded
+    leaves to the interpreter there, as before for all of them.
+  - Still discarding everything: a write to a frozen method or mixin
+    outside a commit, and the release of a lineage's id by a full
+    collection.
+  - Kernel tests, compiled: 44 s to 23 s at threshold 1 (35 thousand
+    compilations to 8 thousand), 35 s to 17.5 s at threshold 30; 12.5 s
+    interpreted. The 35 commits now discard 2.7 thousand methods' code
+    at threshold 1 where they discarded all of it; the 34 releases of a
+    lineage discard 5.3 thousand. The benchmarks are unchanged.
+  - Compiled runs of the kernel tests are now compared with the
+    interpreter's by test outcomes, as the agreement script does, and
+    by replay of a recording, where the clock is input: the repeating
+    timer of the note above now prints one line fewer at threshold 1
+    every time.
+- **Next:** the graph and inlining of 7.1, which is where values start
+  to live in registers and where a closure that does not escape need
+  not be created at all.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level
   out at megamorphic sites; compiling on another thread;
   per-loop counters; on-stack replacement as such (entries at every
-  instruction do its work); dependencies (7.6); compiled code inside a
+  instruction do its work); discarding by dependency when a lineage's
+  id is released; compiled code inside a
   callback that the host makes during a turn.
 
 ### 7.2 The back end

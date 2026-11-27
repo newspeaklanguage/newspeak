@@ -991,12 +991,47 @@ activation or loop turn).
     to 846, ParserCombinators 57.6 to 60.7; SlotRead and Splay
     unchanged. Kernel tests compiled take as long as before (22 s at
     threshold 1, 17 s at 30); the code is 3 percent smaller.
-- **Next:** sends in the graph. A send is still one instruction on the
-  frame, generated as before. With its receiver and arguments as the
-  graph's values, an accessor, `==` or `at:` need not touch the frame,
-  and inlining (7.1) is a matter of putting the callee's graph in the
-  send's place, its frame's state beside the caller's. That is also
-  where a closure that does not escape need not be created at all.
+- **Sends in the graph** (twentieth step, 2026-11-27). A send whose
+  site has feedback is now a node of the graph, with its receiver and
+  arguments as values, and no longer an instruction on the frame.
+  - **Cases that need no frame** answer a value like any other: a
+    getter, a setter, a method that answers its receiver, `at:`,
+    `at:put:`, `size`, `==`, the bit operations, `quo:` and `rem:`, the
+    Float operations and comparisons, `,`, `numArgs`, `basicNew`,
+    `new:`, and an accessor found in the table of megamorphic sites.
+    The receiver is tested in a register, the answer is passed to the
+    next block in one, and the frame is not touched.
+  - **Cases that call** (an ordinary method, a closure's `value`,
+    `valueWithArguments:`) write the frame just before the call, after
+    the receiver's lineage is tested, then run the code of the earlier
+    steps. So does the helper's case. Once the frame is written, a way
+    out needs no value from a register, so none is kept across a call.
+  - **A send that can only call** (no case answers without the frame)
+    passes nothing on in registers: the next block reads the frame.
+    Without this, what the next block needed was read before the call
+    and again after it.
+  - **The slow side of SmallInteger arithmetic** is such a send too:
+    `+` of two Floats now answers in a register.
+  - **A send starts a block**, so it is an entry as before, and entries
+    from the loop are as many.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays. Two unit
+    tests: the graph of a send by what its case is, and a getter run
+    with the frame's operand slot never written and the helper never
+    called.
+  - **Measured**, runs per second at threshold 100, before and after:
+    Richards 843 to 990, SlotWrite 1003 to 1152, ParserCombinators 60
+    to 67, DeltaBlue 828 to 914, NLRLoop 1600 to 1640. **Two are
+    slower:** ClosureFibonacci 382 to 364 and ClosureDefFibonacci 202
+    to 190. With a closure's `value` on the frame from the start, as it
+    was, ClosureFibonacci is back at 377 but DeltaBlue is at 883, and
+    ClosureDefFibonacci stays at 190; the cause is not found. The others
+    are unchanged. Kernel tests compiled take as long as before.
+- **Next:** inlining (7.1). A send to an ordinary method still pushes
+  the interpreter's frame and calls. With the callee's graph in the
+  send's place, its frame's state beside the caller's at each way out,
+  the frame is pushed only when the code leaves. That is also where a
+  closure that does not escape need not be created at all.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

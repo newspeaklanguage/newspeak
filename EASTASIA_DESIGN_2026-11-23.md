@@ -538,7 +538,8 @@ activation or loop turn).
   stack and the frame the interpreter pushed, in the interpreter's layout.
   Wherever it calls out, the machine state is the interpreter's. **This is
   not yet the compiler of 7.1 and 7.4**: no values live in registers across
-  a call, there are no scope descriptors, and there is no graph of our own.
+  a call, there are no scope descriptors, and (until the nineteenth step,
+  below) there was no graph of our own.
   It is the first step that could be checked against everything section 3
   demands, and inlining can be built on it. **Confirmed** (Gilad,
   2026-11-24) as the base to build on.
@@ -546,8 +547,9 @@ activation or loop turn).
   turn, population queries, the debugger and replay need nothing new.
   Leaving compiled code is a return to the interpreter's loop, which goes
   on at the frame's instruction: that is the uncommon trap. Every reachable
-  instruction is an entry, so the loop enters a compiled method wherever
-  the top frame is; a loop that becomes hot is entered at its next turn.
+  instruction is an entry (fewer since the nineteenth step), so the loop
+  enters a compiled method wherever the top frame is; a loop that becomes
+  hot is entered at its next turn.
 - **In line:** pushes, pops, stores, literals, branches on booleans,
   SmallInteger `+ - < > <= >= =` behind tag and overflow tests, and
   **accessor sends** where the site's feedback has one lineage: a test of
@@ -936,9 +938,65 @@ activation or loop turn).
     compiled code only when its fast path returns to it (after a
     collection, among others), not at each activation: a test that
     wants a method compiled must bring that about.
-- **Next:** the graph and inlining of 7.1, which is where values start
-  to live in registers and where a closure that does not escape need
-  not be created at all.
+- **The graph** (nineteenth step, 2026-11-27). `graph.rs`: a method's
+  bytecode becomes blocks of operations on values, in static single
+  assignment form, and the code is generated from that. It is the
+  first stage of 7.1 in its smallest form, over the interpreter's frames
+  still.
+  - **Values.** A value is the result of an operation, or what a slot of
+    the frame (a local or an operand) held when its block was entered.
+    Every block takes the slots it needs as parameters and every edge
+    into it passes them, so a push, a pop, a store to a local or a `dup`
+    is no operation at all: it only changes which value a slot names.
+  - **Where the frame is needed.** An instruction that may call out (a
+    send that is not SmallInteger arithmetic, an allocation, anything
+    the helper runs) ends its block. It happens on the frame, as before:
+    the code writes the slots to the frame, runs the instruction's code
+    of the earlier steps unchanged, and the next block reads from the
+    frame what it uses. What it calls may move objects or leave to the
+    interpreter, and nothing yet tells the collector about a register.
+    So values live in registers between two such instructions, and no
+    further.
+  - **The state at each way out.** Each point where the code can leave
+    (the slow side of an arithmetic operation, a branch on a
+    non-boolean, an instruction on the frame) carries the instruction
+    and the value of every slot there: what the interpreter's frame must
+    hold. This is the scope descriptor of 7.4 in the graph. Two analyses
+    make it cheap: which slots the frame already holds on entry to a
+    block, whichever way it is entered, so they are not written again;
+    and which slots a block needs, so only those are read and passed.
+  - **In registers now:** pushes, pops, stores, literals, the fourteen
+    SmallInteger operations (operands other than SmallIntegers go to
+    the frame and the site's cases, and the code goes on from the frame
+    at the next instruction), branches on booleans, and returns. A
+    return writes nothing to the dying frame.
+  - **Entries.** The first instruction of each block, where the code
+    reads the frame's slots, and every instruction that happens on the
+    frame, where the frame holds everything. A frame the interpreter
+    stopped at a push between two of those goes on interpreted to the
+    next. Entries from the loop over the kernel tests are as many as
+    before (50 thousand at threshold 1), so little is lost.
+  - **One uncommon trap proper.** A push of a parameter the frame does
+    not have used to call the helper and go on; it now leaves to the
+    interpreter. It is not among the helper's forty most frequent calls
+    over the kernel tests.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays. With the
+    analysis of what the frame holds broken on purpose, they fail. Two
+    unit tests of the graph's shape.
+  - **Measured**, runs per second at threshold 100, before and after:
+    MethodFibonacci 464 to 568, NLRImmediate 3220 to 3830, NLRLoop
+    1300 to 1585, ClosureDefFibonacci 168 to 201, ClosureFibonacci 334
+    to 385, SlotWrite 930 to 1005, DeltaBlue 770 to 820, Richards 790
+    to 846, ParserCombinators 57.6 to 60.7; SlotRead and Splay
+    unchanged. Kernel tests compiled take as long as before (22 s at
+    threshold 1, 17 s at 30); the code is 3 percent smaller.
+- **Next:** sends in the graph. A send is still one instruction on the
+  frame, generated as before. With its receiver and arguments as the
+  graph's values, an accessor, `==` or `at:` need not touch the frame,
+  and inlining (7.1) is a matter of putting the callee's graph in the
+  send's place, its frame's state beside the caller's. That is also
+  where a closure that does not escape need not be created at all.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

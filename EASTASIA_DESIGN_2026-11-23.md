@@ -847,15 +847,38 @@ activation or loop turn).
 - **A fault found on the way.** The native that replaces a method's
   bytecode left the old compiled code and its table entry in place. It
   now discards compiled code, like any other program change.
-- **Program changes are now the worst cost.** The kernel tests, which
-  change the program constantly, take 12 minutes at threshold 30 against
-  13 seconds interpreted: every change discards all code, which is then
-  compiled again. Dependencies (7.6) are the cure; a cheaper first step is
-  to raise the threshold after each discard.
-- **Next:** the helper is no longer where the time goes; discarding
-  less on a program change; then the graph and inlining of 7.1, which is where values start
-  to live in registers and where a closure that does not escape need not
-  be created at all.
+- **Program changes: what is still being built changes nothing**
+  (sixteenth step, 2026-11-26). Every change discarded all compiled
+  code, all feedback and the lookup cache. Counted over the kernel
+  tests at threshold 30 (`EASTASIA_JIT_STATS=1` now says how often code
+  was discarded and why): of 129 thousand compilations, 122 thousand
+  were of code thrown away by `header:` or a slot store on a method or
+  mixin that the Newspeak compiler was still building, which nothing
+  could yet have looked up. Such a change is now ignored. A method or
+  mixin counts as known, and a change to it discards as before, if it
+  is frozen, or lineages are stale, or:
+  - a mixin: it is in a lineage. Lookups read only the mixins of the
+    classes of the objects they meet, and those are all in lineages.
+  - a method: it is among the methods of a mixin in a lineage (a lookup
+    may have read its selector and access, whether or not it found it),
+    or it has run, or looped, or has feedback or compiled code, or a
+    frame is in it.
+  `bytecode:` discards only if the method had compiled code. Kernel
+  tests, compiled: 135 s to 44 s at threshold 1 (155 thousand
+  compilations to 35 thousand), 118 s to 35 s at threshold 30; 12.5 s
+  interpreted. The benchmarks change no program and are unchanged. What
+  still discards, at threshold 30: 35 commits (19 thousand methods'
+  code), 68 refreshes of lineages (2.7 thousand), 34 releases of a
+  lineage (2.3 thousand).
+- **A test whose output depends on the clock.** At threshold 30 the
+  kernel tests sometimes print one timer callback's failure fewer than
+  interpreted (`TimerTests`, a repeating timer): the build before this
+  step does the same, one run in two. Thresholds 1 and 3, which the
+  checks compare, have not shown it.
+- **Next:** dependencies for commits (7.6), so that a commit discards
+  what it breaks and no more; then the graph and inlining of 7.1, which
+  is where values start to live in registers and where a closure that
+  does not escape need not be created at all.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

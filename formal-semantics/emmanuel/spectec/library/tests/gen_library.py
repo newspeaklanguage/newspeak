@@ -158,7 +158,7 @@ roundtrip('lib-sections-roundtrip', W1,
 W2 = ("[\\table. headerRow. cell\\]Act[\\endCell. cell\\]Scenes[\\endCell. endRow\\]\n"
       "[\\row. cell\\]I[\\endCell. cell\\]5[\\endCell. endRow\\]\n[\\endTable\\]")
 def cell(*items, flag='CLOSED'): return simple('cell', 'cell', 'endCell', *items, flag=flag)
-tbl = sub(T(st('table', NIL), [
+tbl = sub(T(st('table', NIL, NIL), [
     simple('headerRow', 'headerRow', 'endRow', cell(run('Act')), cell(run('Scenes'))),
     simple('row', 'row', 'endRow', cell(run('I')), cell(run('5')))], [S('table'), S('endTable')]))
 tree('lib-table', W2, doc(DOCF, [tbl]))
@@ -170,7 +170,7 @@ roundtrip('lib-table-roundtrip', W2,
 W3 = ("[\\table. row. cell\\] x [\\endCell. cell\\] [\\paragraph\\]y[\\endParagraph\\] "
       "[\\endCell. cell\\]x[\\paragraph\\]y[\\endParagraph. endCell. endRow. endTable\\]")
 mixed = T(st('cell'), [run('x'), para(run('y'))], [S('cell'), S('endCell')], 'REJECTED')
-tree('lib-cells', W3, doc(DOCF, [sub(T(st('table', NIL), [simple('row', 'row', 'endRow',
+tree('lib-cells', W3, doc(DOCF, [sub(T(st('table', NIL, NIL), [simple('row', 'row', 'endRow',
     cell(run('x')), cell(para(run('y'))), sub(mixed))], [S('table'), S('endTable')]))]))
 errors('lib-cells-errors', W3, ['(REJECTEDBLOCK %s)' % seq(S('cell'), S('endCell'))],
        ['(REJECTEDBLOCK %s)' % seq(S('cell'), S('endCell'))])
@@ -265,7 +265,7 @@ tree('lib-wrong-closer', W8, doc(DOCF, [para(run('a '), simple('emph', 'emphasis
 
 # Text directly in a table is stray; a section opens only in a document or section.
 W9 = "[\\table\\]oops[\\endTable. quote. section: #intro\\]"
-tree('lib-misplaced', W9, doc(DOCF, [simple('table', 'table', 'endTable', stray('oops')).replace('(STATE "table" eps)', '(STATE "table" (NILV))'),
+tree('lib-misplaced', W9, doc(DOCF, [simple('table', 'table', 'endTable', stray('oops')).replace('(STATE "table" eps)', '(STATE "table" (NILV NILV))'),
                                      simple('quote', 'quote', None, dnu(S('section:', C('#intro'))), flag='UNCLOSED').replace('(STATE "quote" eps)', '(STATE "quote" (NILV))')]))
 errors('lib-misplaced-errors', W9,
        ['(ERRORLEAF %s)' % stray('oops'), '(UNCLOSEDBLOCK %s)' % seq(S('quote')), '(ERRORLEAF (DNU %s))' % S('section:', C('#intro'))],
@@ -400,6 +400,52 @@ errors('lib-notes-anything-errors', WN2, [], [])
 WN3 = ("[\\title: [\\T[\\note\\]t[\\endNote\\]\\]. paragraph\\]a[\\note\\]1[\\endNote\\]b"
        "[\\note\\]2[\\note\\]3[\\endNote. endNote. endParagraph\\]")
 notes('lib-note-numbers', WN3, (FLD(0), INTO(1)), (INTO(1), INTO(1)), (INTO(1), INTO(3)), (INTO(1), INTO(3), INTO(1)))
+
+# Cross-references (eq:lib-ref, eq:lib-numbering, eq:lib-resolve): ref: names
+# a label, as an inline leaf; sections are numbered by position, figures and
+# tables by counters of their own, in document order; a ref resolves to the
+# first block with its label, or does not resolve. A table has a caption.
+CONST.update({"#tab": 1020, "#nowhere": 1021})
+extra_defs.append('def $const(1020) = STRV (%s)' % chars('tab'))
+extra_defs.append('def $const(1021) = STRV (%s)' % chars('nowhere'))
+def target(kind, nums, label, *steps):
+    return '(TARGET "%s" (%s) %s %s)' % (kind, ' '.join(str(n) for n in nums), label, path(*steps))
+def targets(name, src, *ts):
+    register(src); rel(name, 'LibTargets', '(HOSTSTATE 0, %s)' % chars(src), ' '.join(ts) if ts else 'eps')
+def resolved(steps, t): return '(RESOLVED %s %s)' % (path(*steps), t)
+def unresolved(steps, label): return '(UNRESOLVED %s %s)' % (path(*steps), label)
+def refs(name, src, *rs):
+    register(src); rel(name, 'LibRefs', '(HOSTSTATE 0, %s)' % chars(src), ' '.join(rs) if rs else 'eps')
+s_ref = S('ref:', C('#fig'))
+WR1 = "[\\paragraph\\]See [\\ref: #fig\\].[\\endParagraph\\]"
+tree('lib-ref', WR1, doc(DOCF, [para(run('See '), leafb(s_ref, st('ref', sym('fig'))), run('.'))]))
+WR2 = "[\\paragraph\\]x[\\ref: nil\\][\\endParagraph\\]"
+tree('lib-ref-refused', WR2, doc(DOCF, [para(run('x'), refused(S('ref:', C('nil'))))]))
+WR3 = "[\\table. caption: [\\T\\]. label: #tab. row. cell\\]x[\\endCell. endRow. endTable\\]"
+s_tcap, s_tlab = S('caption:', LIT(FIN('T'))), S('label:', C('#tab'))
+tree('lib-table-caption', WR3, doc(DOCF, [sub(T(st('table', inline('T'), sym('tab')),
+    [mut(s_tcap), mut(s_tlab), simple('row', 'row', 'endRow', cell(run('x')))],
+    [S('table'), s_tcap, s_tlab, S('endTable')]))]))
+WR4 = ("[\\section: [\\A\\]. figure. caption: [\\F\\]. endFigure. section: [\\B\\]. label: #intro. "
+       "table. label: #tab. endTable. endSection. endSection. section: [\\C\\]. figure. label: #fig. "
+       "endFigure. endSection\\]")
+targets('lib-numbering', WR4,
+        target('section', [1], NIL, INTO(0)),
+        target('figure', [1], NIL, INTO(0), INTO(0)),
+        target('section', [1, 1], sym('intro'), INTO(0), INTO(1)),
+        target('table', [1], sym('tab'), INTO(0), INTO(1), INTO(1)),
+        target('section', [2], NIL, INTO(1)),
+        target('figure', [2], sym('fig'), INTO(1), INTO(0)))
+WR5 = ("[\\section: [\\A\\]. label: #intro. paragraph\\]See [\\ref: #fig\\], [\\ref: #intro\\] and "
+       "[\\ref: #nowhere\\].[\\endParagraph. figure. label: #fig. endFigure. endSection\\]")
+refs('lib-refs', WR5,
+     resolved((INTO(0), INTO(1), INTO(1)), target('figure', [1], sym('fig'), INTO(0), INTO(2))),
+     resolved((INTO(0), INTO(1), INTO(3)), target('section', [1], sym('intro'), INTO(0))),
+     unresolved((INTO(0), INTO(1), INTO(5)), sym('nowhere')))
+WR6 = ("[\\paragraph\\][\\ref: #fig\\][\\endParagraph. figure. label: #fig. endFigure. "
+       "figure. label: #fig. endFigure\\]")
+refs('lib-refs-first-label', WR6,
+     resolved((INTO(0), INTO(0)), target('figure', [1], sym('fig'), INTO(1))))
 
 rows.append('# Editing (Section 7).')
 emph_all = simple('emph', 'emphasis', 'endEmphasis', run('all'))

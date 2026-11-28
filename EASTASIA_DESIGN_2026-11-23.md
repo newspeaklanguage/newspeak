@@ -1119,11 +1119,63 @@ activation or loop turn).
   - **Measured**, runs per second at threshold 100, before and after:
     DeltaBlue 1130 to 1170, Richards 1035 to 1070, NLRImmediate 3880
     to 4035; the others unchanged.
-- **Next:** more of the same. The callee inlined in turn, and the
-  frame kept from an inlined method's first call to its return; a
-  closure passed to an inlined method and called there, which then
-  need not be created; the two closure benchmarks that got slower in
-  the twentieth step.
+- **Inlining in inlined methods** (twenty-third step, 2026-11-28). A
+  send in an inlined method may have a method inlined in turn.
+  - **Why.** The limit of one calling send was explained wrongly in
+    the step before. Not rewriting the frame on a method's later calls
+    changed nothing. What cost was this: a method compiled on its own
+    has its small callees inlined; inlined itself, one level deep, it
+    called them. One call saved, two made.
+  - **How deep.** Three methods, and never a method into itself or
+    into one it is inlined in. The methods offered are those the
+    method's sites call, then those their sites call, 8 in all; the
+    sends nearest the method compiled are tried first; 16 inlined at
+    most.
+  - **Frames.** Where code in a method inlined two deep leaves, calls,
+    or sends through the helper, the frames of both inlined methods
+    are pushed, the outer at the instruction after its send. Coming
+    back from a call takes them all off, if none has been taken hold
+    of and the code of each is still in the table.
+  - **The limit is now two sends that call** in an inlined method.
+    With one, the code is 1.5 MB for the benchmarks; with two, 1.8 MB
+    and DeltaBlue 4% faster again; with no limit 2.5 MB and nothing
+    gained.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays; 3,450
+    methods inlined at threshold 1. With only one frame taken off
+    after a call from a method inlined two deep, the outcomes differ
+    and the replay fails. Two unit tests: a method inlined in an
+    inlined method that touches no frame, and one that leaves, with
+    both frames checked.
+  - **Measured**, runs per second at threshold 100, before and after:
+    DeltaBlue 1155 to 1210, Splay 1095 to 1130, Richards 1075 to 1090;
+    the others unchanged.
+- **Shared locals in the graph** (twenty-fourth step, 2026-11-28). A
+  local that closures share is kept in an Array, and reading or
+  writing it was an instruction that happened on the frame: every
+  value was written to the stack before it and read back after. It is
+  now an operation on values: the Array is tested and the element read
+  or written (with the write barrier) in line; an Array that is not as
+  expected leaves to the interpreter.
+  - This is what made ClosureFibonacci slower in the twentieth step:
+    its closure reads the variable it is stored in before each of its
+    two calls, and each read split the code around it.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, and
+    the replay. A unit test reads a shared local without the frame,
+    and leaves on an Array too short. With the write barrier left out
+    the kernel tests pass all the same; what fails is the kernel tests
+    compiled at threshold 1 with a collection every 997 allocations
+    and the heap verified (an old Array refers to a young object, its
+    card clean). That run was not among the checks, and now is.
+  - **Measured**, runs per second at threshold 100: ClosureFibonacci
+    360 to 381 (382 before the twentieth step), ParserCombinators 74
+    to 76; the others unchanged, ClosureDefFibonacci among them.
+- **Next:** the closure call itself (a dozen tests, a loop to copy
+  what the closure holds, entry through the method's table of
+  entries): what a site saw called could be recorded as it is for
+  methods; a closure passed to an inlined method and called there,
+  which then need not be created; choosing what to inline by how
+  often a send runs, not by the order of the sends.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

@@ -1027,11 +1027,64 @@ activation or loop turn).
     was, ClosureFibonacci is back at 377 but DeltaBlue is at 883, and
     ClosureDefFibonacci stays at 190; the cause is not found. The others
     are unchanged. Kernel tests compiled take as long as before.
-- **Next:** inlining (7.1). A send to an ordinary method still pushes
-  the interpreter's frame and calls. With the callee's graph in the
-  send's place, its frame's state beside the caller's at each way out,
-  the frame is pushed only when the code leaves. That is also where a
-  closure that does not escape need not be created at all.
+- **Inlining** (twenty-first step, 2026-11-27). Where a send's case
+  calls a small method that itself needs no frame, the method's blocks
+  are in the caller's graph and the send goes to them. No frame is
+  pushed and nothing is called.
+  - **Which methods.** An ordinary method of at most 64 bytes of code,
+    called for the receiver itself (not an enclosing object), whose own
+    sites have feedback and none is megamorphic, and which the graph can
+    hold without a frame: pushes, stores, SmallInteger arithmetic,
+    branches forward, returns, and sends with a case that answers
+    without the frame (an accessor, a native in line). No closure, no
+    loop, no instruction of the helper's, no send that only calls. One
+    level: nothing is inlined into an inlined method. At most 8 methods
+    offered and 16 inlined into one.
+  - **Slots.** The method's slots follow the caller's, where the
+    interpreter would have them: the receiver (in place, or put below
+    the arguments for a send to the frame's receiver), the arguments,
+    its locals, its operands. Its parameters and its receiver are the
+    caller's values; its returns are edges to the block after the send,
+    the answer where the receiver was. What the caller needs after the
+    send stays in registers through the method.
+  - **What the send still does:** it tests that the method's code is in
+    the table of targets (its literals and mixin are read from there)
+    and that a frame would fit, and takes the frame's serial number, so
+    that every later frame has the number the interpreter would give it.
+  - **Leaving (the uncommon trap of 7.4).** Each way out inside the
+    method (operands that are not SmallIntegers, a receiver no case is
+    for, a case that calls, no room to allocate) writes the stack, then
+    pushes the method's frame as the interpreter would have at the send:
+    the serial number taken then, the caller's frame at the instruction
+    after the send, this one at the instruction that leaves. The helper
+    runs that instruction and the code does not go on; the loop enters
+    the method's own compiled code at its next entry.
+  - **Leaving too often.** Each trap counts against the compiled method
+    it happened in. At 100, that method's code is discarded and it is
+    compiled again with nothing inlined. (By site, and with the new
+    feedback, would be finer.)
+  - **Dependencies:** the lineages of the inlined method's sites are
+    the caller's too.
+  - **A fault found on the way.** A method the code generator gave up
+    on halfway left Cranelift's builder in a state that broke the next
+    compilation. It never gave up halfway before; the builder is now
+    made anew when it does.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays; 550
+    methods inlined at threshold 1, which leave 2 thousand times. With
+    the serial number not taken, the replay fails at a checkpoint (the
+    outcomes alone do not show it). Two unit tests run an inlined
+    method: one that never touches the stack or the frames, and one
+    that leaves, with every field of the frame it pushes checked.
+  - **Measured**, runs per second at threshold 100, before and after:
+    DeltaBlue 920 to 1120, ParserCombinators 67 to 72, Splay 1070 to
+    1110, Richards 990 to 1020; the others unchanged. Kernel tests
+    compiled take as long as before.
+- **Next:** more of the same. Methods that call (their frames pushed
+  when the call happens, or the callee inlined in turn); a closure
+  passed to an inlined method and called there, which then need not be
+  created; the two closure benchmarks that got slower in the twentieth
+  step.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

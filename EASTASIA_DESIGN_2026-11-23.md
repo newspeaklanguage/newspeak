@@ -1080,11 +1080,50 @@ activation or loop turn).
     DeltaBlue 920 to 1120, ParserCombinators 67 to 72, Splay 1070 to
     1110, Richards 990 to 1020; the others unchanged. Kernel tests
     compiled take as long as before.
-- **Next:** more of the same. Methods that call (their frames pushed
-  when the call happens, or the callee inlined in turn); a closure
-  passed to an inlined method and called there, which then need not be
-  created; the two closure benchmarks that got slower in the twentieth
-  step.
+- **Inlined methods that call** (twenty-second step, 2026-11-28). An
+  inlined method may now hold a send whose case calls a method or a
+  closure.
+  - **The call.** The stack is written, the inlined method's frame is
+    pushed as the interpreter would have pushed it (the serial number
+    it took when the code went to it), and the call is made from that
+    frame exactly as from the frame compiled: the same guards, the same
+    callee frame, the same handling of a callee that leaves or returns
+    non-locally. If the call cannot be made (no compiled code, no
+    room), the frame compiled is the top one again and the send goes
+    the slow way.
+  - **Coming back.** The call returned: the inlined method's frame is
+    taken off again, and the code goes on in the method's next block
+    from what the stack holds, as a block of the method compiled does
+    after a call. If something took hold of the frame meanwhile (it
+    has an activation) or the method's code is gone from the table,
+    the frame stays and the interpreter goes on in it.
+  - **The slow way no longer leaves.** A send in an inlined method
+    that no case covers used to leave to the interpreter for good.
+    Now the method's frame is pushed, the helper runs the send in it,
+    and if the helper lets the code go on, the frame is taken off and
+    the code goes on. Only a branch on a non-boolean still leaves, and
+    only that counts against the method.
+  - **At most one send that calls** in an inlined method. Each such
+    send pushes the method's frame, so with two, calling the method
+    costs less: with no limit DeltaBlue was 7% slower and the code
+    three quarters larger; with one it is faster. (Keeping the frame
+    pushed from the first call to the return would lift the limit.)
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays; 2,500
+    methods inlined at threshold 1 (550 before), none of which leaves.
+    With the stack read from the wrong frame after the call, the
+    outcomes differ and the replay fails. A unit test runs an inlined
+    method that calls a compiled one and checks both frames. Not
+    exercised by any test: the frame taken hold of during the call
+    (removing that check changes no outcome).
+  - **Measured**, runs per second at threshold 100, before and after:
+    DeltaBlue 1130 to 1170, Richards 1035 to 1070, NLRImmediate 3880
+    to 4035; the others unchanged.
+- **Next:** more of the same. The callee inlined in turn, and the
+  frame kept from an inlined method's first call to its return; a
+  closure passed to an inlined method and called there, which then
+  need not be created; the two closure benchmarks that got slower in
+  the twentieth step.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

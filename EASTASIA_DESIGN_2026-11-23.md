@@ -1260,10 +1260,78 @@ activation or loop turn).
   - **Measured**, runs per second at threshold 100, before and after:
     NLRImmediate 4000 to 8300, NLRLoop 1675 to 3335; the others
     unchanged.
-- **Next:** why Splay lost a little in the twenty-fifth step; choosing
-  what to inline by how often a send runs, not by the order of the
-  sends; closures made in an inlined method (a method that makes one
-  is not inlined at all yet).
+- **Tried and not kept (2026-11-28): sends that have not run, in
+  inlined methods.** Counted first, why a method offered for inlining
+  is turned down: it makes a closure (60 times in the benchmarks, 293
+  in the kernel tests); a send in it has no feedback, typically a
+  branch for an error (some 60 and 900); it has more than two sends
+  that call (some 100 and 150); it has a loop with a send that calls
+  (16 and 121). A send without feedback was then given to the helper
+  in the inlined method's frame, counted, the code compiled again
+  after a hundred. Right (kernel tests and replay at the three
+  thresholds), and twice as many methods inlined, but nothing gained:
+  no benchmark faster, NLRLoop 10% slower, the benchmarks' code 2.9 MB
+  for 2.2, the kernel tests at threshold 1 29 s for 25. Code compiled
+  early has many sends that have only not run yet. Taken out.
+- **Closures made by inlined methods** (twenty-seventh step,
+  2026-11-28). A method that makes a closure may be inlined, and so
+  may a closure's body that makes one.
+  - **Making it.** The inlined scope's frame is written (not pushed),
+    and the closure is made in line as in the method compiled: the
+    frame's activation first, if it has none, then the closure, which
+    lands on the stack; the code goes on from the stack. With no room
+    in the nursery the frame is pushed and the helper makes it.
+  - **The activation.** A scope's frame may now have an activation of
+    the code's own making. So a frame with one is taken off after a
+    call all the same, and when the scope returns, by a return or a
+    non-local return through it, a written frame's activation is told
+    the frame is gone. (For a scope that makes no closure, an
+    activation still means something took hold of the frame, and the
+    frames stay.)
+  - **Known, with its maker.** What a slot is known to hold is now the
+    scope that made the closure and the instruction. The body is
+    inlined only where that scope is still running; its code and
+    receiver are those of the scope's method (its *home*: the scope
+    itself, or for a body, the home of the scope that made it). A
+    non-local return in such a body is a return from the home: an edge
+    to the block after the home's send, the frames between checked as
+    before.
+  - **Alone it lost.** With only the making, NLRImmediate was 73%
+    slower and Richards 20%: the method was inlined, its closure no
+    longer known, the body called. The two belong together.
+  - **Two faults of speed found by it**, both right in what they did.
+    (1) A non-local return made by called code, down to a frame this
+    code had pushed for an inlined scope, was passed on to this code's
+    caller as if the frame compiled were gone; the frames were right,
+    so the interpreter went on correctly, but every frame of a deep
+    recursion was then entered from the loop one at a time (17 million
+    entries from the loop in the benchmarks, for 90 thousand). The
+    code now sees which of its frames the return came down to, and
+    goes on after that scope's send. (2) What an inlined method's site
+    learns after the method it is inlined in was compiled never
+    reached that code: only the inlined method's own code was marked.
+    One send of DeltaBlue's went to the helper 565 thousand times. A
+    helper send from an inlined scope is now counted against the code
+    it is in; at a thousand the code is compiled again (three times,
+    then with nothing inlined).
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, the
+    replay, and the kernel tests compiled under collector stress with
+    the heap verified; 380 bodies inlined at threshold 1 (250 before).
+    With the wrong start stored in a closure made in line, or nil
+    answered by a return to an inlined home, outcomes differ and the
+    replay fails. A unit test builds the graph of a method inlined
+    that makes a closure whose body returns non-locally, and compiles
+    it; nothing runs a closure made in line outside the kernel tests.
+  - **Measured**, runs per second at threshold 100, before and after
+    (three runs each): NLRImmediate 8300 to 10060, NLRLoop 3330 to
+    3760, ParserCombinators 79 to 82, Richards 1390 to 1436; DeltaBlue
+    1392 to 1376, ClosureDefFibonacci 290 to 282, Splay 1134 to 1087
+    (not looked into; Splay varies by as much between runs). The
+    benchmarks' code is 2.7 MB (2.2 MB before).
+- **Next:** why Splay and ClosureDefFibonacci lost a little; the size
+  of the code (2.7 MB for the benchmarks, 1.0 MB before inlining):
+  choosing what to inline by how often a send runs, not by the order
+  of the sends.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

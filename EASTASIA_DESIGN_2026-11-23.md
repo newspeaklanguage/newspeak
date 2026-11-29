@@ -1226,10 +1226,44 @@ activation or loop turn).
     1245 to 1410, ClosureFibonacci 390 to 405; NLRImmediate 4130 to
     4020 and Splay about 3% slower (not looked into); the others
     unchanged. The benchmarks' code is 2.2 MB (1.8 MB before).
-- **Next:** not making the closure at all where every use of it is an
-  inlined call; bodies that return non-locally; why NLRImmediate and
-  Splay lost a little; choosing what to inline by how often a send
-  runs, not by the order of the sends.
+- **Put off (2026-11-28): not making the closure at all** where every
+  use of it is an inlined call. The allocation counter is the clock of
+  safepoints, collections and checkpoints, so a closure never made
+  would still have to count, and so would the activation the
+  interpreter makes with a frame's first closure (once: a later
+  closure of the same frame must not count it again); leaving the code
+  would have to make both without counting. Identity hashes are not
+  touched: they come from another counter, at first request. Workable,
+  but it says what the counter means, and the gain is not measured
+  (the closure is made once per call of the outer method, not once
+  per turn of the loop). To be taken up again later.
+- **Non-local returns in inlined bodies** (twenty-sixth step,
+  2026-11-28). A closure's body that returns non-locally is inlined
+  too, and its return is a return from the frame compiled.
+  - **Why that is the home.** The closure was made by an instruction
+    of the method compiled, in this frame. If the frame is a method's
+    (it holds no closure), it is the closure's home, alive, and nothing
+    is between but inlined methods and bodies. The code tests that,
+    and that no inlined method between is one a return may not pass:
+    `ensure:`, a simulation root (by role or by the mark on the
+    method, read when the return happens), the callback dispatch.
+    Anything else: the frames are pushed and the interpreter returns.
+  - **32 scopes inlined into a method**, not 16: with more bodies
+    inlined, 16 ran out and DeltaBlue lost 4%.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, the
+    replay, and the kernel tests compiled under collector stress with
+    the heap verified. With nil answered instead of the value, the
+    outcomes differ and the replay fails. A unit test returns from a
+    method's frame, and leaves from a closure's. Not exercised by the
+    kernel tests: the frame compiled being a closure's (without that
+    test nothing changes).
+  - **Measured**, runs per second at threshold 100, before and after:
+    NLRImmediate 4000 to 8300, NLRLoop 1675 to 3335; the others
+    unchanged.
+- **Next:** why Splay lost a little in the twenty-fifth step; choosing
+  what to inline by how often a send runs, not by the order of the
+  sends; closures made in an inlined method (a method that makes one
+  is not inlined at all yet).
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

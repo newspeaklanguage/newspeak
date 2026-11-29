@@ -1328,10 +1328,51 @@ activation or loop turn).
     1392 to 1376, ClosureDefFibonacci 290 to 282, Splay 1134 to 1087
     (not looked into; Splay varies by as much between runs). The
     benchmarks' code is 2.7 MB (2.2 MB before).
-- **Next:** why Splay and ClosureDefFibonacci lost a little; the size
-  of the code (2.7 MB for the benchmarks, 1.0 MB before inlining):
-  choosing what to inline by how often a send runs, not by the order
-  of the sends.
+- **What the twenty-seventh step cost, found and mostly given back**
+  (twenty-eighth step, 2026-11-28). Measured with the builds
+  interleaved, four rounds, medians: a run of one build after another
+  differs by 2 to 4% from the same build run an hour later, which is
+  the size of what was looked for.
+  - **Not the cause:** counting the helper's sends in inlined scopes
+    (with it off: the same numbers, and 796 thousand sends to the
+    interpreter for 8 thousand).
+  - **The check after a call for a non-local return come down to an
+    inlined frame.** It is generated after every call made from an
+    inlined scope, one test for each scope in the chain, each with a
+    way back into the code; it hardly ever runs, and cost Splay 3% and
+    ClosureDefFibonacci 1% all the same (marking it cold changed
+    nothing: it is the ways back in that cost). Only a frame that made
+    a closure is a home to return to, so the test is now generated
+    only for a scope whose code makes one (for the frame compiled: if
+    the code compiled does). A frame something else took hold of can
+    be a home too; the return is then passed on as before the
+    twenty-seventh step, and the interpreter goes on, rightly.
+  - **A method that makes a closure, inlined where the closure's body
+    is not.** Its frame is written for the closure as a call would
+    push it, so nothing is saved, and it takes one of the scopes a
+    graph may have. Such a method is now inlined, what its sends call
+    inlined at once (as for a method with a loop), and taken out again
+    if no body of a closure it makes was inlined. The benchmarks' code
+    is 2.5 MB (2.7 MB).
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, the
+    replay, the kernel tests compiled under collector stress with the
+    heap verified. Without the rule, a unit test of a method that
+    answers the closure it makes fails (two scopes for one); with the
+    test for a landing never generated, the benchmarks enter code from
+    the loop 17.9 million times for 93 thousand.
+  - **Measured**, runs per second at threshold 100; step 26, step 27,
+    now: DeltaBlue 1384, 1366, 1433; Splay 1103, 1022, 1074;
+    ClosureDefFibonacci 286, 278, 278; ParserCombinators 78, 82, 80;
+    NLRImmediate 8201, 9932, 9940; NLRLoop 3310, 3712, 3686; Richards
+    1370, 1417, 1412; the others the same within 1%.
+  - **Left:** Splay 3% and ClosureDefFibonacci 3% under step 26.
+    ClosureDefFibonacci's `fib:` makes a closure and calls it, the
+    body inlined, and the body's two sends of `fib:` each carry the
+    test for a landing on `fib:`'s frame: that is the case the test is
+    for. Not making the closure at all (put off) would take it away.
+- **Next:** the size of the code (2.5 MB for the benchmarks, 1.0 MB
+  before inlining): choosing what to inline by how often a send runs,
+  not by the order of the sends.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

@@ -1170,12 +1170,66 @@ activation or loop turn).
   - **Measured**, runs per second at threshold 100: ClosureFibonacci
     360 to 381 (382 before the twentieth step), ParserCombinators 74
     to 76; the others unchanged, ClosureDefFibonacci among them.
-- **Next:** the closure call itself (a dozen tests, a loop to copy
-  what the closure holds, entry through the method's table of
-  entries): what a site saw called could be recorded as it is for
-  methods; a closure passed to an inlined method and called there,
-  which then need not be created; choosing what to inline by how
-  often a send runs, not by the order of the sends.
+- **Closures' bodies inlined** (twenty-fifth step, 2026-11-28). Where
+  a send of `value` has as its receiver a closure that the method
+  compiled made, the closure's body is inlined at the send. Nothing is
+  tested and nothing recorded by the interpreter: which closure it is
+  follows from the bytecode.
+  - **Why not what the site saw.** Recording the closure a site called
+    would have saved three loads of some fifty instructions, and said
+    nothing where it matters: in `do:` every caller passes another
+    closure. Inlined into its caller, `do:` is called with a closure the
+    caller made a few instructions before.
+  - **Known closures.** For each block, the slots that hold a closure
+    made by a given instruction of the method compiled, whichever way
+    the block is reached: by an edge, or from the frame after an
+    instruction that happened there (which changes no slot below its
+    operands). This is a fact about the bytecode, so it holds for a
+    frame the interpreter ran to that point too. An inlined method's
+    parameters are the caller's values, so the knowledge goes into it.
+    Counted before anything was built: of the sends of `value` in
+    inlined methods in the kernel tests, 290 of 293 have such a
+    receiver.
+  - **The body as a scope.** Its code is the method compiled's, from
+    the closure's start to its end; its receiver that method's; the
+    slot of the send's receiver holds the closure; its first locals are
+    the values the closure holds, read from it in the body's first
+    block. Not inlined: a body that returns non-locally, makes a
+    closure, or jumps back to its start. Where it leaves or calls, the
+    frame pushed is a closure's: the method, literals, mixin and
+    receiver of the frame compiled, and the closure.
+  - **Loops in inlined methods** are now allowed, on one condition: no
+    send of the method's own may call. What its sends call is inlined
+    at once, closures' bodies first, and if a send still calls, the
+    method is not inlined. (Without the condition NLRLoop was 21%
+    slower: the loop was inlined, the body, which returns non-locally,
+    was not, and every turn called it from pushed frames.)
+  - **An inlined scope's frame is written once.** A scope's frame,
+    taken off after a call, stays as it was: nothing else is pushed
+    there while the scope runs, and whatever moves objects or the
+    frames happens while it is on. So a flag per scope, cleared when
+    the code goes to the scope, says whether the frame is written, and
+    later calls only say where it goes on. Richards went from 1280 to
+    1385 by this alone.
+  - **Four deep**, not three. A body inlined in a loop's method is two
+    deep before any send of its own, and at three its callees were
+    called again: DeltaBlue 1120 at three, 1400 at four (the lesson of
+    the twenty-third step, again).
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, the
+    replay, and the kernel tests compiled under collector stress with
+    the heap verified; some 230 bodies inlined at threshold 1. With the
+    flag not cleared, or the wrong held value read, outcomes differ and
+    the replay fails. Two unit tests: a body inlined that touches no
+    frame, and one that leaves, with the closure's frame checked.
+  - **Measured**, runs per second at threshold 100, before and after:
+    ClosureDefFibonacci 192 to 291, Richards 1130 to 1400, DeltaBlue
+    1245 to 1410, ClosureFibonacci 390 to 405; NLRImmediate 4130 to
+    4020 and Splay about 3% slower (not looked into); the others
+    unchanged. The benchmarks' code is 2.2 MB (1.8 MB before).
+- **Next:** not making the closure at all where every use of it is an
+  inlined call; bodies that return non-locally; why NLRImmediate and
+  Splay lost a little; choosing what to inline by how often a send
+  runs, not by the order of the sends.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

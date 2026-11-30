@@ -1370,9 +1370,146 @@ activation or loop turn).
     body inlined, and the body's two sends of `fib:` each carry the
     test for a landing on `fib:`'s frame: that is the case the test is
     for. Not making the closure at all (put off) would take it away.
-- **Next:** the size of the code (2.5 MB for the benchmarks, 1.0 MB
-  before inlining): choosing what to inline by how often a send runs,
-  not by the order of the sends.
+- **Looked at and not built (2026-11-29): choosing what to inline by
+  how often a send runs.** A site keeps no count, so this needs one
+  the interpreter adds to at every send. Measured first what it could
+  give, with the limit on a graph's scopes varied. The limit of 32 is
+  hardly ever reached: 654 scopes inlined in the benchmarks at 32, 656
+  at 128, 646 at 16. So nearly everything that may be inlined is, and
+  no order of choosing changes what is chosen. Speed: only DeltaBlue
+  cares about the limit at all (1149 runs per second at 4, 1382 at 8,
+  1448 at 32, 1441 at 128); the others are the same within noise from
+  4 to 128. Size: 2.2 MB at 8, 2.5 MB at 32, so the size is not from
+  how many are inlined either, but from what each inlined send and
+  each call in an inlined scope carries (the frame record, the ways
+  out). Counting sends would pay only for leaving cold sends out to
+  save code, and nothing measured says the code's size costs speed.
+- **Looked at and not built (2026-11-29): enclosing objects more than
+  one level out at megamorphic sites.** Counted first what the helper
+  is called for in the benchmarks, now 2.4 million calls. No send of
+  that kind is among them: the one megamorphic entry is 5 thousand
+  sends of `==` at one site. (The 62 thousand megamorphic sends
+  counted before the twenty-eighth step were in a closure-making
+  method then inlined, and are gone.) What the helper is called for:
+  a native that turns a number into a string, 1.1 million times, and
+  one that copies a range of an Array, 0.5 million (both Splay's:
+  its keys and payloads); a method's native tried at its first
+  instruction (bytecode 255), 0.4 million over a few methods; the
+  clock the benchmarks' own loop reads, 70 thousand. Natives, that
+  is, which the code does not do itself and does not call either.
+- **Looked at and not built (2026-11-29): natives called from the
+  code, not through the helper.** Timed in the helper, nested calls
+  taken out: 3.06 million calls that ran a native took 698 ms, the
+  natives themselves 457 ms of it. So the helper costs about 80 ns a
+  call, 0.24 s of the benchmarks' 39 s; at most 4% of Splay if it all
+  went, and nothing elsewhere.
+- **Found by it (2026-11-29): the compiler makes the recorded IDE
+  session slower.** Replaying `target/ide/session.eurl` (1344 events)
+  takes 1.50 s interpreted; compiled, 7.1 s at threshold 5, 4.9 s at
+  100, 2.8 s at 1000, 1.8 s at 10000. At 100: 977 methods compiled to
+  8.0 MB, and of 3.6 s spent compiling, Cranelift takes 3.43 s, the
+  graph 0.06 s, generating its input 0.14 s. With Cranelift's
+  optimisation off it takes 2.58 s, the code the same size: it is the
+  size of what it is given. A method's median is 14 bytecodes, 14
+  blocks, 3.5 KB of code; over all, 204 bytes of code for a byte of
+  bytecode, 3.5 ms a method. (A method of 21 bytecodes with nothing
+  inlined: 3.2 KB.) The benchmarks never showed it: 238 methods, under
+  a second in 39. A replay now prints the compiler's statistics
+  (`EASTASIA_JIT_STATS`).
+- **What a method costs to compile: measured, and the first cuts**
+  (twenty-ninth step, 2026-11-29). The session at threshold 100.
+  - **Cranelift's own times:** allocating registers 1.11 s, checking
+    what it is given 1.01 s, its optimisations 0.47 s, the rest under
+    0.1 s each. The check is on unless switched off, and is now off
+    but in the unit tests: 3.45 s to 2.27 s.
+  - **What it is given:** 309 thousand blocks and 2.04 million
+    instructions for 977 methods; 316 blocks and 2100 instructions a
+    method, whose median is 14 bytecodes.
+  - **Whose instructions they are** (counted where they are
+    generated, of 1.83 million with the two cuts below in): writing an
+    inlined method's frame record 377 thousand (7615 times, 50 each);
+    coming back to an inlined method after a call or the helper 289
+    thousand (9545 times, 30 each); a call in line 247 thousand (3964
+    times, 62 each); a send's cases 271 thousand (11083 sites); the
+    blocks' own values 120 thousand; the helper's calls 99 thousand;
+    the test for a landing 55 thousand; the rest under 51 thousand
+    each. A send in an inlined method carries 80 instructions for its
+    slow side alone, which is where the record and the coming back
+    are nearly always: 36% of everything.
+  - **Two cuts tried and not kept.** One table for the entries, where
+    there are several with comparisons to choose between them; and
+    after the helper ran an instruction for the frame compiled, the
+    code entered again through the table with the instruction to go
+    on at, so that the frame's addresses are read in one place and
+    not after every such call. 2.04 to 1.83 million instructions, 309
+    to 280 thousand blocks, and Cranelift only 2.27 s to 2.22 s; and
+    the benchmarks paid for it where the helper is called most
+    (DeltaBlue 1474 to 1338 runs per second, Splay 1169 to 1113,
+    ClosureFibonacci 404 to 390; NLRLoop 3709 to 4008). Correct
+    (kernel tests at the three thresholds, the replay, under stress).
+  - **Where that leaves the session,** with the check off and the
+    code as it was: 4.67 s to 3.55 s at threshold 100, 2.69 s to
+    2.23 s at 1000; 1.50 s interpreted.
+  - **What compiled code can give this session at all.** Time less
+    time compiling: 1.19 s at threshold 100, 1.30 s at 1000, 1.44 s at
+    10000 (122 methods), against 1.50 s. A fifth at the very most,
+    were compiling free. Half of the interpreted session is the
+    interpreter's loop; a tenth and more is the replay writing images
+    for its checkpoints; the rest natives, allocation, collection. And
+    at threshold 100 the code calls the helper 2.8 million times.
+  - **Checked.** The code generated is the same to the byte (the
+    benchmarks' 2.52 MB): unit tests (Cranelift checking), kernel
+    tests compiled at thresholds 1 and 30, the session's replay at
+    thresholds 100 and 1000.
+- **The helper writes an inlined method's frames** (thirtieth step,
+  2026-11-29). Counted first, in the session: of the instructions
+  that write the frames and come back, three quarters are where an
+  inlined method goes to the helper (493 thousand, 5980 places: 5442
+  that go on, 538 that leave) and a quarter where it calls in line
+  (132 thousand, 1566 places). The first is the cold one, and is now
+  the runtime's.
+  - **The code** stores each frame's serial number where the frame
+    would be, and calls the helper with where a table is and which
+    frames are written already; then, if the helper lets it, reads
+    the frame's addresses and goes on. About 20 instructions for 90.
+  - **The table** (`Pushed`, one row for each frame of a scope and
+    of those it is inlined in) says what does not depend on the run:
+    where the frame below goes on, the slots of its receiver and its
+    first local, its arguments, whose method it runs, whether it is
+    a closure's body, and what must hold for it to be taken off
+    again. The receivers are read from the stack, which the code has
+    written by then. The tables live as long as the code: retired and
+    freed with it.
+  - **The runtime** (`push_inlined`, `pop_inlined`; the helper is
+    `Trap`) writes the frames, runs the instruction, and takes them
+    off again unless the code of one is gone or something took hold
+    of one; then it runs the next instruction too and the code
+    leaves, as the code did for itself before.
+  - **Which frames stay written.** Saying after the helper that every
+    frame is written cost Richards 8% (1431 to 1313 runs per second)
+    and NLRLoop a tenth, with the helper itself 44 ms of the 39 s:
+    it is what the code carries for it. Found by taking the change
+    apart with switches, after the position of the code in memory was
+    ruled out. Now only a frame whose scope makes a closure is said
+    to be written, since it may have an activation by now; any other
+    has none (the runtime looked) and is written again if a call
+    needs it.
+  - **What it gives.** The session's code 8.04 MB to 6.36 MB; the
+    session at threshold 100 3.55 s to 3.07 s, at 1000 2.23 s to
+    2.04 s (1.50 s interpreted). Benchmarks, interleaved, before and
+    now: NLRLoop 3440 and 4423, DeltaBlue 1458 and 1506, Splay 1148
+    and 1186, ParserCombinators 80 and 83, ClosureDefFibonacci 281
+    and 285, Richards 1426 and 1427; the rest within 1%.
+  - **Checked.** Unit tests (the test's helper pushes the frames as
+    the runtime does); kernel tests compiled at thresholds 1, 3 and
+    30 with the replay; under collector stress; the session's replay
+    at 100 and 1000. Control: the runtime giving a frame the wrong
+    first local, and the kernel tests differ.
+- **Next:** the threshold: with what a method costs now, where
+  compiling pays for itself. And what is left of a method's cost: the
+  frames written and taken off around a call in line from an inlined
+  method (132 thousand instructions), the call in line itself (247
+  thousand), a send's cases (271 thousand).
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

@@ -538,7 +538,8 @@ activation or loop turn).
   stack and the frame the interpreter pushed, in the interpreter's layout.
   Wherever it calls out, the machine state is the interpreter's. **This is
   not yet the compiler of 7.1 and 7.4**: no values live in registers across
-  a call, there are no scope descriptors, and there is no graph of our own.
+  a call, there are no scope descriptors, and (until the nineteenth step,
+  below) there was no graph of our own.
   It is the first step that could be checked against everything section 3
   demands, and inlining can be built on it. **Confirmed** (Gilad,
   2026-11-24) as the base to build on.
@@ -546,8 +547,9 @@ activation or loop turn).
   turn, population queries, the debugger and replay need nothing new.
   Leaving compiled code is a return to the interpreter's loop, which goes
   on at the frame's instruction: that is the uncommon trap. Every reachable
-  instruction is an entry, so the loop enters a compiled method wherever
-  the top frame is; a loop that becomes hot is entered at its next turn.
+  instruction is an entry (fewer since the nineteenth step), so the loop
+  enters a compiled method wherever the top frame is; a loop that becomes
+  hot is entered at its next turn.
 - **In line:** pushes, pops, stores, literals, branches on booleans,
   SmallInteger `+ - < > <= >= =` behind tag and overflow tests, and
   **accessor sends** where the site's feedback has one lineage: a test of
@@ -936,9 +938,676 @@ activation or loop turn).
     compiled code only when its fast path returns to it (after a
     collection, among others), not at each activation: a test that
     wants a method compiled must bring that about.
-- **Next:** the graph and inlining of 7.1, which is where values start
-  to live in registers and where a closure that does not escape need
-  not be created at all.
+- **The graph** (nineteenth step, 2026-11-27). `graph.rs`: a method's
+  bytecode becomes blocks of operations on values, in static single
+  assignment form, and the code is generated from that. It is the
+  first stage of 7.1 in its smallest form, over the interpreter's frames
+  still.
+  - **Values.** A value is the result of an operation, or what a slot of
+    the frame (a local or an operand) held when its block was entered.
+    Every block takes the slots it needs as parameters and every edge
+    into it passes them, so a push, a pop, a store to a local or a `dup`
+    is no operation at all: it only changes which value a slot names.
+  - **Where the frame is needed.** An instruction that may call out (a
+    send that is not SmallInteger arithmetic, an allocation, anything
+    the helper runs) ends its block. It happens on the frame, as before:
+    the code writes the slots to the frame, runs the instruction's code
+    of the earlier steps unchanged, and the next block reads from the
+    frame what it uses. What it calls may move objects or leave to the
+    interpreter, and nothing yet tells the collector about a register.
+    So values live in registers between two such instructions, and no
+    further.
+  - **The state at each way out.** Each point where the code can leave
+    (the slow side of an arithmetic operation, a branch on a
+    non-boolean, an instruction on the frame) carries the instruction
+    and the value of every slot there: what the interpreter's frame must
+    hold. This is the scope descriptor of 7.4 in the graph. Two analyses
+    make it cheap: which slots the frame already holds on entry to a
+    block, whichever way it is entered, so they are not written again;
+    and which slots a block needs, so only those are read and passed.
+  - **In registers now:** pushes, pops, stores, literals, the fourteen
+    SmallInteger operations (operands other than SmallIntegers go to
+    the frame and the site's cases, and the code goes on from the frame
+    at the next instruction), branches on booleans, and returns. A
+    return writes nothing to the dying frame.
+  - **Entries.** The first instruction of each block, where the code
+    reads the frame's slots, and every instruction that happens on the
+    frame, where the frame holds everything. A frame the interpreter
+    stopped at a push between two of those goes on interpreted to the
+    next. Entries from the loop over the kernel tests are as many as
+    before (50 thousand at threshold 1), so little is lost.
+  - **One uncommon trap proper.** A push of a parameter the frame does
+    not have used to call the helper and go on; it now leaves to the
+    interpreter. It is not among the helper's forty most frequent calls
+    over the kernel tests.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays. With the
+    analysis of what the frame holds broken on purpose, they fail. Two
+    unit tests of the graph's shape.
+  - **Measured**, runs per second at threshold 100, before and after:
+    MethodFibonacci 464 to 568, NLRImmediate 3220 to 3830, NLRLoop
+    1300 to 1585, ClosureDefFibonacci 168 to 201, ClosureFibonacci 334
+    to 385, SlotWrite 930 to 1005, DeltaBlue 770 to 820, Richards 790
+    to 846, ParserCombinators 57.6 to 60.7; SlotRead and Splay
+    unchanged. Kernel tests compiled take as long as before (22 s at
+    threshold 1, 17 s at 30); the code is 3 percent smaller.
+- **Sends in the graph** (twentieth step, 2026-11-27). A send whose
+  site has feedback is now a node of the graph, with its receiver and
+  arguments as values, and no longer an instruction on the frame.
+  - **Cases that need no frame** answer a value like any other: a
+    getter, a setter, a method that answers its receiver, `at:`,
+    `at:put:`, `size`, `==`, the bit operations, `quo:` and `rem:`, the
+    Float operations and comparisons, `,`, `numArgs`, `basicNew`,
+    `new:`, and an accessor found in the table of megamorphic sites.
+    The receiver is tested in a register, the answer is passed to the
+    next block in one, and the frame is not touched.
+  - **Cases that call** (an ordinary method, a closure's `value`,
+    `valueWithArguments:`) write the frame just before the call, after
+    the receiver's lineage is tested, then run the code of the earlier
+    steps. So does the helper's case. Once the frame is written, a way
+    out needs no value from a register, so none is kept across a call.
+  - **A send that can only call** (no case answers without the frame)
+    passes nothing on in registers: the next block reads the frame.
+    Without this, what the next block needed was read before the call
+    and again after it.
+  - **The slow side of SmallInteger arithmetic** is such a send too:
+    `+` of two Floats now answers in a register.
+  - **A send starts a block**, so it is an entry as before, and entries
+    from the loop are as many.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays. Two unit
+    tests: the graph of a send by what its case is, and a getter run
+    with the frame's operand slot never written and the helper never
+    called.
+  - **Measured**, runs per second at threshold 100, before and after:
+    Richards 843 to 990, SlotWrite 1003 to 1152, ParserCombinators 60
+    to 67, DeltaBlue 828 to 914, NLRLoop 1600 to 1640. **Two are
+    slower:** ClosureFibonacci 382 to 364 and ClosureDefFibonacci 202
+    to 190. With a closure's `value` on the frame from the start, as it
+    was, ClosureFibonacci is back at 377 but DeltaBlue is at 883, and
+    ClosureDefFibonacci stays at 190; the cause is not found. The others
+    are unchanged. Kernel tests compiled take as long as before.
+- **Inlining** (twenty-first step, 2026-11-27). Where a send's case
+  calls a small method that itself needs no frame, the method's blocks
+  are in the caller's graph and the send goes to them. No frame is
+  pushed and nothing is called.
+  - **Which methods.** An ordinary method of at most 64 bytes of code,
+    called for the receiver itself (not an enclosing object), whose own
+    sites have feedback and none is megamorphic, and which the graph can
+    hold without a frame: pushes, stores, SmallInteger arithmetic,
+    branches forward, returns, and sends with a case that answers
+    without the frame (an accessor, a native in line). No closure, no
+    loop, no instruction of the helper's, no send that only calls. One
+    level: nothing is inlined into an inlined method. At most 8 methods
+    offered and 16 inlined into one.
+  - **Slots.** The method's slots follow the caller's, where the
+    interpreter would have them: the receiver (in place, or put below
+    the arguments for a send to the frame's receiver), the arguments,
+    its locals, its operands. Its parameters and its receiver are the
+    caller's values; its returns are edges to the block after the send,
+    the answer where the receiver was. What the caller needs after the
+    send stays in registers through the method.
+  - **What the send still does:** it tests that the method's code is in
+    the table of targets (its literals and mixin are read from there)
+    and that a frame would fit, and takes the frame's serial number, so
+    that every later frame has the number the interpreter would give it.
+  - **Leaving (the uncommon trap of 7.4).** Each way out inside the
+    method (operands that are not SmallIntegers, a receiver no case is
+    for, a case that calls, no room to allocate) writes the stack, then
+    pushes the method's frame as the interpreter would have at the send:
+    the serial number taken then, the caller's frame at the instruction
+    after the send, this one at the instruction that leaves. The helper
+    runs that instruction and the code does not go on; the loop enters
+    the method's own compiled code at its next entry.
+  - **Leaving too often.** Each trap counts against the compiled method
+    it happened in. At 100, that method's code is discarded and it is
+    compiled again with nothing inlined. (By site, and with the new
+    feedback, would be finer.)
+  - **Dependencies:** the lineages of the inlined method's sites are
+    the caller's too.
+  - **A fault found on the way.** A method the code generator gave up
+    on halfway left Cranelift's builder in a state that broke the next
+    compilation. It never gave up halfway before; the builder is now
+    made anew when it does.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays; 550
+    methods inlined at threshold 1, which leave 2 thousand times. With
+    the serial number not taken, the replay fails at a checkpoint (the
+    outcomes alone do not show it). Two unit tests run an inlined
+    method: one that never touches the stack or the frames, and one
+    that leaves, with every field of the frame it pushes checked.
+  - **Measured**, runs per second at threshold 100, before and after:
+    DeltaBlue 920 to 1120, ParserCombinators 67 to 72, Splay 1070 to
+    1110, Richards 990 to 1020; the others unchanged. Kernel tests
+    compiled take as long as before.
+- **Inlined methods that call** (twenty-second step, 2026-11-28). An
+  inlined method may now hold a send whose case calls a method or a
+  closure.
+  - **The call.** The stack is written, the inlined method's frame is
+    pushed as the interpreter would have pushed it (the serial number
+    it took when the code went to it), and the call is made from that
+    frame exactly as from the frame compiled: the same guards, the same
+    callee frame, the same handling of a callee that leaves or returns
+    non-locally. If the call cannot be made (no compiled code, no
+    room), the frame compiled is the top one again and the send goes
+    the slow way.
+  - **Coming back.** The call returned: the inlined method's frame is
+    taken off again, and the code goes on in the method's next block
+    from what the stack holds, as a block of the method compiled does
+    after a call. If something took hold of the frame meanwhile (it
+    has an activation) or the method's code is gone from the table,
+    the frame stays and the interpreter goes on in it.
+  - **The slow way no longer leaves.** A send in an inlined method
+    that no case covers used to leave to the interpreter for good.
+    Now the method's frame is pushed, the helper runs the send in it,
+    and if the helper lets the code go on, the frame is taken off and
+    the code goes on. Only a branch on a non-boolean still leaves, and
+    only that counts against the method.
+  - **At most one send that calls** in an inlined method. Each such
+    send pushes the method's frame, so with two, calling the method
+    costs less: with no limit DeltaBlue was 7% slower and the code
+    three quarters larger; with one it is faster. (Keeping the frame
+    pushed from the first call to the return would lift the limit.)
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays; 2,500
+    methods inlined at threshold 1 (550 before), none of which leaves.
+    With the stack read from the wrong frame after the call, the
+    outcomes differ and the replay fails. A unit test runs an inlined
+    method that calls a compiled one and checks both frames. Not
+    exercised by any test: the frame taken hold of during the call
+    (removing that check changes no outcome).
+  - **Measured**, runs per second at threshold 100, before and after:
+    DeltaBlue 1130 to 1170, Richards 1035 to 1070, NLRImmediate 3880
+    to 4035; the others unchanged.
+- **Inlining in inlined methods** (twenty-third step, 2026-11-28). A
+  send in an inlined method may have a method inlined in turn.
+  - **Why.** The limit of one calling send was explained wrongly in
+    the step before. Not rewriting the frame on a method's later calls
+    changed nothing. What cost was this: a method compiled on its own
+    has its small callees inlined; inlined itself, one level deep, it
+    called them. One call saved, two made.
+  - **How deep.** Three methods, and never a method into itself or
+    into one it is inlined in. The methods offered are those the
+    method's sites call, then those their sites call, 8 in all; the
+    sends nearest the method compiled are tried first; 16 inlined at
+    most.
+  - **Frames.** Where code in a method inlined two deep leaves, calls,
+    or sends through the helper, the frames of both inlined methods
+    are pushed, the outer at the instruction after its send. Coming
+    back from a call takes them all off, if none has been taken hold
+    of and the code of each is still in the table.
+  - **The limit is now two sends that call** in an inlined method.
+    With one, the code is 1.5 MB for the benchmarks; with two, 1.8 MB
+    and DeltaBlue 4% faster again; with no limit 2.5 MB and nothing
+    gained.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30: the
+    interpreter's outcomes, and Eurasia's recording replays; 3,450
+    methods inlined at threshold 1. With only one frame taken off
+    after a call from a method inlined two deep, the outcomes differ
+    and the replay fails. Two unit tests: a method inlined in an
+    inlined method that touches no frame, and one that leaves, with
+    both frames checked.
+  - **Measured**, runs per second at threshold 100, before and after:
+    DeltaBlue 1155 to 1210, Splay 1095 to 1130, Richards 1075 to 1090;
+    the others unchanged.
+- **Shared locals in the graph** (twenty-fourth step, 2026-11-28). A
+  local that closures share is kept in an Array, and reading or
+  writing it was an instruction that happened on the frame: every
+  value was written to the stack before it and read back after. It is
+  now an operation on values: the Array is tested and the element read
+  or written (with the write barrier) in line; an Array that is not as
+  expected leaves to the interpreter.
+  - This is what made ClosureFibonacci slower in the twentieth step:
+    its closure reads the variable it is stored in before each of its
+    two calls, and each read split the code around it.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, and
+    the replay. A unit test reads a shared local without the frame,
+    and leaves on an Array too short. With the write barrier left out
+    the kernel tests pass all the same; what fails is the kernel tests
+    compiled at threshold 1 with a collection every 997 allocations
+    and the heap verified (an old Array refers to a young object, its
+    card clean). That run was not among the checks, and now is.
+  - **Measured**, runs per second at threshold 100: ClosureFibonacci
+    360 to 381 (382 before the twentieth step), ParserCombinators 74
+    to 76; the others unchanged, ClosureDefFibonacci among them.
+- **Closures' bodies inlined** (twenty-fifth step, 2026-11-28). Where
+  a send of `value` has as its receiver a closure that the method
+  compiled made, the closure's body is inlined at the send. Nothing is
+  tested and nothing recorded by the interpreter: which closure it is
+  follows from the bytecode.
+  - **Why not what the site saw.** Recording the closure a site called
+    would have saved three loads of some fifty instructions, and said
+    nothing where it matters: in `do:` every caller passes another
+    closure. Inlined into its caller, `do:` is called with a closure the
+    caller made a few instructions before.
+  - **Known closures.** For each block, the slots that hold a closure
+    made by a given instruction of the method compiled, whichever way
+    the block is reached: by an edge, or from the frame after an
+    instruction that happened there (which changes no slot below its
+    operands). This is a fact about the bytecode, so it holds for a
+    frame the interpreter ran to that point too. An inlined method's
+    parameters are the caller's values, so the knowledge goes into it.
+    Counted before anything was built: of the sends of `value` in
+    inlined methods in the kernel tests, 290 of 293 have such a
+    receiver.
+  - **The body as a scope.** Its code is the method compiled's, from
+    the closure's start to its end; its receiver that method's; the
+    slot of the send's receiver holds the closure; its first locals are
+    the values the closure holds, read from it in the body's first
+    block. Not inlined: a body that returns non-locally, makes a
+    closure, or jumps back to its start. Where it leaves or calls, the
+    frame pushed is a closure's: the method, literals, mixin and
+    receiver of the frame compiled, and the closure.
+  - **Loops in inlined methods** are now allowed, on one condition: no
+    send of the method's own may call. What its sends call is inlined
+    at once, closures' bodies first, and if a send still calls, the
+    method is not inlined. (Without the condition NLRLoop was 21%
+    slower: the loop was inlined, the body, which returns non-locally,
+    was not, and every turn called it from pushed frames.)
+  - **An inlined scope's frame is written once.** A scope's frame,
+    taken off after a call, stays as it was: nothing else is pushed
+    there while the scope runs, and whatever moves objects or the
+    frames happens while it is on. So a flag per scope, cleared when
+    the code goes to the scope, says whether the frame is written, and
+    later calls only say where it goes on. Richards went from 1280 to
+    1385 by this alone.
+  - **Four deep**, not three. A body inlined in a loop's method is two
+    deep before any send of its own, and at three its callees were
+    called again: DeltaBlue 1120 at three, 1400 at four (the lesson of
+    the twenty-third step, again).
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, the
+    replay, and the kernel tests compiled under collector stress with
+    the heap verified; some 230 bodies inlined at threshold 1. With the
+    flag not cleared, or the wrong held value read, outcomes differ and
+    the replay fails. Two unit tests: a body inlined that touches no
+    frame, and one that leaves, with the closure's frame checked.
+  - **Measured**, runs per second at threshold 100, before and after:
+    ClosureDefFibonacci 192 to 291, Richards 1130 to 1400, DeltaBlue
+    1245 to 1410, ClosureFibonacci 390 to 405; NLRImmediate 4130 to
+    4020 and Splay about 3% slower (not looked into); the others
+    unchanged. The benchmarks' code is 2.2 MB (1.8 MB before).
+- **Put off (2026-11-28): not making the closure at all** where every
+  use of it is an inlined call. The allocation counter is the clock of
+  safepoints, collections and checkpoints, so a closure never made
+  would still have to count, and so would the activation the
+  interpreter makes with a frame's first closure (once: a later
+  closure of the same frame must not count it again); leaving the code
+  would have to make both without counting. Identity hashes are not
+  touched: they come from another counter, at first request. Workable,
+  but it says what the counter means, and the gain is not measured
+  (the closure is made once per call of the outer method, not once
+  per turn of the loop). To be taken up again later.
+- **Non-local returns in inlined bodies** (twenty-sixth step,
+  2026-11-28). A closure's body that returns non-locally is inlined
+  too, and its return is a return from the frame compiled.
+  - **Why that is the home.** The closure was made by an instruction
+    of the method compiled, in this frame. If the frame is a method's
+    (it holds no closure), it is the closure's home, alive, and nothing
+    is between but inlined methods and bodies. The code tests that,
+    and that no inlined method between is one a return may not pass:
+    `ensure:`, a simulation root (by role or by the mark on the
+    method, read when the return happens), the callback dispatch.
+    Anything else: the frames are pushed and the interpreter returns.
+  - **32 scopes inlined into a method**, not 16: with more bodies
+    inlined, 16 ran out and DeltaBlue lost 4%.
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, the
+    replay, and the kernel tests compiled under collector stress with
+    the heap verified. With nil answered instead of the value, the
+    outcomes differ and the replay fails. A unit test returns from a
+    method's frame, and leaves from a closure's. Not exercised by the
+    kernel tests: the frame compiled being a closure's (without that
+    test nothing changes).
+  - **Measured**, runs per second at threshold 100, before and after:
+    NLRImmediate 4000 to 8300, NLRLoop 1675 to 3335; the others
+    unchanged.
+- **Tried and not kept (2026-11-28): sends that have not run, in
+  inlined methods.** Counted first, why a method offered for inlining
+  is turned down: it makes a closure (60 times in the benchmarks, 293
+  in the kernel tests); a send in it has no feedback, typically a
+  branch for an error (some 60 and 900); it has more than two sends
+  that call (some 100 and 150); it has a loop with a send that calls
+  (16 and 121). A send without feedback was then given to the helper
+  in the inlined method's frame, counted, the code compiled again
+  after a hundred. Right (kernel tests and replay at the three
+  thresholds), and twice as many methods inlined, but nothing gained:
+  no benchmark faster, NLRLoop 10% slower, the benchmarks' code 2.9 MB
+  for 2.2, the kernel tests at threshold 1 29 s for 25. Code compiled
+  early has many sends that have only not run yet. Taken out.
+- **Closures made by inlined methods** (twenty-seventh step,
+  2026-11-28). A method that makes a closure may be inlined, and so
+  may a closure's body that makes one.
+  - **Making it.** The inlined scope's frame is written (not pushed),
+    and the closure is made in line as in the method compiled: the
+    frame's activation first, if it has none, then the closure, which
+    lands on the stack; the code goes on from the stack. With no room
+    in the nursery the frame is pushed and the helper makes it.
+  - **The activation.** A scope's frame may now have an activation of
+    the code's own making. So a frame with one is taken off after a
+    call all the same, and when the scope returns, by a return or a
+    non-local return through it, a written frame's activation is told
+    the frame is gone. (For a scope that makes no closure, an
+    activation still means something took hold of the frame, and the
+    frames stay.)
+  - **Known, with its maker.** What a slot is known to hold is now the
+    scope that made the closure and the instruction. The body is
+    inlined only where that scope is still running; its code and
+    receiver are those of the scope's method (its *home*: the scope
+    itself, or for a body, the home of the scope that made it). A
+    non-local return in such a body is a return from the home: an edge
+    to the block after the home's send, the frames between checked as
+    before.
+  - **Alone it lost.** With only the making, NLRImmediate was 73%
+    slower and Richards 20%: the method was inlined, its closure no
+    longer known, the body called. The two belong together.
+  - **Two faults of speed found by it**, both right in what they did.
+    (1) A non-local return made by called code, down to a frame this
+    code had pushed for an inlined scope, was passed on to this code's
+    caller as if the frame compiled were gone; the frames were right,
+    so the interpreter went on correctly, but every frame of a deep
+    recursion was then entered from the loop one at a time (17 million
+    entries from the loop in the benchmarks, for 90 thousand). The
+    code now sees which of its frames the return came down to, and
+    goes on after that scope's send. (2) What an inlined method's site
+    learns after the method it is inlined in was compiled never
+    reached that code: only the inlined method's own code was marked.
+    One send of DeltaBlue's went to the helper 565 thousand times. A
+    helper send from an inlined scope is now counted against the code
+    it is in; at a thousand the code is compiled again (three times,
+    then with nothing inlined).
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, the
+    replay, and the kernel tests compiled under collector stress with
+    the heap verified; 380 bodies inlined at threshold 1 (250 before).
+    With the wrong start stored in a closure made in line, or nil
+    answered by a return to an inlined home, outcomes differ and the
+    replay fails. A unit test builds the graph of a method inlined
+    that makes a closure whose body returns non-locally, and compiles
+    it; nothing runs a closure made in line outside the kernel tests.
+  - **Measured**, runs per second at threshold 100, before and after
+    (three runs each): NLRImmediate 8300 to 10060, NLRLoop 3330 to
+    3760, ParserCombinators 79 to 82, Richards 1390 to 1436; DeltaBlue
+    1392 to 1376, ClosureDefFibonacci 290 to 282, Splay 1134 to 1087
+    (not looked into; Splay varies by as much between runs). The
+    benchmarks' code is 2.7 MB (2.2 MB before).
+- **What the twenty-seventh step cost, found and mostly given back**
+  (twenty-eighth step, 2026-11-28). Measured with the builds
+  interleaved, four rounds, medians: a run of one build after another
+  differs by 2 to 4% from the same build run an hour later, which is
+  the size of what was looked for.
+  - **Not the cause:** counting the helper's sends in inlined scopes
+    (with it off: the same numbers, and 796 thousand sends to the
+    interpreter for 8 thousand).
+  - **The check after a call for a non-local return come down to an
+    inlined frame.** It is generated after every call made from an
+    inlined scope, one test for each scope in the chain, each with a
+    way back into the code; it hardly ever runs, and cost Splay 3% and
+    ClosureDefFibonacci 1% all the same (marking it cold changed
+    nothing: it is the ways back in that cost). Only a frame that made
+    a closure is a home to return to, so the test is now generated
+    only for a scope whose code makes one (for the frame compiled: if
+    the code compiled does). A frame something else took hold of can
+    be a home too; the return is then passed on as before the
+    twenty-seventh step, and the interpreter goes on, rightly.
+  - **A method that makes a closure, inlined where the closure's body
+    is not.** Its frame is written for the closure as a call would
+    push it, so nothing is saved, and it takes one of the scopes a
+    graph may have. Such a method is now inlined, what its sends call
+    inlined at once (as for a method with a loop), and taken out again
+    if no body of a closure it makes was inlined. The benchmarks' code
+    is 2.5 MB (2.7 MB).
+  - **Checked.** Kernel tests compiled at thresholds 1, 3 and 30, the
+    replay, the kernel tests compiled under collector stress with the
+    heap verified. Without the rule, a unit test of a method that
+    answers the closure it makes fails (two scopes for one); with the
+    test for a landing never generated, the benchmarks enter code from
+    the loop 17.9 million times for 93 thousand.
+  - **Measured**, runs per second at threshold 100; step 26, step 27,
+    now: DeltaBlue 1384, 1366, 1433; Splay 1103, 1022, 1074;
+    ClosureDefFibonacci 286, 278, 278; ParserCombinators 78, 82, 80;
+    NLRImmediate 8201, 9932, 9940; NLRLoop 3310, 3712, 3686; Richards
+    1370, 1417, 1412; the others the same within 1%.
+  - **Left:** Splay 3% and ClosureDefFibonacci 3% under step 26.
+    ClosureDefFibonacci's `fib:` makes a closure and calls it, the
+    body inlined, and the body's two sends of `fib:` each carry the
+    test for a landing on `fib:`'s frame: that is the case the test is
+    for. Not making the closure at all (put off) would take it away.
+- **Looked at and not built (2026-11-29): choosing what to inline by
+  how often a send runs.** A site keeps no count, so this needs one
+  the interpreter adds to at every send. Measured first what it could
+  give, with the limit on a graph's scopes varied. The limit of 32 is
+  hardly ever reached: 654 scopes inlined in the benchmarks at 32, 656
+  at 128, 646 at 16. So nearly everything that may be inlined is, and
+  no order of choosing changes what is chosen. Speed: only DeltaBlue
+  cares about the limit at all (1149 runs per second at 4, 1382 at 8,
+  1448 at 32, 1441 at 128); the others are the same within noise from
+  4 to 128. Size: 2.2 MB at 8, 2.5 MB at 32, so the size is not from
+  how many are inlined either, but from what each inlined send and
+  each call in an inlined scope carries (the frame record, the ways
+  out). Counting sends would pay only for leaving cold sends out to
+  save code, and nothing measured says the code's size costs speed.
+- **Looked at and not built (2026-11-29): enclosing objects more than
+  one level out at megamorphic sites.** Counted first what the helper
+  is called for in the benchmarks, now 2.4 million calls. No send of
+  that kind is among them: the one megamorphic entry is 5 thousand
+  sends of `==` at one site. (The 62 thousand megamorphic sends
+  counted before the twenty-eighth step were in a closure-making
+  method then inlined, and are gone.) What the helper is called for:
+  a native that turns a number into a string, 1.1 million times, and
+  one that copies a range of an Array, 0.5 million (both Splay's:
+  its keys and payloads); a method's native tried at its first
+  instruction (bytecode 255), 0.4 million over a few methods; the
+  clock the benchmarks' own loop reads, 70 thousand. Natives, that
+  is, which the code does not do itself and does not call either.
+- **Looked at and not built (2026-11-29): natives called from the
+  code, not through the helper.** Timed in the helper, nested calls
+  taken out: 3.06 million calls that ran a native took 698 ms, the
+  natives themselves 457 ms of it. So the helper costs about 80 ns a
+  call, 0.24 s of the benchmarks' 39 s; at most 4% of Splay if it all
+  went, and nothing elsewhere.
+- **Found by it (2026-11-29): the compiler makes the recorded IDE
+  session slower.** Replaying `target/ide/session.eurl` (1344 events)
+  takes 1.50 s interpreted; compiled, 7.1 s at threshold 5, 4.9 s at
+  100, 2.8 s at 1000, 1.8 s at 10000. At 100: 977 methods compiled to
+  8.0 MB, and of 3.6 s spent compiling, Cranelift takes 3.43 s, the
+  graph 0.06 s, generating its input 0.14 s. With Cranelift's
+  optimisation off it takes 2.58 s, the code the same size: it is the
+  size of what it is given. A method's median is 14 bytecodes, 14
+  blocks, 3.5 KB of code; over all, 204 bytes of code for a byte of
+  bytecode, 3.5 ms a method. (A method of 21 bytecodes with nothing
+  inlined: 3.2 KB.) The benchmarks never showed it: 238 methods, under
+  a second in 39. A replay now prints the compiler's statistics
+  (`EASTASIA_JIT_STATS`).
+- **What a method costs to compile: measured, and the first cuts**
+  (twenty-ninth step, 2026-11-29). The session at threshold 100.
+  - **Cranelift's own times:** allocating registers 1.11 s, checking
+    what it is given 1.01 s, its optimisations 0.47 s, the rest under
+    0.1 s each. The check is on unless switched off, and is now off
+    but in the unit tests: 3.45 s to 2.27 s.
+  - **What it is given:** 309 thousand blocks and 2.04 million
+    instructions for 977 methods; 316 blocks and 2100 instructions a
+    method, whose median is 14 bytecodes.
+  - **Whose instructions they are** (counted where they are
+    generated, of 1.83 million with the two cuts below in): writing an
+    inlined method's frame record 377 thousand (7615 times, 50 each);
+    coming back to an inlined method after a call or the helper 289
+    thousand (9545 times, 30 each); a call in line 247 thousand (3964
+    times, 62 each); a send's cases 271 thousand (11083 sites); the
+    blocks' own values 120 thousand; the helper's calls 99 thousand;
+    the test for a landing 55 thousand; the rest under 51 thousand
+    each. A send in an inlined method carries 80 instructions for its
+    slow side alone, which is where the record and the coming back
+    are nearly always: 36% of everything.
+  - **Two cuts tried and not kept.** One table for the entries, where
+    there are several with comparisons to choose between them; and
+    after the helper ran an instruction for the frame compiled, the
+    code entered again through the table with the instruction to go
+    on at, so that the frame's addresses are read in one place and
+    not after every such call. 2.04 to 1.83 million instructions, 309
+    to 280 thousand blocks, and Cranelift only 2.27 s to 2.22 s; and
+    the benchmarks paid for it where the helper is called most
+    (DeltaBlue 1474 to 1338 runs per second, Splay 1169 to 1113,
+    ClosureFibonacci 404 to 390; NLRLoop 3709 to 4008). Correct
+    (kernel tests at the three thresholds, the replay, under stress).
+  - **Where that leaves the session,** with the check off and the
+    code as it was: 4.67 s to 3.55 s at threshold 100, 2.69 s to
+    2.23 s at 1000; 1.50 s interpreted.
+  - **What compiled code can give this session at all.** Time less
+    time compiling: 1.19 s at threshold 100, 1.30 s at 1000, 1.44 s at
+    10000 (122 methods), against 1.50 s. A fifth at the very most,
+    were compiling free. Half of the interpreted session is the
+    interpreter's loop; a tenth and more is the replay writing images
+    for its checkpoints; the rest natives, allocation, collection. And
+    at threshold 100 the code calls the helper 2.8 million times.
+  - **Checked.** The code generated is the same to the byte (the
+    benchmarks' 2.52 MB): unit tests (Cranelift checking), kernel
+    tests compiled at thresholds 1 and 30, the session's replay at
+    thresholds 100 and 1000.
+- **The helper writes an inlined method's frames** (thirtieth step,
+  2026-11-29). Counted first, in the session: of the instructions
+  that write the frames and come back, three quarters are where an
+  inlined method goes to the helper (493 thousand, 5980 places: 5442
+  that go on, 538 that leave) and a quarter where it calls in line
+  (132 thousand, 1566 places). The first is the cold one, and is now
+  the runtime's.
+  - **The code** stores each frame's serial number where the frame
+    would be, and calls the helper with where a table is and which
+    frames are written already; then, if the helper lets it, reads
+    the frame's addresses and goes on. About 20 instructions for 90.
+  - **The table** (`Pushed`, one row for each frame of a scope and
+    of those it is inlined in) says what does not depend on the run:
+    where the frame below goes on, the slots of its receiver and its
+    first local, its arguments, whose method it runs, whether it is
+    a closure's body, and what must hold for it to be taken off
+    again. The receivers are read from the stack, which the code has
+    written by then. The tables live as long as the code: retired and
+    freed with it.
+  - **The runtime** (`push_inlined`, `pop_inlined`; the helper is
+    `Trap`) writes the frames, runs the instruction, and takes them
+    off again unless the code of one is gone or something took hold
+    of one; then it runs the next instruction too and the code
+    leaves, as the code did for itself before.
+  - **Which frames stay written.** Saying after the helper that every
+    frame is written cost Richards 8% (1431 to 1313 runs per second)
+    and NLRLoop a tenth, with the helper itself 44 ms of the 39 s:
+    it is what the code carries for it. Found by taking the change
+    apart with switches, after the position of the code in memory was
+    ruled out. Now only a frame whose scope makes a closure is said
+    to be written, since it may have an activation by now; any other
+    has none (the runtime looked) and is written again if a call
+    needs it.
+  - **What it gives.** The session's code 8.04 MB to 6.36 MB; the
+    session at threshold 100 3.55 s to 3.07 s, at 1000 2.23 s to
+    2.04 s (1.50 s interpreted). Benchmarks, interleaved, before and
+    now: NLRLoop 3440 and 4423, DeltaBlue 1458 and 1506, Splay 1148
+    and 1186, ParserCombinators 80 and 83, ClosureDefFibonacci 281
+    and 285, Richards 1426 and 1427; the rest within 1%.
+  - **Checked.** Unit tests (the test's helper pushes the frames as
+    the runtime does); kernel tests compiled at thresholds 1, 3 and
+    30 with the replay; under collector stress; the session's replay
+    at 100 and 1000. Control: the runtime giving a frame the wrong
+    first local, and the kernel tests differ.
+- **The threshold: measured, and 1000 chosen** (2026-11-30). A
+  replay's statistics now give the time spent compiling.
+  - **The session** (`target/ide/session.eurl`, three rounds
+    interleaved; 1.46 s interpreted):
+
+    | threshold | session | methods | code | compiling | the rest |
+    |---|---|---|---|---|---|
+    | 10 | 4.19 s | 1416 | 9.4 MB | 3.07 s | 1.12 s |
+    | 30 | 3.80 s | 1223 | 8.1 MB | 2.68 s | 1.12 s |
+    | 100 | 3.26 s | 977 | 6.4 MB | 2.08 s | 1.18 s |
+    | 300 | 2.61 s | 625 | 4.1 MB | 1.35 s | 1.26 s |
+    | 1000 | 2.18 s | 382 | 2.6 MB | 0.87 s | 1.31 s |
+    | 3000 | 1.93 s | 246 | 1.6 MB | 0.55 s | 1.38 s |
+    | 10000 | 1.65 s | 122 | 0.7 MB | 0.23 s | 1.42 s |
+    | 30000 | 1.55 s | 49 | 0.3 MB | 0.11 s | 1.44 s |
+
+    A method costs 2.2 ms to compile at every threshold. No threshold
+    makes this session faster: it is 1.5 s of work, and what compiled
+    code saves in it (the last column against 1.46 s) is at every
+    threshold a fifth to a ninth of what compiling cost. So the
+    compiling is paid back after five to nine times the session's
+    work, about ten seconds of the IDE computing, whatever the
+    threshold; the threshold chooses how much is spent and how much is
+    then saved.
+  - **Each step down, taken alone:** from 30000 to 10000 the further
+    0.13 s of compiling saves 0.02 s a session; 10000 to 3000, 0.31 s
+    for 0.04 s; 3000 to 1000, 0.32 s for 0.07 s (paid back in under
+    five sessions, the best of them); 1000 to 300, 0.49 s for 0.05 s
+    (ten sessions); 300 to 100, 0.73 s for 0.08 s; 100 to 30, 0.60 s
+    for 0.06 s; 30 to 10, 0.39 s for nothing.
+  - **The benchmarks** (two rounds interleaved, runs per second at
+    100, 1000, 10000, 30000): DeltaBlue 1501, 1480, 1078, 631;
+    Richards 1424, 1414, 1357, 1207; Splay 1122, 1125, 1092, 1071;
+    NLRImmediate 9930, 9916, 9916, 7842; ClosureFibonacci 397, 388,
+    389, 389; MethodFibonacci 572, 571, 562, 562; the rest within 1%.
+    At 1000 nothing loses more than 2%; at 10000 DeltaBlue loses 28%,
+    methods that run once or a few times a run staying interpreted
+    for the seconds a benchmark lasts.
+  - **Chosen: 1000.** The benchmarks keep what they have, the
+    session's compiling falls from 2.08 s to 0.87 s, and it is where a
+    further method compiled last pays back quickest. It is the value
+    to give `EASTASIA_JIT`; the compiler is still off unless that is
+    set (the checks' interpreted runs rely on it).
+  - **Checked** (the statistic only): unit tests, kernel tests
+    compiled at 1000 with the replay.
+- **What a method costs: looked for, and the runtime calls**
+  (thirty-first step, 2026-11-30). The session at threshold 1000: 382
+  methods, 0.86 s compiling, Cranelift 0.79 s of it (register
+  allocation 0.39 s, its optimisations 0.20 s, lowering and emission
+  0.12 s).
+  - **Nothing is wrong with what Cranelift is given.** A method is
+    1756 instructions in 294 blocks, with 186 block parameters, 285
+    branches and 33 calls: Cranelift does about 850 thousand
+    instructions a second, which is its rate. Profiled, the time is in
+    the register allocator's building of live ranges and its
+    allocation loop, in no one place. So the cost is the size.
+  - **Tried and not kept.** Cranelift's single-pass register
+    allocator: 0.86 s to 0.56 s, the code twice the size and the
+    benchmarks three to six times slower. Cranelift's optimisations
+    off: 0.86 s to 0.63 s, the code the same size; the benchmarks
+    between 4% slower (SlotWrite; Richards 3%, MethodFibonacci 2%) and
+    3% faster (NLRLoop): left on, a trade to decide. Helpers called by
+    a convention that preserves every register, each method compiled
+    a second time that way and timed: 0.765 s and 0.756 s, nothing.
+  - **Whose the instructions are** (counted in the emitter, of 671
+    thousand): sends 500 thousand, 88 a send. In them, a call in line
+    219 thousand (1620 calls, 135 each: 104 to test for room, write
+    the callee's frame and call, the rest the inlined method's own
+    frames around it); leaving to the helper 145 thousand (6727
+    times, 21 each); reading the frame's addresses again after
+    anything that may have moved them 131 thousand (9358 times, 14
+    each), counted in the others too.
+  - **Inlining is not it.** With no inlining at all a method is still
+    1065 instructions and 1.35 ms (340 methods, 0.46 s).
+  - **Built: the runtime pushes the frame of a call in line.** A send
+    in line to a compiled method whose locals are a known number
+    calls the runtime (`Invoke`: the target, the receiver, the frame,
+    its first slot, the index of the method's code, and the send's
+    shape in a word), which tests for room, moves the receiver under
+    the arguments where it is not on the stack, writes the frame,
+    calls the method's code and answers what it answered, or
+    `NOT_CALLED` with nothing done, on which the code takes its slow
+    side as before. A closure's `value` in line, whose locals are a
+    value, is as it was. One more level of the machine's stack for
+    each such call, Rust's.
+  - **What it gives.** Instructions 671 to 593 thousand; the session's
+    code 2.57 MB to 2.24 MB and its compiling 0.86 s to 0.77 s at
+    threshold 1000, 6.36 MB to 5.51 MB and 2.08 s to 1.84 s at 100.
+    Benchmarks at 1000, interleaved, before and now: DeltaBlue 1486
+    and 1536, Richards 1422 and 1466, Splay 1126 and 1145;
+    MethodFibonacci, which is nothing but such calls, 573 and 527;
+    the rest within 1%.
+  - **Checked.** Unit tests; kernel tests compiled at thresholds 1, 3
+    and 30 with the replay; under collector stress; the session's
+    replay at 100 and 1000. Control: the runtime giving the frame one
+    argument too many, and the kernel tests differ.
+- **Next:** the same for a call in line from an inlined method, whose
+  frames the code still writes and takes off around the call (53
+  thousand instructions of the 593, and the runtime already writes
+  them where the code leaves for the helper). Past that, cutting
+  instructions gives tenths: a method that pays for itself in this
+  session wants compiling to cost several times less, which is another
+  compiler for the first tier, or compiling on another thread.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

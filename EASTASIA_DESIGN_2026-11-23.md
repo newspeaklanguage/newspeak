@@ -1505,11 +1505,109 @@ activation or loop turn).
     30 with the replay; under collector stress; the session's replay
     at 100 and 1000. Control: the runtime giving a frame the wrong
     first local, and the kernel tests differ.
-- **Next:** the threshold: with what a method costs now, where
-  compiling pays for itself. And what is left of a method's cost: the
-  frames written and taken off around a call in line from an inlined
-  method (132 thousand instructions), the call in line itself (247
-  thousand), a send's cases (271 thousand).
+- **The threshold: measured, and 1000 chosen** (2026-11-30). A
+  replay's statistics now give the time spent compiling.
+  - **The session** (`target/ide/session.eurl`, three rounds
+    interleaved; 1.46 s interpreted):
+
+    | threshold | session | methods | code | compiling | the rest |
+    |---|---|---|---|---|---|
+    | 10 | 4.19 s | 1416 | 9.4 MB | 3.07 s | 1.12 s |
+    | 30 | 3.80 s | 1223 | 8.1 MB | 2.68 s | 1.12 s |
+    | 100 | 3.26 s | 977 | 6.4 MB | 2.08 s | 1.18 s |
+    | 300 | 2.61 s | 625 | 4.1 MB | 1.35 s | 1.26 s |
+    | 1000 | 2.18 s | 382 | 2.6 MB | 0.87 s | 1.31 s |
+    | 3000 | 1.93 s | 246 | 1.6 MB | 0.55 s | 1.38 s |
+    | 10000 | 1.65 s | 122 | 0.7 MB | 0.23 s | 1.42 s |
+    | 30000 | 1.55 s | 49 | 0.3 MB | 0.11 s | 1.44 s |
+
+    A method costs 2.2 ms to compile at every threshold. No threshold
+    makes this session faster: it is 1.5 s of work, and what compiled
+    code saves in it (the last column against 1.46 s) is at every
+    threshold a fifth to a ninth of what compiling cost. So the
+    compiling is paid back after five to nine times the session's
+    work, about ten seconds of the IDE computing, whatever the
+    threshold; the threshold chooses how much is spent and how much is
+    then saved.
+  - **Each step down, taken alone:** from 30000 to 10000 the further
+    0.13 s of compiling saves 0.02 s a session; 10000 to 3000, 0.31 s
+    for 0.04 s; 3000 to 1000, 0.32 s for 0.07 s (paid back in under
+    five sessions, the best of them); 1000 to 300, 0.49 s for 0.05 s
+    (ten sessions); 300 to 100, 0.73 s for 0.08 s; 100 to 30, 0.60 s
+    for 0.06 s; 30 to 10, 0.39 s for nothing.
+  - **The benchmarks** (two rounds interleaved, runs per second at
+    100, 1000, 10000, 30000): DeltaBlue 1501, 1480, 1078, 631;
+    Richards 1424, 1414, 1357, 1207; Splay 1122, 1125, 1092, 1071;
+    NLRImmediate 9930, 9916, 9916, 7842; ClosureFibonacci 397, 388,
+    389, 389; MethodFibonacci 572, 571, 562, 562; the rest within 1%.
+    At 1000 nothing loses more than 2%; at 10000 DeltaBlue loses 28%,
+    methods that run once or a few times a run staying interpreted
+    for the seconds a benchmark lasts.
+  - **Chosen: 1000.** The benchmarks keep what they have, the
+    session's compiling falls from 2.08 s to 0.87 s, and it is where a
+    further method compiled last pays back quickest. It is the value
+    to give `EASTASIA_JIT`; the compiler is still off unless that is
+    set (the checks' interpreted runs rely on it).
+  - **Checked** (the statistic only): unit tests, kernel tests
+    compiled at 1000 with the replay.
+- **What a method costs: looked for, and the runtime calls**
+  (thirty-first step, 2026-11-30). The session at threshold 1000: 382
+  methods, 0.86 s compiling, Cranelift 0.79 s of it (register
+  allocation 0.39 s, its optimisations 0.20 s, lowering and emission
+  0.12 s).
+  - **Nothing is wrong with what Cranelift is given.** A method is
+    1756 instructions in 294 blocks, with 186 block parameters, 285
+    branches and 33 calls: Cranelift does about 850 thousand
+    instructions a second, which is its rate. Profiled, the time is in
+    the register allocator's building of live ranges and its
+    allocation loop, in no one place. So the cost is the size.
+  - **Tried and not kept.** Cranelift's single-pass register
+    allocator: 0.86 s to 0.56 s, the code twice the size and the
+    benchmarks three to six times slower. Cranelift's optimisations
+    off: 0.86 s to 0.63 s, the code the same size; the benchmarks
+    between 4% slower (SlotWrite; Richards 3%, MethodFibonacci 2%) and
+    3% faster (NLRLoop): left on, a trade to decide. Helpers called by
+    a convention that preserves every register, each method compiled
+    a second time that way and timed: 0.765 s and 0.756 s, nothing.
+  - **Whose the instructions are** (counted in the emitter, of 671
+    thousand): sends 500 thousand, 88 a send. In them, a call in line
+    219 thousand (1620 calls, 135 each: 104 to test for room, write
+    the callee's frame and call, the rest the inlined method's own
+    frames around it); leaving to the helper 145 thousand (6727
+    times, 21 each); reading the frame's addresses again after
+    anything that may have moved them 131 thousand (9358 times, 14
+    each), counted in the others too.
+  - **Inlining is not it.** With no inlining at all a method is still
+    1065 instructions and 1.35 ms (340 methods, 0.46 s).
+  - **Built: the runtime pushes the frame of a call in line.** A send
+    in line to a compiled method whose locals are a known number
+    calls the runtime (`Invoke`: the target, the receiver, the frame,
+    its first slot, the index of the method's code, and the send's
+    shape in a word), which tests for room, moves the receiver under
+    the arguments where it is not on the stack, writes the frame,
+    calls the method's code and answers what it answered, or
+    `NOT_CALLED` with nothing done, on which the code takes its slow
+    side as before. A closure's `value` in line, whose locals are a
+    value, is as it was. One more level of the machine's stack for
+    each such call, Rust's.
+  - **What it gives.** Instructions 671 to 593 thousand; the session's
+    code 2.57 MB to 2.24 MB and its compiling 0.86 s to 0.77 s at
+    threshold 1000, 6.36 MB to 5.51 MB and 2.08 s to 1.84 s at 100.
+    Benchmarks at 1000, interleaved, before and now: DeltaBlue 1486
+    and 1536, Richards 1422 and 1466, Splay 1126 and 1145;
+    MethodFibonacci, which is nothing but such calls, 573 and 527;
+    the rest within 1%.
+  - **Checked.** Unit tests; kernel tests compiled at thresholds 1, 3
+    and 30 with the replay; under collector stress; the session's
+    replay at 100 and 1000. Control: the runtime giving the frame one
+    argument too many, and the kernel tests differ.
+- **Next:** the same for a call in line from an inlined method, whose
+  frames the code still writes and takes off around the call (53
+  thousand instructions of the 593, and the runtime already writes
+  them where the code leaves for the helper). Past that, cutting
+  instructions gives tenths: a method that pays for itself in this
+  session wants compiling to cost several times less, which is another
+  compiler for the first tier, or compiling on another thread.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

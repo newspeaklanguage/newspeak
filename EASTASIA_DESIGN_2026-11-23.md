@@ -1723,9 +1723,38 @@ activation or loop turn).
     methods and matches; told 0, none; genesis writes the same image
     either way. The unit tests, the agreement gate with its new last
     lines and `JIT_GATE=1`, and the collector's checks.
-- **Next:** the runtime call for a call in line from an inlined
-  method, whose frames the code still writes and takes off around the
-  call (53 thousand instructions of the 593).
+- **The runtime call from an inlined method: tried and not kept**
+  (2026-12-01). A send in line from an inlined method writes that
+  method's frames itself, calls the runtime (`Invoke`) and takes them
+  off again. Tried: one runtime call for all of it, which pushes the
+  frames from the table as the helper's does (`push_inlined`), calls
+  the method, and takes them off (`pop_inlined`) when it returns in
+  line; the code gives the serial numbers and which frames are
+  written, and keeps the cold sides (a non-local return, code that
+  left, frames that cannot come off).
+  - **It was correct:** unit tests, kernel tests compiled at
+    thresholds 1, 3 and 30 with the replay, under collector stress,
+    the session's replay.
+  - **What it gave.** The session's code 2.24 MB to 2.17 MB and its
+    compiling 0.79 s to 0.76 s at threshold 1000; 5.51 MB to 5.29 MB
+    and 1.89 s to 1.81 s at 100.
+  - **What it cost.** Benchmarks at 1000, four rounds interleaved,
+    before and with it: Richards 1532 and 1321 runs per second,
+    ClosureDefFibonacci 297 and 237, ParserCombinators 84 and 81,
+    DeltaBlue 1600 and 1562; the rest within 1%. Not what the code
+    carries (saying only of frames whose scope makes a closure that
+    they are written: the same, Richards 1309) and not leaving more
+    (helper calls 3.19 and 3.10 million). A profile has the two
+    runtime calls in 3885 samples where the one was in 2911: this
+    call is on the path a program runs, where the helper's is not,
+    and what the runtime reads from a table and from the stack the
+    code has in registers and as constants.
+  - **Not kept.** A thirtieth of the code and of the compiling, which
+    no longer stops the program, against a seventh of Richards. The
+    change is in `target/jit/invoke-inlined-not-kept.patch`.
+- **Next:** nothing is waiting in the compiler. What a method costs
+  to compile is its size (step thirty-one), and the cuts left there
+  are on paths that run.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

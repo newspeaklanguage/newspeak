@@ -1709,10 +1709,23 @@ activation or loop turn).
     benchmarks begin to lose. With one thread, taking jobs in another
     order or adding a thread would matter only below 300, where there
     is nothing to gain.
+- **The compiler on unless told not to** (2026-11-30, Gilad's
+  decision). `EASTASIA_JIT` unset is now 1000 (`JIT_THRESHOLD` in the
+  command-line program); `EASTASIA_JIT=0` is the interpreter alone;
+  any other number is the threshold, as before. The library's `Vm`
+  still compiles nothing until given a threshold, so the unit tests
+  are as they were. `scripts/agree.sh` and `scripts/collector.sh` set
+  `EASTASIA_JIT=0` for their interpreted runs, and `agree.sh` ends
+  with Eastasia told nothing: the kernel tests, a replay of Eurasia's
+  recording, a recording replayed on Eurasia from the start and from
+  a checkpoint, the IDE session.
+  - **Checked.** Told nothing, the session's replay compiles 349
+    methods and matches; told 0, none; genesis writes the same image
+    either way. The unit tests, the agreement gate with its new last
+    lines and `JIT_GATE=1`, and the collector's checks.
 - **Next:** the runtime call for a call in line from an inlined
   method, whose frames the code still writes and takes off around the
-  call (53 thousand instructions of the 593). Whether the compiler is
-  on by default at 1000 is to be decided.
+  call (53 thousand instructions of the 593).
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

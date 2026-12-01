@@ -1601,13 +1601,78 @@ activation or loop turn).
     and 30 with the replay; under collector stress; the session's
     replay at 100 and 1000. Control: the runtime giving the frame one
     argument too many, and the kernel tests differ.
-- **Next:** the same for a call in line from an inlined method, whose
-  frames the code still writes and takes off around the call (53
-  thousand instructions of the 593, and the runtime already writes
-  them where the code leaves for the helper). Past that, cutting
-  instructions gives tenths: a method that pays for itself in this
-  session wants compiling to cost several times less, which is another
-  compiler for the first tier, or compiling on another thread.
+- **Where the compiling falls, and another thread for it**
+  (thirty-second step, 2026-11-30). The total says little of how a
+  session feels; the time compiling in each top-level event of the
+  recorded session does (1344 events, one run each).
+  - **Measured: it comes in bursts.** One method is 1 ms at the
+    median, 13 ms at the 99th percentile, 19 ms at most. But the first
+    time a part of the IDE runs, many methods come due in one event.
+    At threshold 1000, 10 events have more than 16 ms of compiling, 5
+    more than 50 ms, the worst 166 ms (65 methods); at 100, 16, 8 and
+    470 ms; at 10000, 4, 1 and 61 ms. Events that are 6, 12 and 51 ms
+    interpreted are 52, 95 and 138 ms at 1000, and the session's
+    longest, 389 ms, is 494 ms: the code does not pay for itself in
+    the event that has it made. Cranelift's optimisations off would
+    make those a quarter shorter, which is still a pause.
+  - **Built: the compiler's thread.** Compiling is three parts. The VM
+    gathers what the compiler reads into a `Job`, which holds nothing
+    of the heap (the bytecode, the sites from feedback, the methods to
+    inline, the layouts); it notes the lineages the code will rely on
+    and gives the code its place among the compiled methods then,
+    since the code holds that place as a constant. The compiler's
+    thread, started with the first job, makes the machine code
+    (`Generated`), with a Cranelift context of its own, in the order
+    asked. The VM installs it: it alone touches the memory code runs
+    in. Meanwhile the method runs interpreted, or in its old code if
+    it is being compiled again.
+  - **When the code is taken.** Where the VM looks for compiled code,
+    it first takes what the thread has done, without waiting. Code
+    for a method that is running compiled code is installed at once;
+    code for a method with none waits until the method is next at an
+    entry, where its frame names the method (so nothing holds a
+    reference to a method across a collection). Dropped instead: code
+    made before all compiled code was discarded (its epoch is old),
+    code for a method since gone or sent back to the interpreter (the
+    code table's entry no longer names the job), and code one of whose
+    lineages a commit changed or a collection released meanwhile (the
+    place was marked as an installed method's would be). What a site
+    learns while its method is being compiled marks the method stale,
+    as it does for installed code.
+  - **Two switches.** `EASTASIA_JIT_WAIT`: the VM waits for each
+    method's code where it asks, which is compiling as it was, the
+    same in every run; the checks use it. `EASTASIA_JIT_LAG=n`, for
+    testing: what the thread has done is taken only at every nth look
+    for compiled code, and then all of it, waited for, so that much
+    happens between asking and getting, the same in every run. The
+    statistics count the code compiled and not used, by reason.
+  - **What it gives.** At threshold 1000 the VM's own part of
+    compiling (gathering, taking, installing) is 7 ms for the whole
+    session and 1.6 ms in the worst event; at 100, 11 ms and 2 ms. The
+    session takes 1.29 s, against 1.36 s interpreted and 2.18 s
+    compiled where asked: compiled, it is now the faster. Fewer methods
+    are compiled (354 for 382), the session ending with some on their
+    way or not yet at an entry; why exactly was not looked into.
+    Benchmarks at 1000, interleaved,
+    waiting and not: the same within their spread (DeltaBlue 1558 and
+    1583, Richards 1518 and 1508, Splay 1212 and 1204).
+  - **Checked.** Unit tests, one for a job done on the thread; kernel
+    tests at thresholds 1, 3 and 30 with the replay, waiting, not
+    waiting, and with lags of 10, 1000 and 20000; under collector
+    stress the same; not waiting, the kernel tests 48 times and the
+    session's replay 32 times at four thresholds each, all the same.
+    Controls, under lag: without the test of the epoch the kernel
+    tests differ. Without the test that the lineages still hold they
+    do not, at any lag tried, though the count shows such code made (2
+    of 1772 methods at threshold 3, lag 1000): no test here has a
+    commit change what a method being compiled relies on and then
+    looks. That test stands on the argument, not on a failing run.
+- **Next:** the threshold again, now that compiling does not stop the
+  program: lower than 1000 may pay. Then the same runtime call for a
+  call in line from an inlined method, whose frames the code still
+  writes and takes off around the call (53 thousand instructions of
+  the 593). Whether one compiler thread keeps up when much comes due
+  at once was not measured.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

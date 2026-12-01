@@ -1667,17 +1667,56 @@ activation or loop turn).
     of 1772 methods at threshold 3, lag 1000): no test here has a
     commit change what a method being compiled relies on and then
     looks. That test stands on the argument, not on a failing run.
-- **Next:** the threshold again, now that compiling does not stop the
-  program: lower than 1000 may pay. Then the same runtime call for a
-  call in line from an inlined method, whose frames the code still
-  writes and takes off around the call (53 thousand instructions of
-  the 593). Whether one compiler thread keeps up when much comes due
-  at once was not measured.
+- **The threshold again: 1000 stands** (2026-11-30). Measured with
+  compiling on its own thread.
+  - **The session** (five rounds interleaved; 1.47 s interpreted in
+    this run). In the background: the time, the processor time of
+    both threads, the methods compiled. Waiting: the time and the
+    methods.
+
+    | threshold | background | both threads | methods | waiting | methods |
+    |---|---|---|---|---|---|
+    | 10 | 1.47 s | 2.85 s | 444 | 3.98 s | 1416 |
+    | 30 | 1.48 s | 2.86 s | 450 | 3.61 s | 1224 |
+    | 100 | 1.45 s | 2.80 s | 486 | 3.11 s | 977 |
+    | 300 | 1.44 s | 2.45 s | 398 | 2.51 s | 625 |
+    | 1000 | 1.38 s | 2.13 s | 350 | 2.14 s | 381 |
+    | 3000 | 1.40 s | 1.88 s | 234 | 1.89 s | 246 |
+    | 10000 | 1.44 s | 1.64 s | 120 | 1.64 s | 122 |
+
+    The session no longer depends on the threshold: 1.38 to 1.48 s
+    from 10 to 10000, 1000 the best by little.
+  - **One thread does not keep up below about 300.** At 10 it
+    compiles for 1.39 s of the 1.47 s and finishes 444 of the 1416
+    methods asked for; at 100, 486 of 977. From 1000 up it does (350
+    of 381, the rest still waiting at the end). Jobs are taken in the
+    order asked, so below 300 a method that runs much waits behind
+    ones that do not; the session is no slower for it, and the lower
+    threshold costs only the second processor (2.85 s against 2.13 s).
+    A replay leaves no time between events; a person does, so live
+    the thread has more room than here.
+  - **The benchmarks** (three rounds interleaved, in the background,
+    runs per second at 10, 100, 300, 1000, 3000, 10000): DeltaBlue
+    1555, 1593, 1595, 1537, 1540, 1221; Richards 1516, 1532, 1533,
+    1524, 1501, 1462; Splay 1169, 1141, 1160, 1174, 1141, 1136; the
+    rest within 2% at every threshold. From 10 to 3000 nothing differs
+    by more than its spread; at 10000 DeltaBlue loses 21% and Richards
+    4%, as before. Waiting at 1000: the same as the background (1570,
+    1532, 1158).
+  - **Chosen: 1000 still.** Nothing is gained below it, in the
+    session or the benchmarks, and below 300 the thread is behind and
+    the second processor busy the whole session; above it the
+    benchmarks begin to lose. With one thread, taking jobs in another
+    order or adding a thread would matter only below 300, where there
+    is nothing to gain.
+- **Next:** the runtime call for a call in line from an inlined
+  method, whose frames the code still writes and takes off around the
+  call (53 thousand instructions of the 593). Whether the compiler is
+  on by default at 1000 is to be decided.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level
-  out at megamorphic sites; compiling on another thread;
-  per-loop counters; on-stack replacement as such (entries at every
+  out at megamorphic sites; per-loop counters; on-stack replacement as such (entries at every
   instruction do its work); compiled code inside a
   callback that the host makes during a turn.
 

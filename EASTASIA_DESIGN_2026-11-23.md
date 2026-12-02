@@ -1878,10 +1878,78 @@ activation or loop turn).
     strings equal whenever they are of one size makes both differ. `<` answered
     as `<=` changed nothing anywhere, so nothing we run depends on `<` of two
     equal small integers sent to self.
-- **Next:** the natives left: `<` of a Float with a SmallInteger and
-  `asInteger` of a Float (CD), `copyFrom:to:` of a String and the
-  send with no arguments at a site with more lineages than cases
-  (Json), `sin` and `cos`.
+- **Four natives more in line** (thirty-fourth step, 2026-12-02), the
+  rest of what the Are We Fast Yet benchmarks call.
+  - **A comparison of a Float with a SmallInteger** (`Compare`, which
+    took only another Float): the SmallInteger as the Float nearest
+    it, as the runtime compares them and as the arithmetic of a Float
+    already took it.
+  - **`asInteger` of a Float** (`Truncate`): toward zero, where the
+    Float is above -2^62 and below 2^62, so that the whole part is a
+    SmallInteger; anything else, and what is not a number, the
+    helper's.
+  - **`sin` and `cos` of a Float** (`Sine`, `Cosine`): a call of the
+    runtime's own function, with no frame made and no native looked
+    up, into a fresh Float.
+  - **`copyFrom:to:` of a String** (`CopyString`), for an instance of
+    String itself: positions that are SmallIntegers and within the
+    String, and at most 1024 bytes; a fresh String filled by the call
+    that fills a concatenation.
+  - **What it gives.** Calls of the helper in one run of CD: 378
+    thousand to 151 thousand. Runs per second, three rounds
+    interleaved, before and now: Json 653 and 751, CD 1.109 and 1.135;
+    the other fourteen and the first suite unchanged.
+  - **Checked.** The agreement gate with the compiler
+    (`JIT_GATE=1 sh scripts/agree.sh`), `scripts/awfy.sh`, and under
+    collector stress with the heap verified, compiled, the kernel
+    tests and the sixteen Are We Fast Yet results. Controls, each made
+    in the emitter and taken out again: a comparison with a
+    SmallInteger answered the other way, `asInteger` one more, and
+    `sin` as `cos` make the Are We Fast Yet results differ;
+    `copyFrom:to:` from the String's start makes the kernel tests
+    differ. (Comparing with the SmallInteger negated changed nothing:
+    CD compares with zero.) The working tree held another session's
+    changes while these ran (the host for Objective-C), so the step
+    was also built alone, on the commit before it and the contract's
+    last commit: the quick checks pass on that too.
+- **A frame's literals across a minor collection** (fixed 2026-12-02).
+  A frame keeps its method's literals and mixin, so that a send does
+  not go through the method. A full collection took them from the
+  method again (it flushes the lookup cache, which does); a minor one
+  did not, and a method made since the last collection is young, as
+  are its literals and its mixin: if a minor collection fell while a
+  frame of such a method was live, they moved and the frame kept where
+  they had been.
+  - **How it showed.** `scripts/collector.sh`, on a kernel image of
+    that morning: the interpreter with a collection every 5003
+    allocations stopped in MirrorBuilderTests
+    (`testNewNestedClassSeenInSubclass`) with `invalid bytecode in
+    OldNested at index 12`, a send whose selector the literals did not
+    hold. Not at 997, 101, 5000 or 5004, and not on the image of the
+    night before: it takes a class compiled, no collection, a method
+    of it called, and a minor collection during the call. The two
+    commits before stopped the same way on that image.
+  - **The fix.** After a minor collection, every frame takes its
+    literals and mixin from its method (`Vm::collect`).
+  - **The check.** With `EASTASIA_GC_VERIFY`, after every collection
+    each frame's literals and mixin are asserted to be its method's.
+    Without the fix, the check stops the run at 5003 at the collection
+    itself (collection 505, a frame of `OldNested`), before anything
+    goes wrong.
+  - **Checked.** The interpreted kernel tests under stress, the heap and
+    the frames verified, pass at 5003, 997 and 101; without the fix the
+    frame check stops the 5003 run at collection 505. Then the full
+    checks, on the tree with the four natives: fmt, clippy, 97 unit
+    tests, the agreement gate, the collector script (all three intervals
+    and replay under stress), the Are We Fast Yet check (16 right), and
+    both compiled stress runs (kernel tests and the sixteen benchmarks)
+    the same as interpreted.
+- **Next:** what CD still calls the helper for: a SmallInteger times a
+  Float, which the native answers by sending `multiplyFromInteger:` to
+  the Float, a method of the kernel's (`x asFloat * self`); in line it
+  would be a send inlined on the Float's lineage, not a native. In
+  Json, the send with no arguments at a site with more lineages than
+  cases.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

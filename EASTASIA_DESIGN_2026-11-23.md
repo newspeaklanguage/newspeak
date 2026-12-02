@@ -1752,9 +1752,136 @@ activation or loop turn).
   - **Not kept.** A thirtieth of the code and of the compiling, which
     no longer stops the program, against a seventh of Richards. The
     change is in `target/jit/invoke-inlined-not-kept.patch`.
-- **Next:** nothing is waiting in the compiler. What a method costs
-  to compile is its size (step thirty-one), and the cuts left there
-  are on paths that run.
+- **Not making the closure: what there is to gain, measured**
+  (2026-12-01; put off on 2026-11-28 with the gain unknown). Counted
+  in the code compiled, at threshold 1000, with counters since taken
+  out (`target/jit/closure-elision-probe.patch`).
+  - **How many.** Over the benchmarks compiled code makes 835 million
+    closures and 827 million activations for them. Of the closures,
+    789 million (94%) have their body inlined and are taken by nothing
+    else: no send that is not inlined, no other instruction, no
+    return (the slow sides of the inlined sends apart). 481 million
+    (58%) besides have no send that calls while a slot holds them.
+    Over the IDE session: 88 thousand, 42 thousand and 7 thousand.
+    The session has nothing to gain; this is for the benchmarks.
+  - **What making them costs.** Each such closure and its activation
+    written a second time, off the clock, as objects nothing refers
+    to, and the time that adds taken as what the first costs: of a
+    run, NLRImmediate 29%, ClosureDefFibonacci 20%, NLRLoop 11%,
+    DeltaBlue 6%, Richards 5%, ParserCombinators 1%, the rest
+    nothing. Not counted: the inlined method's frame, which is
+    written for the closure's sake, and what a frame with an
+    activation costs when it returns.
+  - **What it takes.** The clock is the allowance compiled code
+    counts down: a closure not made takes one from it, and one more
+    for the frame's activation the first time. The values the closure
+    would hold stay in variables, which the inlined body reads. The
+    closure and the activation must be there, made off the clock,
+    whenever anything but this code can see the frame: where the code
+    leaves or the helper runs an instruction, and the activation also
+    where the interpreter may go on in the frame, or it would count
+    it a second time. Two sizes of it:
+    - **No call while the closure is not made** (the 58%). Nothing
+      runs but this code, so the only places are the code's own cold
+      sides, each of which first asks the runtime to make what is not
+      made. A frame that calls after its closure is dead makes the
+      activation before the call.
+    - **Across calls** (the 94%). While the method called runs, a
+      collection, a checkpoint (whose image must be Eurasia's), a
+      query of instances, a non-local return or the debugger may look
+      at the frame: each must first make what the frame holds unmade,
+      from a description kept for every send that calls (7.4).
+  - **Decided (Gilad, 2026-12-01): left skipped.** It is for the
+    benchmarks alone.
+- **The Are We Fast Yet benchmarks** (2026-12-02). Sixteen programs
+  and the collections they carry (`Som.ns`), converted from ns-next's
+  Newspeak versions (github.com/b-strauss/ns-next, themselves from
+  SOMns) into `newspeak/benchmarks/are-we-fast-yet`, the originals
+  beside them in `orig/`. Converted by rule: `///` comments; a decimal
+  literal, which here is an exact number, sent `asFloat`; `notNil`,
+  which the kernel has not, written `isNil not`. Run by
+  `newspeak/EurasiaAreWeFastYetApp.ns`, which measures as
+  `EurasiaBenchmarkApp` does, to a thousandth of a run per second;
+  with `verify` each benchmark runs once, and each checks its own
+  result. `scripts/awfy.sh` builds the image (`target/awfy/base.eus`)
+  and requires the sixteen results right and the same on Eurasia, on
+  Eastasia interpreted and on Eastasia compiled at threshold 1.
+  - **Measured**, runs per second, Eurasia, Eastasia interpreted,
+    Eastasia as it runs by default (two runs, within 5% of each
+    other), and the last over the interpreter:
+
+    | benchmark | Eurasia | interpreted | compiled | times |
+    |---|---|---|---|---|
+    | Bounce | 466 | 458 | 4743 | 10.4 |
+    | CD | 0.110 | 0.108 | 1.063 | 9.8 |
+    | DeltaBlue | 0.919 | 0.923 | 5.249 | 5.7 |
+    | DeltaBlueTon80 | 98.2 | 97.1 | 1498 | 15.4 |
+    | Havlak | 0.178 | 0.174 | 1.736 | 10.0 |
+    | Json | 58.1 | 60.8 | 610 | 10.0 |
+    | List | 335 | 369 | 3381 | 9.2 |
+    | Mandelbrot | 0.076 | 0.072 | 1.576 | 21.9 |
+    | NBody | 0.210 | 0.204 | 2.403 | 11.8 |
+    | Permute | 307 | 307 | 5859 | 19.1 |
+    | Queens | 300 | 292 | 3213 | 11.0 |
+    | Richards | 8.97 | 9.12 | 107.4 | 11.8 |
+    | RichardsTon80 | 87.8 | 116.3 | 1516 | 13.0 |
+    | Sieve | 544 | 549 | 15925 | 29.0 |
+    | Storage | 391 | 385 | 3968 | 10.3 |
+    | Towers | 155 | 157 | 1859 | 11.9 |
+
+  - **What they show that the other eleven did not: natives the code
+    does not take in line.** Over one run of the suite the code calls
+    the helper 119 million times (3 million over the other
+    benchmarks), nearly all of it in five programs and for a few
+    natives (`EASTASIA_JIT_PROFILE`, calls in about 3.5 s each):
+    - `=` of a String: DeltaBlue 8.0 million, CD 2.8 million, Json 1.7
+      million. DeltaBlue, the least gained (5.7 times), compares the
+      names of its strengths, which are symbols in SOMns.
+    - `sqrt` of a Float: NBody 10.0 million, CD 0.2 million; `sin` and
+      `cos` in CD, 0.1 million each.
+    - `<` of a SmallInteger that is the frame's receiver (a method of
+      the kernel's sending to self): Bounce 5.7 million.
+    - `<` of a Float and `asInteger` of a Float: CD 0.4 million each.
+    - `copyFrom:to:` of a String: Json 1.7 million; and a send with no
+      arguments at a site with more lineages than cases, each
+      answering its receiver: Json 0.9 million.
+- **Three natives more in line** (thirty-third step, 2026-12-02),
+  those the Are We Fast Yet benchmarks call most.
+  - **A comparison of a SmallInteger with another at an ordinary
+    send** (`SmallCompare`). The instructions for arithmetic compare
+    in line already; a method of the kernel's that sends `<` to self
+    does not use them, and went to the helper. Both tags zero, the
+    words are compared as they are.
+  - **`sqrt` of a Float** (`Sqrt`): the machine's, correctly rounded
+    as the runtime's is, into a fresh Float.
+  - **`=` of a String with a String** (`StringEquals`): the same
+    object, or as many bytes and, by a call, the same ones. With
+    anything but a String, the helper's.
+  - **What it gives.** Calls of the helper in a run: Bounce 5.7
+    million to 26 thousand, NBody 10.0 million to 0.1 million,
+    DeltaBlue 8.0 million to 0.2 million. Runs per second, two rounds
+    interleaved, before and now: DeltaBlue 4.92 and 10.79, NBody 2.16
+    and 3.24, Bounce 4662 and 6327, Json 594 and 639, CD 1.021 and
+    1.075; the other eleven within 2%. The first suite, three rounds:
+    unchanged (its DeltaBlue 1511 and 1568, Splay 1204 and 1247,
+    within their spread).
+  - **Checked.** The unit tests (84), the agreement gate with the compiler
+    (`JIT_GATE=1 sh scripts/agree.sh`), the collector checks, and
+    `scripts/awfy.sh` (16 results right, the same on both VMs, compiled or
+    interpreted). Under collector stress with the heap verified
+    (`EURASIA_GC_STRESS=997`), compiled: the kernel tests as interpreted, and
+    the sixteen Are We Fast Yet results right (twenty minutes; Mandelbrot and
+    NBody make a float at every step). Controls, each made in the emitter and
+    taken out again: `<` answered as `>` makes the Are We Fast Yet results and
+    the kernel tests differ; `sqrt` answered as the absolute value makes the
+    Are We Fast Yet results differ and leaves the kernel tests as they were;
+    strings equal whenever they are of one size makes both differ. `<` answered
+    as `<=` changed nothing anywhere, so nothing we run depends on `<` of two
+    equal small integers sent to self.
+- **Next:** the natives left: `<` of a Float with a SmallInteger and
+  `asInteger` of a Float (CD), `copyFrom:to:` of a String and the
+  send with no arguments at a site with more lineages than cases
+  (Json), `sin` and `cos`.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

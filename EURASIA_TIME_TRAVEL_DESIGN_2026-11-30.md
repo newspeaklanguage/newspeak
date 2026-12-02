@@ -380,7 +380,7 @@ walk (section 4.3).
 **2026-12-02. Step 1 done:** contract-v9 merged into eurasia's `main`
 (`5a60769`).
 
-**Step 2 done (uncommitted):** native tier 1.
+**Step 2 done (eurasia d3c74e8):** native tier 1.
 - `eurasia --events LOG` lists the top-level events and checkpoints by
   position.
 - `eurasia --replay LOG [CHECKPOINT] --to POSITION [--save FILE] [--live]`
@@ -402,6 +402,48 @@ walk (section 4.3).
 - A recording made on the command line has one top-level event: that host
   blocks, so timers are waited out inside the start. Moments come from
   recordings made on non-blocking hosts (the browser, Node).
+
+**Step 3, browser tier 1 (2026-12-02, eurasia 6564a51).**
+- **Shared with the command line:** `Log::index_lines` and
+  `Log::check_stop` (eurasia-core), and `eurasia_snapshot::moment`, which
+  replays a log to a moment and writes it as a checkpoint. `eurasia
+  --events` and `--replay --to` now use them.
+- **wasm:** `eurasia_timeline()` decodes a log and answers its index;
+  `eurasia_moment(to, from)` answers the moment, or the divergence.
+- **`web/replay.mjs`:** runs them in a VM instance of its own whose host
+  imports all throw, since a replay must never reach a host. In-thread
+  for Node, in a Worker (`web/replay-worker.mjs`) for pages.
+- **`web/timeline.mjs`:** the panel (every event and checkpoint, and an
+  Open button per event). Opening a moment keeps it in the origin private
+  file system (directory `eurasia-moments`, the last five) and opens
+  `ide.html?moment=name` in a new tab, where it goes on live.
+- **Where it shows:**
+  - In a recording IDE (`ide.html?record=n`), `eurasiaTimeline()` or
+    Ctrl-Shift-T shows the session's own timeline.
+  - `timeline.html` shows a saved log's (file picker, or `?log=url`;
+    `?ide=` names the IDE page, `eurasia-timeline.html?ide=eurasia-ide.html`
+    in out/).
+- **Checked:**
+  - `replay-tests.sh` step 6 on wasm: the same index as the command line,
+    and a byte-identical moment, which run under Node prints the rest of the
+    recording. A log altered before the moment is refused with the
+    divergence, and so is a bad position.
+  - By hand in the browser pane:
+    - a recording IDE's timeline listed 529 events;
+    - a moment opened from it came up live (a click opened an inspector);
+    - the moment before the click on Workspaces showed the Home page while
+      the recording page showed Workspaces;
+    - `timeline.html` loaded a saved log.
+- **Limits:**
+  - Labels are raw: an idle callback shows as its expat number and
+    arguments, not as "click on Workspaces".
+  - A recording IDE keeps two checkpoints (`keep=2`), so the timeline covers
+    only the stretch since the older one.
+  - The automated pane blocks the new tab (a popup), so `openMoment` falls
+    back to opening the moment in the same tab. A user's own click opens a
+    new tab.
+  - Ctrl-Shift-T is free on macOS. On Windows and Linux Chrome keeps it
+    (reopen a closed tab), so `eurasiaTimeline()` is the way in there.
 
 **Found: the monotonic clock does not continue across a restore.**
 - A checkpoint holds its pending timers' wakeups in the clock of the VM

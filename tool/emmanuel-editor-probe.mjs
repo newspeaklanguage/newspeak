@@ -435,12 +435,14 @@ console.log(`${scenarios.length - failures}/${scenarios.length} scenarios passed
   console.log(`lexical errors described ${ok ? "yes" : "NO"}\n     ${JSON.stringify(stray)}\n     ${JSON.stringify(literal)}\n     ${JSON.stringify(bracket)}\n     after a fix: ${JSON.stringify(fine)}`);
 }
 
-// The new styles render as their HTML elements, and a background as the
-// document's background image, in the viewer and in the editor. The control
-// renders the source as HTML and must be caught.
+// The new styles render as their HTML elements (underline, a style of the
+// stylesheet, as an underlined span), and a background as the document's
+// background image, in the viewer and in the editor. The control renders the
+// source as HTML and must be caught.
 {
   const src = "[\\background: 'eye.png'\\][\\paragraph\\]a[\\underline\\]u[\\endUnderline. strikethrough\\]s[\\endStrikethrough\\]H[\\subscript\\]2[\\endSubscript\\]x[\\superscript\\]2[\\endSuperscript. endParagraph\\]";
-  const looks = `(() => { const tags = ['u', 's', 'sub', 'sup'].every((t) => document.body.querySelector(t + '[data-steps]'));
+  const looks = `(() => { const tags = ['s', 'sub', 'sup'].every((t) => document.body.querySelector(t + '[data-steps]'))
+      && [...document.body.querySelectorAll('span[data-steps]')].some((e) => e.textContent === 'u' && getComputedStyle(e).textDecorationLine.includes('underline'));
     const art = document.body.querySelector('article'); const bg = art ? getComputedStyle(art).backgroundImage : 'none';
     return [tags, bg]; })()`;
   const check = async (asHTML) => {

@@ -469,6 +469,20 @@ exception library does this with `vm abandonCallback: exception` (below);
 | `vm halt` | 103 | control | Enters the debugger when there is one; otherwise ends the VM with a stack dump. |
 | `vm versions` | new | resource | `{kernel version. bytecode version}` |
 
+*The monotonic clock across a restore (decided 2026-12-02; Eurasia,
+snapshot format 10).* `vm monotonicNanos`, and the timers the program sets
+by it, are the program's clock: the host's plus a shift, 0 until a restore.
+A checkpoint saves the shift and the latest time the program has read.
+Restored into a new host, the VM sets the shift so that the new host's
+first reading is that latest time: program time never goes back across a
+restore, and a timer pending in the image comes due after the delay it had
+left. A replay resumes the checkpoint itself and keeps its shift, so a
+recording logs the host's readings and a replay of it reads the same ones.
+Before this, a restored image's clock started over with the new host's:
+its timers waited about as long as the image had run, and its readings
+went back (`EurasiaClockProbe`; `EURASIA_TIME_TRAVEL_DESIGN_2026-11-30.md`,
+section 11). Eastasia must do the same.
+
 ## 9. Memory, snapshots, replay (kernel operations)
 
 | Operation | psoup | Category | Result | Notes |

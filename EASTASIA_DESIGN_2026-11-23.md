@@ -1944,12 +1944,72 @@ activation or loop turn).
     and replay under stress), the Are We Fast Yet check (16 right), and
     both compiled stress runs (kernel tests and the sixteen benchmarks)
     the same as interpreted.
-- **Next:** what CD still calls the helper for: a SmallInteger times a
-  Float, which the native answers by sending `multiplyFromInteger:` to
-  the Float, a method of the kernel's (`x asFloat * self`); in line it
-  would be a send inlined on the Float's lineage, not a native. In
-  Json, the send with no arguments at a site with more lineages than
-  cases.
+- **A SmallInteger with a Float** (thirty-fifth step, 2026-12-02).
+  SmallInteger's `+`, `-` and `*` are natives that, given a Float, send
+  it `addFromInteger:`, `subtractFromInteger:` or `multiplyFromInteger:`,
+  each a kernel method `^x asFloat op self`. Compiled code now does that
+  in line where the kernel's are as they were made.
+  - **The recognition** (`float_from_integer`, at compilation): Float
+    answers the selector with an ordinary method whose bytecode is
+    exactly the parameter, `asFloat` sent to it, the receiver, the common
+    send, the answer; `asFloat` of a SmallInteger and the operation of a
+    Float are the natives; and the VM has the selector as a symbol
+    already, since the native's first send of it makes the symbol, which
+    a checkpoint keeps. The code relies on SmallInteger's lineage and
+    Float's, which it noted already, so a change to any of these methods
+    discards it.
+  - **The code** (`Action::SmallFloat`): the operand must be a Float;
+    room for two Floats is found before either is made; the first is the
+    SmallInteger as a Float, the second the answer. Two, because the
+    method makes two, and the allocation clock counts them. The method's
+    frame is not pushed, but its serial number is taken, as for an
+    inlined method: frames carry their serial numbers into a checkpoint.
+  - **How the serial number showed.** The first version took none, and
+    passed everything but one line of the agreement gate: the compiled
+    replay of the IDE session, whose second checkpoint differed in 42
+    bytes, the serial numbers of the frames, each short by the number of
+    subtractions done in line (in `h:s:v:`, `1 - aFloat`). Nothing else
+    in the checks does a SmallInteger with a Float and then compares a
+    checkpoint.
+  - **Measured.** CD's helper calls 158K to 108K (the 45K sends of `*`
+    gone). No time gained that the measurement shows: CD 1.142 before,
+    1.137 now, within the spread; the rest and the first suite unchanged.
+  - **Control.** With the product made a sum, the Are We Fast Yet check
+    fails at CD.
+  - **Checked.** The agreement gate with the compiler
+    (`JIT_GATE=1 sh scripts/agree.sh`), `scripts/collector.sh`,
+    `scripts/awfy.sh`, and under collector stress with the heap
+    verified, compiled, the kernel tests and the sixteen Are We Fast
+    Yet results. The gate's compiled replay of the IDE session is the
+    check that caught the serial number; the others passed without it.
+- **State of play (2026-12-02): compiler work held.** Other sessions
+  are working in this tree (the FFI, native Hopscotch), so the compiler
+  stops here until they are done; nothing of it is uncommitted.
+  - **Where it stands.** Thirty-five steps, the last the SmallInteger
+    with a Float. The compiler is on by default at threshold 1000. All
+    the checks pass on the last step: lint, 97 unit tests, the agreement
+    gate with the compiler, the collector script, the sixteen Are We
+    Fast Yet results, and the kernel tests and those results compiled
+    under collector stress.
+  - **What the last steps bought.** The four natives in line: Json 653
+    to 751, CD 1.109 to 1.135. The SmallInteger with a Float: a third of
+    CD's helper calls, no time. It is kept on the chance that it pays
+    once CD's other calls are gone, and is to be taken out if it does
+    not.
+  - **Skipped by decision.** Closure elision (measured; Gilad,
+    2026-12-01). Not to be started without asking.
+  - **Next, when the work resumes:** in Json, the send with no arguments
+    at a site with more lineages than cases. In CD, what the helper is
+    still called for: sends to ordinary methods at sites with two
+    lineages, a Float's `<=` and a SmallInteger's `asFloat` at sites the
+    compiler does not take.
+  - **To whoever touches the compiler next.** Code in line that stands
+    for a method's activation owes a checkpoint everything the
+    activation would have left: the allocation clock, a frame's serial
+    number, and any symbol a native's send would have made. Only the
+    gate's compiled replay of the IDE session shows a serial number
+    missing; run the full gate, which takes over an hour, before a
+    commit.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

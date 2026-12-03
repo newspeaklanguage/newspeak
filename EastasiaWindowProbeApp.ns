@@ -1,7 +1,7 @@
 Newspeak3
 'Eurasia'
 class EastasiaWindowProbeApp usingPlatform: platform = (
-	(* Steps 3 and 5 of Eastasia's FFI (EASTASIA_FFI_DESIGN_2026-12-02.md): a window whose view is a class defined from Newspeak. Its drawRect: draws through CoreGraphics, and its mouseDown: and keyDown: take events. The run loop calls drawRect: and mouseDown: while the VM is idle (idle callbacks, each a turn); rendering the view into a bitmap and sending the window a key event call drawRect: and keyDown: during a host operation (callbacks within a turn). Its keyDown: hands the event to the input system, which calls the view's insertText:replacementRange: (NSTextInputClient). A block, a local event monitor, sees the mouse event. A menu whose item targets an object of a class defined in Newspeak is checked by its action and its key equivalent, and a private pasteboard (not the user's clipboard) keeps a String. Timers drive the steps. The red is checked by its components with some room: the bitmap a view caches its display in holds the display's colours (Display P3 on recent Macs), labelled as calibrated RGB, so sRGB red does not come back as 255, 0, 0. Each check prints ok or FAILED and what it saw; the run ends with done, and the window closes. Run with eastasia --app; recorded, it replays headless on Eastasia and on Eurasia (eastasia/scripts/ffi.sh). *)
+	(* Steps 3 and 5 of Eastasia's FFI (EASTASIA_FFI_DESIGN_2026-12-02.md): a window whose view is a class defined from Newspeak. Its drawRect: draws through CoreGraphics, and its mouseDown: and keyDown: take events. The run loop calls drawRect: and mouseDown: while the VM is idle (idle callbacks, each a turn); rendering the view into a bitmap and sending the window a key event call drawRect: and keyDown: during a host operation (callbacks within a turn). Its keyDown: hands the event to the input system, which calls the view's insertText:replacementRange: (NSTextInputClient). A block, a local event monitor, sees the mouse event. A menu whose item targets an object of a class defined in Newspeak is checked by its action and its key equivalent, and a private pasteboard (not the user's clipboard) keeps a String. Timers drive the steps. A block run by an operation queue on another thread, and the blocks of a concurrent enumeration, reach Newspeak on the main thread (section 11.2). Last, the view's context menu is opened by a posted right click and tracked by AppKit, and a timer that fires meanwhile sees the run loop in its tracking mode and cancels the menu: the live host's VM runs from AppKit's run loop in every mode (EASTASIA_FFI_DESIGN section 11.1). The application never activates (its activation policy is prohibited), so it takes no keystrokes from the user. The red is checked by its components with some room: the bitmap a view caches its display in holds the display's colours (Display P3 on recent Macs), labelled as calibrated RGB, so sRGB red does not come back as 255, 0, 0. Each check prints ok or FAILED and what it saw; the run ends with done, and the window closes. Run with eastasia --app; recorded, it replays headless on Eastasia and on Eurasia (eastasia/scripts/ffi.sh). *)
 	
 	|
 		Kernel
@@ -17,6 +17,12 @@ class EastasiaWindowProbeApp usingPlatform: platform = (
 		menuHits
 		monitorHits
 		monitor
+		actors
+		queue
+		backgroundOnMain
+		marks
+		marked
+		enumerations
 	|
 ) (
 	check: name <String> that: condition <Boolean> saw: seen = (
@@ -64,9 +70,47 @@ class EastasiaWindowProbeApp usingPlatform: platform = (
 			saw: (pasteboard stringForType: type).
 		pasteboard releaseGlobally
 	)
+	checkTimerDuringTracking: window view: view global: global = (
+		| menu right mode |
+		menu:: (global at: 'NSMenu') alloc initWithTitle: 'Context'.
+		menu addItemWithTitle: 'Nothing' action: nil keyEquivalent: ''.
+		view setMenu: menu.
+		right:: (global at: 'NSEvent') mouseEventWithType: 3
+			location: ((global at: 'CGPoint') newWithArguments: {50. 50. })
+			modifierFlags: 0
+			timestamp: 0
+			windowNumber: window windowNumber
+			context: nil
+			eventNumber: 0
+			clickCount: 1
+			pressure: 1.
+		(global at: 'NSApplication') sharedApplication postEvent: right atStart: false.
+		actors Timer after: 300
+			do: [
+				mode:: (global at: 'NSRunLoop') currentRunLoop currentMode.
+				menu cancelTracking.
+				actors Timer after: 200
+					do: [
+						check: 'a timer fired while AppKit tracked a menu (the live host, 11.1)'
+							that: 'NSEventTrackingRunLoopMode' = mode
+							saw: mode.
+						window close.
+						vm print: (0 = failures ifTrue: [ 'done' ]
+								ifFalse: [ 'done, ' , failures printString , ' FAILED' ]).
+						nil
+					].
+				nil
+			]
+	)
 	checkWindow: window view: view global: global = (
 		| key rep inside outside bytes drawsBefore |
 		check: 'the run loop called drawRect:' that: draws > 0 saw: draws.
+		check: 'a block an operation queue ran on another thread ran in Newspeak, on the main thread (the live host, 11.2)'
+			that: true = backgroundOnMain
+			saw: backgroundOnMain.
+		check: 'a concurrent enumeration called its block once for each element, from every thread'
+			that: (8 = enumerations and: [ 8 = marked ])
+			saw: enumerations.
 		check: 'a mouse event posted to the application reached mouseDown:'
 			that: 1 = clicks
 			saw: clicks.
@@ -110,9 +154,7 @@ class EastasiaWindowProbeApp usingPlatform: platform = (
 		check: 'and only where it filled'
 			that: 0 = (outside alphaComponent * 255) rounded
 			saw: (outside alphaComponent * 255) rounded.
-		window close.
-		vm print: (0 = failures ifTrue: [ 'done' ]
-				ifFalse: [ 'done, ' , failures printString , ' FAILED' ])
+		checkTimerDuringTracking: window view: view global: global
 	)
 	defineTextInputOf: class global: global = (
 		| range |
@@ -175,7 +217,7 @@ class EastasiaWindowProbeApp usingPlatform: platform = (
 		^class
 	)
 	public main: platform args: args = (
-		| actors global rect window view down |
+		| global rect window view down |
 		actors:: platform actors.
 		failures:: 0.
 		draws:: 0.
@@ -187,13 +229,14 @@ class EastasiaWindowProbeApp usingPlatform: platform = (
 		global:: platform js global.
 		global framework: 'CoreGraphics'.
 		global framework: 'AppKit'.
+		startBackgroundCalls: global.
 		monitor:: (global at: 'NSEvent') addLocalMonitorForEventsMatchingMask: 2
 			handler: (global block: [:event |
 					monitorHits:: monitorHits + 1.
 					event
 				]
 				signature: '@@').
-		(global at: 'NSApplication') sharedApplication setActivationPolicy: 1.
+		(global at: 'NSApplication') sharedApplication setActivationPolicy: 2.
 		rect:: global at: 'CGRect'.
 		view:: (defineViewIn: global) alloc initWithFrame: (rect newWithArguments: {0. 0. 200. 100. }).
 		window:: (global at: 'NSWindow') alloc initWithContentRect: (rect newWithArguments: {200. 200. 200. 100. })
@@ -228,5 +271,28 @@ class EastasiaWindowProbeApp usingPlatform: platform = (
 	)
 	public platformOver: internalKernel = (
 		^(Runtime kernel: Kernel collections: PrimordialSoupCollections actors: Actors) Platform internalKernel: internalKernel
+	)
+	startBackgroundCalls: global = (
+		| letters |
+		backgroundOnMain:: nil.
+		enumerations:: 0.
+		marks:: Array new: 8.
+		marked:: 0.
+		queue:: (global at: 'NSOperationQueue') new.
+		queue addOperationWithBlock: (global block: [
+					backgroundOnMain:: (global at: 'NSThread') isMainThread.
+					nil
+				]
+				signature: 'v').
+		letters:: (global at: 'NSMutableArray') new.
+		1 to: 8 do: [:i | letters addObject: i printString ].
+		letters enumerateObjectsWithOptions: 1
+			usingBlock: (global block: [:letter :index :stop |
+					enumerations:: enumerations + 1.
+					nil = (marks at: index + 1) ifTrue: [ marked:: marked + 1 ].
+					marks at: index + 1 put: letter.
+					nil
+				]
+				signature: 'v@Q^B')
 	)
 ) : ()

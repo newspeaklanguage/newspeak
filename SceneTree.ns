@@ -1,0 +1,823 @@
+Newspeak3
+'Graphics'
+class SceneTree usingPlatform: platform = (
+	(* A retained scene tree in the manner of SVG (EASTASIA_SCENE_TREE_DESIGN_2026-12-02.md): immutable geometry values (points, rectangles, affine transforms, paths, colours, fonts) and mutable nodes (groups, shapes, texts), drawn onto a canvas, hit-tested and measured. It uses no host: a renderer is a canvas, an object that implements the canvas protocol (save, restore, concat:, clipRect:, fillPath:color:, strokePath:color:width:, drawText:font:color:at:, metricsOf:font:). RecordingCanvas records what it is asked to draw as text and measures text with fixed metrics, for tests; SceneTreeCoreGraphics draws on the Mac. Coordinates are points, origin top left, y down. *)
+	
+	|
+		private List = platform collections List.
+		private Map = platform collections Map.
+	|
+) (
+	public class Affine a: a0 b: b0 c: c0 d: d0 tx: tx0 ty: ty0 = (
+		(* An affine transform, as CoreGraphics and SVG have it: it maps (x, y) to (a x + c y + tx, b x + d y + ty). *)
+		
+		|
+			public a = a0.
+			public b = b0.
+			public c = c0.
+			public d = d0.
+			public tx = tx0.
+			public ty = ty0.
+		|
+	) (
+		public = other = (
+			other isKindOfAffine ifFalse: [ ^false ].
+			^a = other a and: [
+					b = other b and: [
+							c = other c and: [
+									d = other d and: [ tx = other tx and: [ ty = other ty ] ]
+								]
+						]
+				]
+		)
+		public applyTo: p <Point> ^<Point> = (
+			^Point x: a * p x + (c * p y) + tx y: b * p x + (d * p y) + ty
+		)
+		public hash = (
+			^(a hash bitXor: d hash) bitXor: tx hash
+		)
+		public inverse ^<Affine> = (
+			(* The transform that undoes this one; an error if this one collapses the plane. *)
+			
+			| det |
+			det:: a * d - (b * c).
+			0 = det ifTrue: [
+					^Error signal: 'a transform that collapses the plane has no inverse'
+				].
+			^Affine a: d / det
+				b: b negated / det
+				c: c negated / det
+				d: a / det
+				tx: c * ty - (d * tx) / det
+				ty: b * tx - (a * ty) / det
+		)
+		public isIdentity ^<Boolean> = (
+			^self = Affine identity
+		)
+		public isKindOfAffine ^<Boolean> = (
+			^true
+		)
+		public printString ^<String> = (
+			^'affine(' , (format: a) , ', ' , (format: b) , ', ' , (format: c) , ', ' , (format: d) , ', ' , (format: tx) , ', ' , (format: ty) , ')'
+		)
+		public then: next <Affine> ^<Affine> = (
+			(* This transform, then next: p maps to next applyTo: (self applyTo: p). *)
+			
+			^Affine a: a * next a + (b * next c)
+				b: a * next b + (b * next d)
+				c: c * next a + (d * next c)
+				d: c * next b + (d * next d)
+				tx: tx * next a + (ty * next c) + next tx
+				ty: tx * next b + (ty * next d) + next ty
+		)
+	) : (
+		public identity ^<Affine> = (
+			^self a: 1 b: 0 c: 0 d: 1 tx: 0 ty: 0
+		)
+		public rotate: radians ^<Affine> = (
+			| cos sin |
+			cos:: radians asFloat cos.
+			sin:: radians asFloat sin.
+			^self a: cos b: sin c: sin negated d: cos tx: 0 ty: 0
+		)
+		public scale: s ^<Affine> = (
+			^self a: s b: 0 c: 0 d: s tx: 0 ty: 0
+		)
+		public scaleX: sx y: sy ^<Affine> = (
+			^self a: sx b: 0 c: 0 d: sy tx: 0 ty: 0
+		)
+		public translateX: x y: y ^<Affine> = (
+			^self a: 1 b: 0 c: 0 d: 1 tx: x ty: y
+		)
+	)
+	public class Color r: r0 g: g0 b: b0 a: a0 = (
+		(* An sRGB colour: red, green, blue and alpha, each from 0 to 1. *)
+		
+		|
+			public r = r0.
+			public g = g0.
+			public b = b0.
+			public a = a0.
+		|
+	) (
+		public printString ^<String> = (
+			^'rgba(' , (format: r) , ', ' , (format: g) , ', ' , (format: b) , ', ' , (format: a) , ')'
+		)
+	) : (
+		public black ^<Color> = (
+			^self r: 0 g: 0 b: 0
+		)
+		public blue ^<Color> = (
+			^self r: 0 g: 0 b: 1
+		)
+		public gray: level ^<Color> = (
+			^self r: level g: level b: level
+		)
+		public green ^<Color> = (
+			^self r: 0 g: 1 b: 0
+		)
+		public r: r g: g b: b ^<Color> = (
+			^self r: r g: g b: b a: 1
+		)
+		public red ^<Color> = (
+			^self r: 1 g: 0 b: 0
+		)
+		public white ^<Color> = (
+			^self r: 1 g: 1 b: 1
+		)
+	)
+	public class Dispatcher scene: s measurer: m = (
+		(* Takes a view's events to the nodes of its scene (the design, step 3). A mouse down goes to the topmost node under it, and the mouse is captured: its drags and its up go to that node, wherever they are, until the up. A key goes to the focused node. Either bubbles from its target up to the first ancestor with a handler of its kind, which gets the event, its point in the handler's coordinates. The measurer (a canvas) measures text for hit tests. *)
+		
+		|
+			public scene <Node> = s.
+			private measurer = m.
+			public focus <Node>
+			public captured <Node>
+		|
+	) (
+		deliver: event <SceneEvent> = (
+			(* To the target, or the first ancestor that handles the event's kind; answers that node, or nil. *)
+			
+			| node |
+			node:: event target.
+			[ node isNil ] whileFalse: [
+					| handler |
+					handler:: node handlerFor: event kind.
+					handler isNil ifFalse: [
+							event node: node.
+							event point isNil ifFalse: [
+									event local: (node localPointOf: event point)
+								].
+							handler value: event.
+							^node
+						].
+					node:: node parent
+				].
+			^nil
+		)
+		public key: characters <String> modifiers: modifiers <Integer> = (
+			(* A key down, to the focused node; answers the node that handled it, or nil. *)
+			
+			| event |
+			focus isNil ifTrue: [ ^nil ].
+			event:: SceneEvent kind: 'keyDown' target: focus point: nil.
+			event characters: characters.
+			event modifiers: modifiers.
+			^deliver: event
+		)
+		public mouse: kind <String> at: point <Point> modifiers: modifiers <Integer> = (
+			(* A mouse event (mouseDown, mouseDragged, mouseUp) at point, in the scene's coordinates; answers the node that handled it, or nil. *)
+			
+			| target event handled |
+			target:: ('mouseDown' = kind or: [ captured isNil ]) ifTrue: [
+					scene nodeAt: point measuring: measurer
+				]
+				ifFalse: [ captured ].
+			'mouseDown' = kind ifTrue: [ captured:: target ].
+			event:: SceneEvent kind: kind target: target point: point.
+			event modifiers: modifiers.
+			handled:: deliver: event.
+			'mouseUp' = kind ifTrue: [ captured:: nil ].
+			^handled
+		)
+	) : ()
+	public class Font family: f size: s = (
+		(* A font: a family name (as the platform names it, e.g. Helvetica) and a size in points. *)
+		
+		|
+			public family <String> = f.
+			public size <Number> = s.
+		|
+	) (
+		public printString ^<String> = (
+			^family , ' ' , (format: size)
+		)
+	) : ()
+	public class Group new = Node new (
+		(* A node whose children are drawn in order, the later over the earlier, inside its optional clip rectangle (in its own coordinates). It is hit only through its children. Change its children with add: and remove:, which report the damage, not through children. *)
+		
+		|
+			private kids = List new.
+			private clipRect <Rect>
+		|
+	) (
+		public add: node <Node> ^<Node> = (
+			node parent: self.
+			kids add: node.
+			forgetBounds.
+			node damageWhereItDraws.
+			^node
+		)
+		public children = (
+			^kids
+		)
+		public clip ^<Rect> = (
+			^clipRect
+		)
+		public clip: r <Rect> = (
+			changing: [ clipRect:: r ]
+		)
+		drawOn: canvas = (
+			drawOn: canvas within: nil
+		)
+		drawOn: canvas within: rect = (
+			clipRect isNil ifFalse: [ canvas clipRect: clipRect ].
+			kids do: [:child | child renderOn: canvas within: rect ]
+		)
+		hitLocal: point <Point> measuring: measurer = (
+			| hit |
+			(clipRect isNil or: [ clipRect containsPoint: point ]) ifFalse: [ ^nil ].
+			kids size to: 1
+				by: -1
+				do: [:i |
+					hit:: (kids at: i) nodeAt: point measuring: measurer.
+					hit isNil ifFalse: [ ^hit ]
+				].
+			^nil
+		)
+		localBoundsIn: measurer ^<Rect> = (
+			| bounds |
+			kids do: [:child |
+					child visible ifTrue: [
+							| b = child boundsIn: measurer. |
+							bounds:: bounds isNil ifTrue: [ b ] ifFalse: [ bounds union: b ]
+						]
+				].
+			bounds isNil ifTrue: [ ^Rect x: 0 y: 0 width: 0 height: 0 ].
+			clipRect isNil ifFalse: [ bounds:: bounds intersect: clipRect ].
+			^bounds
+		)
+		public remove: node <Node> ^<Node> = (
+			node damageWhereItDraws.
+			kids remove: node.
+			node parent: nil.
+			forgetBounds.
+			^node
+		)
+	) : ()
+	public class Node new = (
+		(* A node of the tree. Its transform (nil for none) maps its own coordinates to its parent's; an invisible node is neither drawn nor hit. A name is for tests and tools.
+		
+Changes go through setters, which report damage to the tree's root (changing:): where the node drew before the change and where it draws after, in the coordinates of the root's parent (the view's), to the root's onDamage, if it has one; the root's measurer measures text for it. A node's bounds are kept until it or a descendant changes. *)
+		
+		|
+			public parent <Group>
+			public name <String>
+			private xform <Affine>
+			private shown <Boolean> ::= true.
+			private handlers <Map>
+			private cachedBounds <Rect>
+			public onDamage <[:Rect | Object]>
+			public measurer
+		|
+	) (
+		public boundsIn: m ^<Rect> = (
+			(* The box that holds what this node draws, in its parent's coordinates; text is measured by m (a canvas). Kept until a change. *)
+			
+			| b |
+			cachedBounds isNil ifTrue: [
+					b:: localBoundsIn: m.
+					cachedBounds:: xform isNil ifTrue: [ b ]
+						ifFalse: [ b transformedBy: xform ]
+				].
+			^cachedBounds
+		)
+		changing: action = (
+			(* Make a change to this node (action), and report the damage it does. *)
+			
+			| top before |
+			top:: root.
+			top onDamage isNil ifTrue: [
+					action value.
+					forgetBounds.
+					^self
+				].
+			before:: viewBounds.
+			action value.
+			forgetBounds.
+			top damage: before.
+			top damage: viewBounds
+		)
+		public damage: r <Rect> = (
+			(r isNil or: [ r isEmpty ]) ifFalse: [ onDamage value: r ]
+		)
+		public damageWhereItDraws = (
+			(* Report where this node draws as damage (it was added, or is about to be removed). *)
+			
+			| top |
+			top:: root.
+			top onDamage isNil ifFalse: [ top damage: viewBounds ]
+		)
+		drawOn: canvas = (
+			(* Draw what this node itself shows, in its own coordinates. *)
+			
+		)
+		drawOn: canvas within: rect = (
+			drawOn: canvas
+		)
+		public forgetBounds = (
+			cachedBounds:: nil.
+			parent isNil ifFalse: [ parent forgetBounds ]
+		)
+		public handlerFor: kind <String> = (
+			(* This node's handler of events of kind, or nil. *)
+			
+			handlers isNil ifTrue: [ ^nil ].
+			^handlers at: kind ifAbsent: [ nil ]
+		)
+		hitLocal: point <Point> measuring: m = (
+			(* The node under point, given in this node's coordinates, or nil. *)
+			
+			^nil
+		)
+		localBoundsIn: m ^<Rect> = (
+			^Rect x: 0 y: 0 width: 0 height: 0
+		)
+		public localPointOf: scenePoint <Point> ^<Point> = (
+			(* scenePoint, given in the coordinates of the tree's root's parent (the view's), in this node's own coordinates. *)
+			
+			| p |
+			p:: parent isNil ifTrue: [ scenePoint ]
+				ifFalse: [ parent localPointOf: scenePoint ].
+			^xform isNil ifTrue: [ p ] ifFalse: [ xform inverse applyTo: p ]
+		)
+		public nodeAt: point <Point> measuring: m = (
+			(* The topmost visible node under point, given in the parent's coordinates, or nil. *)
+			
+			| local |
+			shown ifFalse: [ ^nil ].
+			local:: xform isNil ifTrue: [ point ]
+				ifFalse: [ xform inverse applyTo: point ].
+			^hitLocal: local measuring: m
+		)
+		public on: kind <String> do: handler <[:SceneEvent | Object]> = (
+			(* Handle events of kind (mouseDown, mouseDragged, mouseUp, keyDown) that reach this node: at it, or bubbling up from a descendant that does not handle them. *)
+			
+			handlers isNil ifTrue: [ handlers:: Map new ].
+			handlers at: kind put: handler
+		)
+		public renderOn: canvas = (
+			renderOn: canvas within: nil
+		)
+		public renderOn: canvas within: rect <Rect> = (
+			(* Draw this node, unless it misses rect (in the parent's coordinates; nil for everywhere): a node whose bounds miss it is skipped, with all it holds. *)
+			
+			| local |
+			shown ifFalse: [ ^self ].
+			(rect isNil or: [ (boundsIn: canvas) intersects: rect ]) ifFalse: [ ^self ].
+			canvas save.
+			xform isNil ifFalse: [ canvas concat: xform ].
+			local:: (rect isNil or: [ xform isNil ]) ifTrue: [ rect ]
+				ifFalse: [ rect transformedBy: xform inverse ].
+			drawOn: canvas within: local.
+			canvas restore
+		)
+		public root ^<Node> = (
+			^parent isNil ifTrue: [ self ] ifFalse: [ parent root ]
+		)
+		public transform ^<Affine> = (
+			^xform
+		)
+		public transform: t <Affine> = (
+			changing: [ xform:: t ]
+		)
+		public viewBounds ^<Rect> = (
+			(* Where this node draws in the view: its bounds through its ancestors' clips and transforms; nil if it or an ancestor is invisible, or its root has no measurer. *)
+			
+			| m r node |
+			m:: root measurer.
+			(m isNil or: [ shown not ]) ifTrue: [ ^nil ].
+			r:: boundsIn: m.
+			node:: parent.
+			[ node isNil ] whileFalse: [
+					node visible ifFalse: [ ^nil ].
+					node clip isNil ifFalse: [ r:: r intersect: node clip ].
+					node transform isNil ifFalse: [ r:: r transformedBy: node transform ].
+					node:: node parent
+				].
+			^r
+		)
+		public visible ^<Boolean> = (
+			^shown
+		)
+		public visible: b <Boolean> = (
+			changing: [ shown:: b ]
+		)
+	) : ()
+	public class Path kind: k rect: r elements: e = (
+		(* A path: moves, lines, cubic curves and closes, each an Array whose first element names it (move, line, curve, close) and whose others are coordinates. A path made from a rectangle, a rounded rectangle or an ellipse remembers it (kind and rect), so that it prints, and is hit, by it. *)
+		
+		|
+			public kind <String> = k.
+			public rect <Rect> = r.
+			public elements <List> = e.
+		|
+	) (
+		public bounds ^<Rect> = (
+			(* The bounds of its points, control points included. *)
+			
+			| left top right bottom |
+			rect isNil ifFalse: [ ^rect ].
+			elements do: [:element |
+					2 to: element size
+						by: 2
+						do: [:i |
+							| x = element at: i. y = element at: i + 1. |
+							left isNil ifTrue: [
+									left:: x.
+									right:: x.
+									top:: y.
+									bottom:: y
+								]
+								ifFalse: [
+									left:: left min: x.
+									right:: right max: x.
+									top:: top min: y.
+									bottom:: bottom max: y
+								]
+						]
+				].
+			left isNil ifTrue: [ ^Rect x: 0 y: 0 width: 0 height: 0 ].
+			^Rect left: left top: top right: right bottom: bottom
+		)
+		public containsPoint: p <Point> ^<Boolean> = (
+			(* Whether p is inside: exactly for an ellipse, by bounds for anything else. *)
+			
+			| rx ry dx dy |
+			'ellipse' = kind ifFalse: [ ^bounds containsPoint: p ].
+			rx:: rect width / 2.
+			ry:: rect height / 2.
+			(0 = rx or: [ 0 = ry ]) ifTrue: [ ^false ].
+			dx:: p x - (rect x + rx) / rx.
+			dy:: p y - (rect y + ry) / ry.
+			^dx * dx + (dy * dy) <= 1
+		)
+		public printString ^<String> = (
+			rect isNil ifTrue: [ ^'path(' , elements size printString , ' elements)' ].
+			^kind , '(' , (format: rect x) , ', ' , (format: rect y) , ', ' , (format: rect width) , ', ' , (format: rect height) , ')'
+		)
+	) : (
+		public ellipseIn: r <Rect> ^<Path> = (
+			(* Four cubic curves, as CoreGraphics makes an ellipse. *)
+			
+			| k cx cy rx ry e |
+			k:: 0.5522847498 asFloat.
+			rx:: r width / 2.
+			ry:: r height / 2.
+			cx:: r x + rx.
+			cy:: r y + ry.
+			e:: List new.
+			e add: {'move'. cx + rx. cy. }.
+			e add: {'curve'. cx + rx. cy + (k * ry). cx + (k * rx). cy + ry. cx. cy + ry. }.
+			e add: {'curve'. cx - (k * rx). cy + ry. cx - rx. cy + (k * ry). cx - rx. cy. }.
+			e add: {'curve'. cx - rx. cy - (k * ry). cx - (k * rx). cy - ry. cx. cy - ry. }.
+			e add: {'curve'. cx + (k * rx). cy - ry. cx + rx. cy - (k * ry). cx + rx. cy. }.
+			e add: {'close'. }.
+			^self kind: 'ellipse' rect: r elements: e
+		)
+		public rect: r <Rect> ^<Path> = (
+			| e |
+			e:: List new.
+			e add: {'move'. r left. r top. }.
+			e add: {'line'. r right. r top. }.
+			e add: {'line'. r right. r bottom. }.
+			e add: {'line'. r left. r bottom. }.
+			e add: {'close'. }.
+			^self kind: 'rectangle' rect: r elements: e
+		)
+		public roundedRect: r <Rect> radius: radius ^<Path> = (
+			(* A rectangle whose corners are quarter ellipses of the radius (at most half the shorter side). *)
+			
+			| k q e left top right bottom |
+			k:: 0.5522847498 asFloat.
+			q:: (radius min: r width / 2) min: r height / 2.
+			left:: r left.
+			top:: r top.
+			right:: r right.
+			bottom:: r bottom.
+			e:: List new.
+			e add: {'move'. left + q. top. }.
+			e add: {'line'. right - q. top. }.
+			e add: {'curve'. right - q + (k * q). top. right. top + q - (k * q). right. top + q. }.
+			e add: {'line'. right. bottom - q. }.
+			e add: {'curve'. right. bottom - q + (k * q). right - q + (k * q). bottom. right - q. bottom. }.
+			e add: {'line'. left + q. bottom. }.
+			e add: {'curve'. left + q - (k * q). bottom. left. bottom - q + (k * q). left. bottom - q. }.
+			e add: {'line'. left. top + q. }.
+			e add: {'curve'. left. top + q - (k * q). left + q - (k * q). top. left + q. top. }.
+			e add: {'close'. }.
+			^self kind: 'roundedRectangle' rect: r elements: e
+		)
+	)
+	public class Point x: x0 y: y0 = (
+		|
+			public x = x0.
+			public y = y0.
+		|
+	) (
+		public + other <Point> ^<Point> = (
+			^Point x: x + other x y: y + other y
+		)
+		public - other <Point> ^<Point> = (
+			^Point x: x - other x y: y - other y
+		)
+		public = other = (
+			other isKindOfScenePoint ifFalse: [ ^false ].
+			^x = other x and: [ y = other y ]
+		)
+		public hash = (
+			^x hash bitXor: y hash
+		)
+		public isKindOfScenePoint ^<Boolean> = (
+			^true
+		)
+		public printString ^<String> = (
+			^'(' , (format: x) , ', ' , (format: y) , ')'
+		)
+	) : ()
+	public class RecordingCanvas new = (
+		(* A canvas that records what it is asked to draw, one line for each request, and measures text with fixed metrics (an advance of 3/5 of the size for each character, an ascent of 4/5 and a descent of 1/5), so that tests run alike on every host. *)
+		
+		|
+			public lines = List new.
+		|
+	) (
+		public clipRect: r <Rect> = (
+			record: 'clip ' , r printString
+		)
+		public concat: t <Affine> = (
+			record: 'concat ' , t printString
+		)
+		public drawText: s <String> font: f <Font> color: c <Color> at: p <Point> = (
+			record: 'text ' , s printString , ' ' , f printString , ' ' , c printString , ' at ' , p printString
+		)
+		public fillPath: p <Path> color: c <Color> = (
+			record: 'fill ' , p printString , ' ' , c printString
+		)
+		public metricsOf: s <String> font: f <Font> ^<TextMetrics> = (
+			^TextMetrics width: s size * f size * 3 / 5
+				ascent: f size * 4 / 5
+				descent: f size / 5
+		)
+		record: line <String> = (
+			lines add: line
+		)
+		public restore = (
+			record: 'restore'
+		)
+		public save = (
+			record: 'save'
+		)
+		public strokePath: p <Path> color: c <Color> width: w = (
+			record: 'stroke ' , p printString , ' ' , c printString , ' width ' , (format: w)
+		)
+		public text ^<String> = (
+			(* What was recorded, a line for each request. *)
+			
+			| result |
+			result:: ''.
+			lines do: [:line | result:: result , line , '\n' ].
+			^result
+		)
+	) : ()
+	public class Rect x: x0 y: y0 width: w0 height: h0 = (
+		(* A rectangle: its top left corner and its size. *)
+		
+		|
+			public x = x0.
+			public y = y0.
+			public width = w0.
+			public height = h0.
+		|
+	) (
+		public = other = (
+			other isKindOfSceneRect ifFalse: [ ^false ].
+			^x = other x and: [
+					y = other y and: [ width = other width and: [ height = other height ] ]
+				]
+		)
+		public bottom = (
+			^y + height
+		)
+		public containsPoint: p <Point> ^<Boolean> = (
+			^p x >= x and: [
+					p x <= self right and: [ p y >= y and: [ p y <= self bottom ] ]
+				]
+		)
+		public hash = (
+			^(x hash bitXor: y hash) bitXor: width hash
+		)
+		public intersect: other <Rect> ^<Rect> = (
+			(* The rectangle both cover; empty (at the nearest corner) if they do not meet. *)
+			
+			| left top right bottom |
+			left:: x max: other x.
+			top:: y max: other y.
+			right:: self right min: other right.
+			bottom:: self bottom min: other bottom.
+			^Rect left: left top: top right: (right max: left) bottom: (bottom max: top)
+		)
+		public intersects: other <Rect> ^<Boolean> = (
+			(* Whether the two overlap (sharing an edge is not overlapping). *)
+			
+			^x < other right and: [
+					other x < self right and: [
+							y < other bottom and: [ other y < self bottom ]
+						]
+				]
+		)
+		public isEmpty ^<Boolean> = (
+			^width <= 0 or: [ height <= 0 ]
+		)
+		public isKindOfSceneRect ^<Boolean> = (
+			^true
+		)
+		public left = (
+			^x
+		)
+		public printString ^<String> = (
+			^'rect(' , (format: x) , ', ' , (format: y) , ', ' , (format: width) , ', ' , (format: height) , ')'
+		)
+		public right = (
+			^x + width
+		)
+		public top = (
+			^y
+		)
+		public transformedBy: t <Affine> ^<Rect> = (
+			(* The bounds of this rectangle's corners, transformed. *)
+			
+			| corners left top right bottom |
+			corners:: {t applyTo: (Point x: x y: y). t applyTo: (Point x: self right y: y). t applyTo: (Point x: x
+					y: self bottom). t applyTo: (Point x: self right y: self bottom). }.
+			corners do: [:p |
+					left isNil ifTrue: [
+							left:: p x.
+							right:: p x.
+							top:: p y.
+							bottom:: p y
+						]
+						ifFalse: [
+							left:: left min: p x.
+							right:: right max: p x.
+							top:: top min: p y.
+							bottom:: bottom max: p y
+						]
+				].
+			^Rect left: left top: top right: right bottom: bottom
+		)
+		public union: other <Rect> ^<Rect> = (
+			^Rect left: (x min: other x)
+				top: (y min: other y)
+				right: (self right max: other right)
+				bottom: (self bottom max: other bottom)
+		)
+	) : (
+		public left: l top: t right: r bottom: b ^<Rect> = (
+			^self x: l y: t width: r - l height: b - t
+		)
+	)
+	public class SceneEvent kind: k target: t point: p = (
+		(* An event a dispatcher delivers: its kind, the node it is aimed at (target), the node handling it (node), its point in the scene's coordinates and in the handling node's (local; nil for a key), and for a key its characters. Modifiers are the platform's flags. *)
+		
+		|
+			public kind <String> = k.
+			public target <Node> = t.
+			public point <Point> = p.
+			public node <Node>
+			public local <Point>
+			public characters <String>
+			public modifiers <Integer> ::= 0.
+		|
+	) (
+	) : ()
+	public class Shape path: p = Node new (
+		(* A path, filled, stroked, or both (its fill or its stroke nil for none). *)
+		
+		|
+			private shapePath <Path> ::= p.
+			private fillColor <Color>
+			private strokeColor <Color>
+			private width <Number> ::= 1.
+		|
+	) (
+		drawOn: canvas = (
+			fillColor isNil ifFalse: [ canvas fillPath: shapePath color: fillColor ].
+			strokeColor isNil ifFalse: [
+					canvas strokePath: shapePath color: strokeColor width: width
+				]
+		)
+		public fill ^<Color> = (
+			^fillColor
+		)
+		public fill: c <Color> = (
+			changing: [ fillColor:: c ]
+		)
+		hitLocal: point <Point> measuring: m = (
+			(fillColor isNil and: [ strokeColor isNil ]) ifTrue: [ ^nil ].
+			^(shapePath containsPoint: point) ifTrue: [ self ] ifFalse: [ nil ]
+		)
+		localBoundsIn: m ^<Rect> = (
+			| b half |
+			b:: shapePath bounds.
+			strokeColor isNil ifTrue: [ ^b ].
+			half:: width / 2.
+			^Rect left: b left - half
+				top: b top - half
+				right: b right + half
+				bottom: b bottom + half
+		)
+		public path ^<Path> = (
+			^shapePath
+		)
+		public path: q <Path> = (
+			changing: [ shapePath:: q ]
+		)
+		public stroke ^<Color> = (
+			^strokeColor
+		)
+		public stroke: c <Color> = (
+			changing: [ strokeColor:: c ]
+		)
+		public strokeWidth ^<Number> = (
+			^width
+		)
+		public strokeWidth: w <Number> = (
+			changing: [ width:: w ]
+		)
+	) : ()
+	public class Text string: s font: f at: p = Node new (
+		(* A line of text: its string, font and colour, and the point where its baseline starts. Its metrics are measured once, until its string or font changes. *)
+		
+		|
+			private chars <String> ::= s.
+			private textFont <Font> ::= f.
+			private baseline <Point> ::= p.
+			private textColor <Color> ::= Color black.
+			private metrics <TextMetrics>
+		|
+	) (
+		public color ^<Color> = (
+			^textColor
+		)
+		public color: c <Color> = (
+			changing: [ textColor:: c ]
+		)
+		drawOn: canvas = (
+			canvas drawText: chars font: textFont color: textColor at: baseline
+		)
+		public font ^<Font> = (
+			^textFont
+		)
+		public font: f <Font> = (
+			changing: [
+					textFont:: f.
+					metrics:: nil
+				]
+		)
+		hitLocal: point <Point> measuring: m = (
+			^((localBoundsIn: m) containsPoint: point) ifTrue: [ self ] ifFalse: [ nil ]
+		)
+		localBoundsIn: m ^<Rect> = (
+			metrics isNil ifTrue: [ metrics:: m metricsOf: chars font: textFont ].
+			^Rect x: baseline x
+				y: baseline y - metrics ascent
+				width: metrics width
+				height: metrics ascent + metrics descent
+		)
+		public origin ^<Point> = (
+			^baseline
+		)
+		public origin: q <Point> = (
+			changing: [ baseline:: q ]
+		)
+		public string ^<String> = (
+			^chars
+		)
+		public string: t <String> = (
+			changing: [
+					chars:: t.
+					metrics:: nil
+				]
+		)
+	) : ()
+	public class TextMetrics width: w ascent: a descent: d = (
+		(* How much room a line of text takes: its advance, and how far it rises above and falls below its baseline. *)
+		
+		|
+			public width = w.
+			public ascent = a.
+			public descent = d.
+		|
+	) (
+	) : ()
+	public format: n <Number> ^<String> = (
+		(* A number as the recording canvas and the values print it: rounded to hundredths, and then without decimals if it is whole (so that 6e-17, the cosine of a quarter turn, prints as 0). *)
+		
+		| hundredths |
+		hundredths:: (n asFloat * 100) rounded.
+		0 = (hundredths rem: 100) ifTrue: [ ^(hundredths quo: 100) printString ].
+		^hundredths asFloat / 100 asStringFixed: 2
+	)
+) : ()

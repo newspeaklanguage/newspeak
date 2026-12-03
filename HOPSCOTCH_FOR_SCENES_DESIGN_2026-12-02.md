@@ -1,6 +1,6 @@
 # Hopscotch for scenes: the native fork, design
 
-Draft, 2026-12-02; steps 1 to 5 built (section 4). The fourth stage towards a native Hopscotch on Eastasia,
+Draft, 2026-12-02; steps 1 to 6 built (section 4). The fourth stage towards a native Hopscotch on Eastasia,
 after the FFI, the live host and the scene tree
 (`EASTASIA_FFI_DESIGN_2026-12-02.md`, `EASTASIA_SCENE_TREE_DESIGN_2026-12-02.md`).
 Decided (Gilad, 2026-12-02): a fork of `HopscotchForHTML5`'s upper layer into
@@ -108,7 +108,10 @@ A survey of `HopscotchForHTML5.ns` (8402 lines, 95 classes) found:
 5. **Text input.** A single-line text field: caret, selection, keys and
    input methods through `NSTextInputClient`.
 6. **An application.** One of the IDE's presenters, ported by changing its
-   module, side by side with its browser version.
+   module, side by side with its browser version. Decided (Gilad,
+   2026-12-02): TodoMVC, a whole app. The IDE's own presenters (MinitestUI,
+   for one) pull in the IDE's browsing and CodeMirror editors, which wait
+   for Emmanuel.
 
 ## 4. As built (2026-12-02, uncommitted)
 
@@ -472,18 +475,53 @@ A survey of `HopscotchForHTML5.ns` (8402 lines, 95 classes) found:
   - Negative control: keys that do not go through the input system fail
     four checks.
 
+**Step 6.**
+
+- **TodoMVC (`TodoMVC.ns`) runs on the fork unchanged.** It takes
+  `p collections` and `p hopscotch core Presenter`/`Subject`. Porting it is
+  giving it a platform whose `hopscotch` is HopscotchForScenes (a
+  `ScenesPlatform` of two slots, in the app).
+- **What the fork needed for it:**
+  - `core` (the module itself, as HopscotchForHTML5's is);
+  - `RadioButtonFragment` and `radioButton:value:group:action:`: a round
+    checkbox that a click chooses and does not unchoose, with the
+    application re-rendering the group; a `Holder` value is not supported;
+  - `codeMirror:`, which here answers a one-line `TextEditorFragment` with
+    the editor's protocol (TodoMVC uses it as a line editor); real code
+    editing is Emmanuel's.
+- **`EastasiaTodoMVCApp.ns`**, run by `eastasia/scripts/todomvc.sh`, is the
+  application, to use by hand and set beside the browser version (TodoMVC
+  in the IDE).
+- `EastasiaTodoMVCProbeApp.ns`, headless on both VMs (8 checks).
+  - Two todos typed and entered, the input emptied each time.
+  - A todo completed by its checkbox; the three filters.
+  - A todo edited in place (its button, then the editor, Enter).
+  - Clear Completed.
+  - Negative control: an editor whose `text:` does not reach the field
+    leaves the input unemptied, and fails three checks.
+- `EastasiaTodoMVCWindowProbeApp.ns`, native, interpreted and compiled
+  (3 checks): todos typed with key events through the input system, a
+  posted click on a checkbox (drawn checked) and on a filter. It writes
+  `eastasia/target/scene/todomvc.png`, a picture of the window.
+- **Seen in the picture:**
+  - the toolbar's glyph buttons are not all of one height, since the fonts
+    that supply the glyphs have different metrics;
+  - TodoMVC's footer row puts its count against the first filter, as it
+    has no gap there.
+
 Not yet:
 - multi-line text and code editing (Emmanuel's, EASTASIA_DESIGN
-  section 10.4);
+  section 10.4), and with it the IDE's own presenters;
+- `Holder` values (ducts) for checkboxes and radio buttons;
+- toolbar buttons of one height;
 - undo;
 - a blinking caret;
 - word movement and double-click selection;
 - tabbing between fields;
-- the keyboard's tiling commands (Cmd-X 2, 3, 1, 0), now possible with
-  keys;
+- the keyboard's tiling commands;
 - dragging the line between tiles;
 - `WindowFragment`;
-- toolbar and presenter help;
+- help;
 - removing a closed native window from the windows;
 - showing whether back and forward are possible;
 - hover and drag gestures, scroll bars, lazy rows of varying heights;

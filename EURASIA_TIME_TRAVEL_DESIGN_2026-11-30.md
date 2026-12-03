@@ -1,8 +1,9 @@
 # Eurasia: a time-travelling debugger
 
 **Date:** 2026-11-30
-**Status:** Draft. Tier 1 on the command line built 2026-12-02 (section 11);
-contract-v9 merged into eurasia's `main`.
+**Status:** Draft. Tier 1 built (command line and browser) and tier 2's stops
+inside a turn built, 2026-12-02 (section 11); contract-v9 merged into
+eurasia's `main`.
 **Context:** `EURASIA_M7_SNAPSHOTS_REPLAY_DESIGN_2026-11-18.md` (recording,
 checkpoints, replay); `VM_KERNEL_CONTRACT_DESIGN_2026-11-09.md` section 5
 (the nondeterminism ledger); `VM_KERNEL_OPERATIONS_2026-11-10.md` section 9,
@@ -444,6 +445,66 @@ walk (section 4.3).
     new tab.
   - Ctrl-Shift-T is free on macOS. On Windows and Linux Chrome keeps it
     (reopen a closed tab), so `eurasiaTimeline()` is the way in there.
+
+**Step 4, tier 2: stops inside a turn (2026-12-02, uncommitted).**
+- **Where a stop may fall.** Only where no host operation is under way:
+  in a turn, or in a callback from the host while the VM was idle (an
+  event from the page). Most of the IDE's code runs in the latter. A
+  callback made during a host operation sits on Rust frames waiting for
+  that operation's result, which cannot be saved, so a hit there is not
+  counted.
+- **The rule** (`StopRule`, `Vm::set_stop_rule`): the nth activation (a
+  hit) of a method with a selector, or the first safepoint at an
+  allocation count. The check sits where the interpreter pushes a method
+  frame and at both safepoint checks (turns, idle callbacks). Compiled
+  code does not check: a replay runs interpreted.
+  At the stop the VM takes the moment, a checkpoint with the stopped
+  thread's frames, and the run ends with `VmError::Stopped`; `replay_to`
+  reports `stopped` rather than a divergence.
+- **Hits are numbered** from the log's first checkpoint, so they are the
+  same in every replay. "Previous send" is hit n−1. Reverse-continue to
+  the last send before an allocation count is a counting replay that stops
+  there, then the stop at that hit.
+- **Live, stopped** (`Vm::stop_for_debugger`): restored into a new host,
+  the stopped thread's frames leave the stack as detached activations (as
+  an unhandled exception's do). The restore handler is sent `stoppedAt:`
+  with the top one, after `restored`. `Actors>>ImageHandler>>stoppedAt:`
+  hands it to the handler of last resort with an `Error` ("Stopped at a
+  moment of a recorded session"). The IDE's opens its debugger on the
+  thread, where it can be stepped (`resume_activation`). Refused, with the
+  reason, when there is no restore handler; the IDE installs one only once
+  it has started, so a stop in its startup cannot go to a debugger, and
+  the page says so rather than run on.
+- **A moment taken in an idle callback** has the callback boundary as its
+  bottom frame. Restored and continued without a stop, the boundary's
+  return ends it as an idle callback's end does (the actor's loop drains
+  what it queued).
+- **Command line:** `eurasia --stop LOG (--at-send S [--hit N |
+  --last-before A] | --at-allocation A) [--save FILE] [--live]`.
+- **wasm:** `eurasia_stop`, `eurasia_stop_info`, `eurasia_stop_on_start`.
+- **Browser:** the timeline's stop form (send n of a selector, Previous,
+  Next) opens the moment with `?stopped`.
+- **Checked:**
+  - `replay-tests.sh` step 7, `EurasiaStopProbe`:
+    - hit 3 goes to the debugger with `visit:` and 3;
+    - reverse-continue from hit 4 lands on hit 3;
+    - an allocation stop lands between hits;
+    - a hit beyond the log, a send before none, and a log altered before
+      the stop are refused;
+    - inside an idle callback (`EurasiaCallbackSafepointProbe` on wasm),
+      the moment continues to the probe's result;
+    - on wasm, the stop is byte-identical to the native one.
+  - By hand in the browser pane, an IDE session recorded with a click on
+    Workspaces, stopped at `enterSubject:` send 4: the IDE came up with its
+    debugger on the thread (`enterSubject:` in `IDEWindow`, `s` an
+    `AllWorkspacesSubject`, under `navigateToWorkspaces` and the
+    hyperlink's callback). "over" stepped it.
+- **Limits:**
+  - Selectors are a blunt breakpoint: no class, no condition on arguments.
+  - The stopped thread cannot be continued to the end of its event as if
+    nothing had happened: the host objects it was using belong to the old
+    page.
+  - Slot watchpoints ("who wrote this slot") are not built.
 
 **Found: the monotonic clock does not continue across a restore.**
 - A checkpoint holds its pending timers' wakeups in the clock of the VM

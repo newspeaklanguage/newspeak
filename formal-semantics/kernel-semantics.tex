@@ -163,8 +163,10 @@ Kernel operation & $\mathsf{rule}(\nu)$\\
 \hline
 \texttt{commit:} & Rule~\rulelabel{Reflection-Commit}\\
 \texttt{programVersion} & \kw{programVersionQuery}\\
-\texttt{allInstancesOf:} & Equation~\eqref{eq:all-instances-of}\\
-\texttt{mixinApplicationsOf:} & Equation~\eqref{eq:mixin-applications}\\
+\texttt{allInstancesOf:} & Equation~\eqref{eq:kernel-all-instances}\\
+\texttt{mixinApplicationsOf:} & Equation~\eqref{eq:kernel-class-queries}\\
+\texttt{subclassesOf:} & Equation~\eqref{eq:kernel-class-queries}\\
+\texttt{garbageCollect} & Rule~\rulelabel{Clear-Explicit}\\
 \texttt{currentActivation} & \kw{currentActivationQuery}\\
 \texttt{continueAt:with:} & \kw{continueAtActivation}\\
 \texttt{tempOf:at:put:} & \kw{writeActivationLocal}, \kw{writeActivationParameter}\\
@@ -213,33 +215,192 @@ of the VM-mirror class, so holding the VM mirror is exactly holding them.
 The base semantics leaves several choices to the platform.  The kernel fixes
 them; each removes transitions and none adds one.
 
-\paragraph{Freshness and identity order.}
+\paragraph{Freshness and the allocation clock.}
 Extend the configuration with an allocation counter $n_\alpha\in\mathbb N$,
 initially $0$, and fix an injective numbering $\mathsf{id}_X:\mathbb N\to X$
 of each identity kind $X$.  Every premise ``$x$ fresh'' in a rule that
 extends the store with a new identity of kind $X$ is replaced by
 \begin{equation}\label{eq:kernel-fresh}
  x=\mathsf{id}_X(n_\alpha),
- \qquad n_\alpha\mapsto n_\alpha+1,
- \qquad \mathsf{seq}(x)=n_\alpha,
+ \qquad n_\alpha\mapsto n_\alpha+1.
 \end{equation}
-and $x\prec y\Longleftrightarrow\mathsf{seq}(x)<\mathsf{seq}(y)$ fixes the
-order of Equation~\eqref{eq:all-instances-of}.  The counter never decreases,
-so an identity removed by the garbage-collection layer is never reused, and
-$\prec$ is allocation order.  Allocation is a function of the configuration,
-and the population queries of Equations~\eqref{eq:all-instances-of}
-and~\eqref{eq:mixin-applications} are deterministic snapshots.  (The SpecTec
-transcription still allocates by fresh choice; this refinement is not yet
-transcribed.)
+The counter never decreases, so an identity removed by the
+garbage-collection layer is never reused, and allocation is a function of the
+configuration.  An identity does not record the count at which it was made:
+no observation of the program depends on allocation order.  The counter is
+observed in one way only, as the \emph{clock} that says where a checkpoint
+and a clearing point fall (below).
+
+Since two implementations must place those points at the same step, they
+must agree on the count, and the count must not depend on how either is
+built.  The rule is: \emph{a step advances $n_\alpha$ by the number of
+records and boxed values that the rules of this semantics create in that
+step, and by nothing else.}  A boxed value is a String, a ByteArray, a Float
+or an Integer outside the SmallInteger range; these are values, with no
+identity, but making one is counted.  Table~\ref{tab:clock-ticks} lists the
+steps other than natives.  A local native advances the counter by
+$\mathsf{ticks}_\nu(P,H,o,\bar o)\in\mathbb N$, a function that is part of its
+catalog entry, as $\delta_\nu$ is.
+
+\begin{table}[ht]
+\centering
+\small
+\begin{tabular}{lp{70mm}}
+\hline
+Step & Counted\\
+\hline
+Array or tuple constructor & the Array\\
+Closure creation & the closure, and the record of its defining activation
+   if that activation has none yet\\
+\texttt{currentActivation} and other reification of an activation &
+   the activation's record, if it has none yet\\
+Eventual send & the argument Array\\
+Send not understood & the argument Array and the message\\
+Send to an alien & the argument Array\\
+\rulelabel{Native-Fail} & the entry's name, the argument Array, the
+   reason's name, the reason's argument if it is boxed, and the failure
+   object of Equation~\eqref{eq:native-failure-reification}\\
+A reference crossing actors & one far reference for each object that is not
+   a value and has none in the receiving actor\\
+Delivery of a packet or of a settlement & the packet\\
+A promise resolved with itself & the reason String\\
+\rulelabel{Host-Return}, \rulelabel{Callback-Enter}, \rulelabel{Host-Event} &
+   one for each host value that arrives as an alien, a String, a Float or a
+   LargeInteger;
+   for a callback or event, also the argument Array, and the packet if it is
+   queued\\
+Start of a run & the incarnation identity, each argument String and their
+   Array\\
+$\mathsf{restore}$ & one packet for each restore role\\
+\hline
+\end{tabular}
+\caption{What advances the allocation counter, natives apart.  Transcribed
+from Eurasia's interpreter (2026-11-24); the natives' counts are section~13 of
+the catalog.}
+\label{tab:clock-ticks}
+\end{table}
+
+An implementation may allocate for its own purposes: a cache entry, a
+selector it sends itself, the name with which an alien send calls the host
+(made once, when a lookup cache is filled).  None of these advances
+$n_\alpha$, because whether and when they happen is not determined by the
+program.  Conversely an implementation that elides an allocation of
+Table~\ref{tab:clock-ticks}, for instance of an activation record or a
+closure that does not escape optimized code, still advances the counter for
+it.
 
 \paragraph{Identity hash.}
-\begin{equation}\label{eq:kernel-identity-hash}
- \mathsf{identityHash}(o)=h(\mathsf{seq}(o))
+An object has no hash until one is asked for.  Extend the configuration with
+a partial map of \emph{hash numbers} and a counter for each actor,
+\begin{equation}\label{eq:kernel-hash-state}
+ \eta:\mathit{ObjRef}\rightharpoonup\mathbb N,
+ \qquad
+ n_h:\mathit{ActorId}\to\mathbb N,
+ \qquad
+ \mathsf{num}(A,c)=2^{61}+2^{40}\,\iota(A)+c,
 \end{equation}
-for a fixed function $h$ into SmallIntegers.  It depends only on when $o$ was
-allocated, so it is stable for the object's whole life, unaffected by
-collection, and never an input.  A snapshot preserves $\mathsf{seq}$ and
-$n_\alpha$ (Section~\ref{sec:vm-kernel}, restore).
+where $\iota(A)$ is the index of actor $A$ in creation order, and let
+\begin{equation}\label{eq:kernel-number}
+ \mathsf{number}(\Omega,A,x)=
+ \begin{cases}
+  \Omega & x\in\dom(\eta),\\
+  \Omega[\eta(x)\mapsto\mathsf{num}(A,n_h(A)),\
+         n_h(A)\mapsto n_h(A)+1] & \text{otherwise.}
+ \end{cases}
+\end{equation}
+The identity-hash natives, run by actor $A$ on object $o$, are then
+\begin{equation}\label{eq:kernel-identity-hash}
+ \Omega'=\mathsf{number}(\Omega,A,o),
+ \qquad
+ \mathsf{identityHash}(o)=h(\eta'(o)),
+\end{equation}
+for a fixed function $h$ into SmallIntegers.  The first request numbers the
+object and every later one reads the number, so the hash is stable for the
+object's whole life and unaffected by collection.  The order of first
+requests is fixed by the program, so the hash is never an input, and it does
+not depend on what else was allocated: an implementation may elide or add
+allocations without changing any hash.
+
+Three kinds of object are numbered when they are made, by composing their
+creating rule with $\mathsf{number}$ for the creating actor: class objects,
+weak arrays and ephemerons.  A class's number orders the class queries
+below; a weak object's number is its name in a clearing label
+(Section~\ref{sec:kernel-clearing}).  A snapshot preserves $n_\alpha$, $\eta$
+and $n_h$.  An image written before format version~9 gave every object a
+sequence number; those are below $2^{61}$, and a reader takes each as the
+object's hash number, so that its hashed collections stay valid.
+
+When actors run in parallel, two of them may ask first for the hash of an
+object they share (a value or a program object), and which of them numbers
+it is a choice.  That choice is to be an input label, like a delivery; it is
+not yet specified, and an implementation that runs one actor at a time has no
+such choice.
+
+\paragraph{Population queries.}
+The kernel replaces the implementation-chosen order $\prec$ of
+Equations~\eqref{eq:all-instances-of} and~\eqref{eq:mixin-applications}, and
+their reading of presence in the store as liveness, by definitions that
+depend on the object graph alone.  Let $\mathsf{edges}_\Omega(x)$ be the
+sequence of references of record $x$ that the population walk follows: its
+class, then its fields in slot order, except that a weak array contributes
+no element and an ephemeron contributes its value and its finalizer but not
+its key.  Let $\varrho(\Omega)$ be the root sequence
+\begin{equation}\label{eq:kernel-roots}
+ \varrho(\Omega)=
+ \mathsf{roles}(P)\cdot
+ \mathsf{frames}(\mathcal X)\cdot
+ \mathsf{queues}(\mathcal Q)\cdot
+ \mathsf{range}(\Xi),
+\end{equation}
+that is: the designated objects of the program in role order; then the
+running actor's operand stack from the bottom, and for each of its frames
+from the oldest the method, the receiver, the activation record if there is
+one and the closure if the frame is a block's; then for each actor in
+creation order its message loop and its queued packets, oldest first; then
+the closures of the expats in the order they were made.  The \emph{canonical
+walk} is the preorder of a depth-first traversal from these roots:
+\begin{equation}\label{eq:kernel-walk}
+\begin{aligned}
+ \mathsf{walk}(\Omega)&=\mathsf{dfs}_\Omega(\varrho(\Omega),\varnothing),\\
+ \mathsf{dfs}_\Omega(\epsilon,S)&=\epsilon,\\
+ \mathsf{dfs}_\Omega(x\cdot w,S)&=
+ \begin{cases}
+  \mathsf{dfs}_\Omega(w,S)
+     & x\in S\ \lor\ x\notin\dom(\mathsf{vmStore}(\Omega)),\\
+  x\cdot\mathsf{dfs}_\Omega(\mathsf{edges}_\Omega(x)\cdot w,\ S\cup\{x\})
+     & \text{otherwise.}
+ \end{cases}
+\end{aligned}
+\end{equation}
+An identity is visited when the traversal first reaches it at the head of
+the work sequence, not when it is first seen in an edge list.  The exact-instance query is the walk,
+filtered:
+\begin{equation}\label{eq:kernel-all-instances}
+ \mathsf{allInstancesOf}_{\Omega}(C)=
+ \mathsf{filter}_{\classof(x)=C}\bigl(\mathsf{walk}(\Omega)\bigr).
+\end{equation}
+The class queries start the walk from the roots followed by their argument,
+keep the class objects, and answer them in the order of their numbers, which
+is by creating actor and then by creation:
+\begin{equation}\label{eq:kernel-class-queries}
+\begin{aligned}
+ \mathsf{mixinApplications}_{\Omega}(M)&=
+ \mathsf{sort}_{\eta}\,\{C\in\mathsf{dfs}_\Omega(\varrho(\Omega)\cdot M,\varnothing)
+   \mid\mathsf{isClass}(C)\land\mixin(C)=M\},\\
+ \mathsf{subclasses}_{\Omega}(D)&=
+ \mathsf{sort}_{\eta}\,\{C\in\mathsf{dfs}_\Omega(\varrho(\Omega)\cdot D,\varnothing)
+   \mid\mathsf{isClass}(C)\land\mathsf{superclass}(C)=D\}.
+\end{aligned}
+\end{equation}
+Three consequences are intended.  First, the answers are functions of the
+strongly reachable graph, so two implementations agree on them whatever
+their allocators and collectors do, and an object an optimizer never
+materialized is still an instance: before a query the implementation must
+present every activation and temporary of Equation~\eqref{eq:kernel-roots},
+including values its own code no longer needs.  Second, an object reachable
+only through a weak reference that has not yet been cleared does not answer.
+Third, a population query does not collect and is not a clearing point; a
+program cannot use one to clear weak references.
 
 \paragraph{Floating point and the lazy sentinel.}
 Every Float native's transformer is a fixed function of IEEE~754 binary64
@@ -260,8 +421,8 @@ The label of a step is determined by the rule that derives it:
  \begin{cases}
   \kw{in}(\kw{sched}(A,b)) & \text{the actor relation steps actor }A
        \text{ or delivers packet }b,\\
-  \kw{in}(\kw{gc}(Z,W)) & \text{a collection removes identities }Z
-       \text{ and clears weak entries }W,\\
+  \kw{in}(\kw{clear}(W,b)) & \text{a clearing point clears weak entries }W
+       \text{ and announces budget }b,\\
   \kw{in}(\nu,v) & \text{a local native with }\mathsf{eff}(\nu)=\kw{input}
        \text{ answers }v,\\
   \kw{out}(\nu,\bar o) & \text{a local native with }\mathsf{eff}(\nu)=\kw{output},\\
@@ -271,9 +432,10 @@ The label of a step is determined by the rule that derives it:
 \end{equation}
 For an \kw{input} native, $\delta_\nu$ is supplied by the environment, so the
 recorded value $v$ is what determines the step.  The second case applies only
-when the garbage-collection layer is included.\footnote{Logging collections
-rather than scheduling them deterministically is the leading proposal; it is
-not yet decided.}
+when the garbage-collection layer is included; its rules are in
+Section~\ref{sec:kernel-clearing}.  Removing records
+(Rule~\rulelabel{GC-Collect} with nothing to clear) is not labelled: under
+this layer no program can observe it.
 
 \paragraph{Determinism and replay.}
 The layer's obligation is
@@ -304,7 +466,121 @@ they differ is a \emph{divergence}.
 A checkpoint is any reachable $\Omega$, including one in which an actor is in
 \kw{runningTurn} or \kw{pausedTurn}.  Equation~\eqref{eq:kernel-replay} holds
 from any such $\Omega_0$, so checkpoints may be taken during a turn, and how
-often they are taken has no semantic effect.
+often they are taken has no semantic effect.  A checkpoint policy names its
+points by the allocation clock: with policy $c>0$, a checkpoint is taken at
+the first configuration at which $n_\alpha$ has advanced by $c$ since the
+last one and the running actor is not inside a callback.  A checkpoint is an
+output, compared in replay by a digest of the configuration written in the
+order of the walk that follows every edge, weak ones included.  Taking one
+clears no weak entry and does not move the clearing clock of
+Section~\ref{sec:kernel-clearing}.
+
+\subsection{Clearing points}
+\label{sec:kernel-clearing}
+
+This subsection applies when the garbage-collection layer is included.  That
+layer lets a collection clear a weak entry at any moment
+(Rule~\rulelabel{GC-Collect}).  The kernel keeps what may be cleared and
+restricts when: weak entries are cleared only at \emph{clearing points},
+which the allocation clock names, and what is cleared at each is an input.
+
+The platform's weak records are the weak array of
+Equation~\eqref{eq:weak-container-records} and the \emph{ephemeron},
+\[\kw{ephemeron}\langle C,k,v,f\rangle,\]
+with key $k$, value $v$ and finalizer $f$.  An ephemeron is one entry $k\mapsto v$ of a weak map of that equation,
+with the same retention: $k$ is weak, and $v$ and $f$ are strong exactly
+while $k$ is strongly reachable.  \kw{WeakMap} is library code over
+ephemerons.  A \emph{weak entry} is an element of a weak array or a whole
+ephemeron, named through the hash number its record was given when made:
+\begin{equation}\label{eq:kernel-weak-entry}
+ W\subseteq\{\langle\eta(a_w),i\rangle\mid
+     H(a_w)=\kw{weakArray}\langle C,\bar y\rangle,\ 1\le i\le|\bar y|\}
+   \cup\{\eta(e)\mid H(e)=\kw{ephemeron}\langle C,k,v,f\rangle\}.
+\end{equation}
+An entry may be cleared when what it holds weakly is not strongly reachable,
+\begin{equation}\label{eq:kernel-clearable}
+\begin{aligned}
+ \mathsf{clearable}_\Omega(\langle\eta(a_w),i\rangle)
+  &\Longleftrightarrow
+  \mathsf{refs}(y_i)\ne\varnothing\ \land\
+  \mathsf{refs}(y_i)\cap\mathsf{live}_\Omega(\varnothing)=\varnothing,\\
+ \mathsf{clearable}_\Omega(\eta(e))
+  &\Longleftrightarrow
+  k\in\mathit{Ref}\ \land\ k\notin\mathsf{live}_\Omega(\varnothing),
+\end{aligned}
+\end{equation}
+and clearing writes $\nil$: to the element, or to the key, the value and the
+finalizer of an ephemeron, which is then \emph{mourned}.  Finalizers are not
+run.  Write $\mathsf{clear}(\Omega,W)$ for the result.  Any set of clearable
+entries is admissible; in particular a collector that has examined only part
+of the heap may clear only the entries it found.  The object a cleared entry
+held remains in the store while anything else reaches it, weakly or strongly.
+
+Extend the configuration with the clearing clock
+$\langle n_c,b\rangle\in\mathbb N\times\mathbb N_{>0}$: the allocation count
+at the last clearing point, and the budget that point announced.  A clearing
+point is \emph{due} when the budget is spent:
+\begin{equation}\label{eq:kernel-clearing-due}
+ \mathsf{due}(\Omega)\Longleftrightarrow n_\alpha-n_c\ge b.
+\end{equation}
+\[
+\dfrac{\mathsf{due}(\Omega)\qquad
+       \forall w\in W.\ \mathsf{clearable}_\Omega(w)\qquad b'\ge 1}
+ {\Omega\xrightarrow{\kw{in}(\kw{clear}(W,b'))}
+  \mathsf{clear}(\Omega,W)[n_c\mapsto n_\alpha,\ b\mapsto b']}
+\quad(\rulelabel{Clear-Scheduled})
+\]
+\[
+\dfrac{\begin{gathered}
+ \mathcal X(A)=\kw{runningTurn}\langle\mathcal A,
+    \kw{invoke}(f,o,C_f,\langle\texttt{garbageCollect},\epsilon\rangle),p,u\rangle\\
+ \forall w\in W.\ \mathsf{clearable}_\Omega(w)\qquad b'\ge 1
+ \end{gathered}}
+ {\Omega\xrightarrow{\kw{in}(\kw{clear}(W,b'))}
+  \mathsf{clear}(\Omega,W)[n_c\mapsto n_\alpha,\ b\mapsto b',\
+    \mathcal X(A)\mapsto\kw{runningTurn}\langle\mathcal A,o,p,u\rangle]}
+\quad(\rulelabel{Clear-Explicit})
+\]
+Every other rule of the cohort gains the premise $\lnot\mathsf{due}(\Omega)$.
+A scheduled clearing point is therefore the very next transition after the
+step whose allocations spent the budget, wherever that step is: between two
+instructions of a method, or inside a callback.  No rule but these two
+changes $\langle n_c,b\rangle$ or clears a weak entry.  A snapshot preserves
+the clearing clock, and a log begins with the budget in force at its start.
+
+\paragraph{What this fixes and what it leaves free.}
+The implementation that records chooses $W$ and $b'$ at each point; they are
+the label, so Equation~\eqref{eq:kernel-determinism} holds.  A replay takes
+them from the log: it clears exactly $W$, whatever its own collector would
+have found, and the two runs then have the same graph, because an entry the
+recording left uncleared holds its object in both.  This is sound for any
+admissible $W$, since clearability is a property of the graph, which the two
+runs share.  Between clearing points an implementation may collect as it
+likes, concurrently or in generations, provided it clears nothing; a
+collection may therefore reclaim storage only for records that no weak entry
+still holds.  An implementation that wants to clear often announces a small
+budget; there is no lower bound but $1$.
+
+The clock is one for the cohort.  Replicas that share no log, such as the
+replicas of a Croquet session, cannot agree on $W$ and $b'$ by these rules;
+their shared code must not observe weak entries.  (They could agree if the
+budget were fixed by the kernel version, every point cleared every clearable
+entry, and each actor had its own clock.  This is not specified.)
+
+\paragraph{Examples.}
+These rely on the garbage-collection layer and are checked by cross-VM
+replay rather than by regressions.
+\begin{itemize}
+\item A program stores a new object in a weak array, drops every other
+      reference, and reads the element in a loop.  It reads the object until
+      the next clearing point, and from then on $\nil$ if that point's $W$
+      names the element, which the recording decided.
+\item With $b=997$ recorded on one implementation, a replay on another whose
+      collector runs every $311$ allocations clears at the same $997$-spaced
+      points and nowhere else.
+\item Ignoring the logged $W$ in a replay, and clearing what the replaying
+      collector finds, diverges: this is the negative control.
+\end{itemize}
 
 \subsection{Host references and synchronous callbacks}
 
@@ -520,7 +796,8 @@ These rely on the actor layer and are not yet checked by regressions.
 \subsection{Restore}
 
 A snapshot of cohort $w$ is its configuration $\Omega$, including $\Lambda$,
-$\Xi$ and every \kw{pausedTurn}.  Restoring it into a new host is not a step
+$\Xi$, every \kw{pausedTurn}, the allocation counter, the hash numbers and
+counters of Equation~\eqref{eq:kernel-hash-state} and the clearing clock.  Restoring it into a new host is not a step
 of $\Omega$; it creates a new cohort.  Writing $\mathsf{isLazy}_P(j)$ when $j$
 is the backing declaration of a lazy slot (Section~\ref{sec:surface}), define
 the reset of one object record and of a heap by
@@ -601,6 +878,13 @@ The layer states obligations; only the native-method rules are mechanized
       the VM checks only the structural part needed for its own safety.
 \item \emph{Implementation refinement}: every trace of the VM, with its
       labels, is a trace of this layer.
+\item \emph{Agreement}: two implementations of this layer started at the
+      same $\Omega_0$ and given the same inputs reach the same configuration
+      at every checkpoint.  It follows from the previous obligation and
+      Equation~\eqref{eq:kernel-replay}; it is stated because it is what is
+      tested, by replaying on each implementation the logs the other
+      records.  It requires in particular that both advance $n_\alpha$ as
+      Table~\ref{tab:clock-ticks} says and for nothing of their own.
 \item \emph{Simulator}: the Simulator's treatment of native methods is
       \rulelabel{Native-Answer}, \rulelabel{Native-Tail} and
       \rulelabel{Native-Fail}.

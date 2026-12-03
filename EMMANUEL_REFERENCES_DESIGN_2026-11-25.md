@@ -38,7 +38,7 @@ view and the print view present the same tree differently.
   collaborative mode (Croquet) notes will also serve for others to comment
   on a document.
 - **Several citations at once** take a Newspeak tuple of keys; each is
-  transcluded in turn. Deferred, but simple.
+  transcluded in turn. Built 2026-12-02 (see below).
 - **Bibliographies are separate, shareable documents** of entries, which
   documents cite into; `.bib` import makes such a document.
 - **Order:** footnotes (self-contained, no registry), then
@@ -129,6 +129,40 @@ view and the print view present the same tree differently.
 - **Style.** Numeric or author-year is the stylesheet's (protected
   presentation): a template chooses it.
 - **`.bib` import** makes a bibliography document from a BibTeX file.
+
+- **Built (2026-12-02, uncommitted at first).** Specified in the method
+  form of Section 6 (eq:lib-entries, eq:lib-cite, eq:lib-citations; SpecTec
+  `$citationsOf`, `$referencesOf`; regressions lib-entry,
+  lib-entry-refusals, lib-cite, lib-cite-not-in-link, lib-citations).
+  - Entries: `article:`, `book:`, `thesis:`, `unpublished:` at a
+    document's top level, closed by `endEntry`. Fields are set once, but
+    `author:`. Title, venue, publisher, school, and authors are inline
+    content; venue kind, degree, year, volume, number, pages, and URL are
+    data, checked.
+  - `bibliography: 'Name'` is a top-level leaf naming a document in the
+    image; the evaluator finds its tree (`bibliographyNamed:`), and a save
+    embeds it, as code-referenced documents are.
+  - Resolution: the document's own entries first, then each bibliography's;
+    numbered by first citation. The stylesheet's `citesByAuthor`
+    (`withAuthorYearCitations`) switches to author-year labels, (Bracha
+    2007), and alphabetical references.
+  - View: a citation is `[3]` or `[3, p. 12]`; a click opens the entry in
+    place. `citeAuthor:` is "Bracha and Ahe [1]". Unresolved keys are
+    "[?? key]". The bibliography leaf shows only in the editor. Printed, the
+    references follow the notes at the end.
+  - Editor: a Cite menu of the citable entries. Namespace Add menu: "Add
+    Bibliography From BibTeX" (EmmanuelFromBibTeX; tested on the 71-entry
+    research/emmanuel/emmanuel_papers_bibliography.bib).
+  - `cite: {#a. #b}` (built later the same day): the spec gains a tuple
+    value (`TUPV`, Section 4.1's carrier); `cite:` takes a key or a tuple of
+    one or more keys, with no page (eq:lib-cite); a tuple cites each key in
+    order at the citation's one path (eq:lib-citations). Rows
+    lib-cite-tuple, lib-citations-tuple. Shown `[1, 3]` (numbers sorted) or
+    `(Ungar 1987; Bracha and Ahe 2007)` (written order); a key that does not
+    resolve is a red `?? key` inside the label; a click transcludes every
+    resolved entry, one after the other.
+  - Deferred: editing an entry in place through a citation (the
+    transclusion is read-only, as a ref's is).
 
 ## What it needs underneath
 

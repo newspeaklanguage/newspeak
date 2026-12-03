@@ -123,11 +123,11 @@ Driven by the Objective-C type encoding of each argument and result.
 | `c i s l q C I S L Q` | Integer | Integer (but see "64-bit integers" below) |
 | `f d` | Float or Integer | Float |
 | `B`, and `c` where the runtime says BOOL | Boolean | Boolean |
-| `@` | Alien → its object; String → a fresh `NSString`; `nil` → nil | `nil` → nil; an `NSString` → String (copied, UTF-8); anything else → Alien |
+| `@` | Alien → its object; String → a fresh `NSString`; `nil` → nil; undefined → refused (see 12) | `nil` → nil; an `NSString` → String (copied, UTF-8); anything else → Alien |
 | `#` | Alien | Alien |
 | `:` (SEL) | String | String |
 | `{…}` structure | structure Alien | structure Alien (the host keeps a boxed copy) |
-| `^…`, `*` pointers | pointer Alien, `nil` for NULL | pointer Alien, `nil` for NULL |
+| `^…`, `*` pointers | pointer Alien, `nil` for NULL; undefined → refused (see 12) | pointer Alien, `nil` for NULL |
 | `@?` block | closure → a block wrapping an expat | Alien |
 | C function pointer | closure → a libffi closure wrapping an expat, typed by the parameter | Alien |
 | `v` | — | `nil` |
@@ -778,3 +778,33 @@ a long turn delays drawing and events, as in a browser.
    reaches Newspeak.
 3. Lifecycle (11.3): the application menu and Quit.
 4. Save and restore (11.4).
+
+## 12. Undefined is not nil (2026-12-02)
+
+`global at:` answers the undefined Alien for a name it does not know: a
+framework's constant whose BridgeSupport is not loaded is one
+(`NSPasteboardTypeString` is undefined until `global framework: 'AppKit'`).
+Passed on as an argument, undefined used to become nil (or NULL), which a
+framework may not survive: `setString: 'x' forType: (global at:
+'NSPasteboardTypeString')` reached `CFEqual(NULL)`, and CoreFoundation halted
+the process (`brk`, SIGTRAP). That is no exception, so `@try` (section 3)
+cannot catch it. Found by the Hopscotch fork's text field
+(HOPSCOTCH_FOR_SCENES_DESIGN_2026-12-02.md, step 5).
+
+Now an argument of an object, class, block or pointer type that is
+undefined is refused, as one of a selector or C string already was: the
+call raises `argument N of selector: undefined is passed where an object or
+a pointer is needed: a name that is not defined? ...`, naming the frameworks
+that need `framework:`. So does a library given to
+`function:library:signature:` as undefined (nil still means none).
+Newspeak's own nil crosses as null, not undefined, so only an undefined name
+passed on is affected. The change is in `eastasia-mac`'s argument
+marshalling alone (`objc.rs`, `UNDEFINED_ARGUMENT`); the VMs and recordings
+are unchanged. The Eastasia session saw no conflict with its work.
+
+`EastasiaObjectiveCProbeApp.ns` checks it (in `ffi.sh`): an undefined name
+passed to `addObject:`, and one passed as a library, each raise that error.
+Negative control: with the old marshalling, both checks fail. The first sees
+`NSInvalidArgumentException: ... object cannot be nil` instead, the nil that
+undefined used to become.
+

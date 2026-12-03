@@ -449,10 +449,16 @@ A survey of `HopscotchForHTML5.ns` (8402 lines, 95 classes) found:
   own. The pasteboard type is written out as `public.utf8-plain-text`:
   `global at: 'NSPasteboardTypeString'` answers undefined unless AppKit's
   constants are loaded.
-- **Found on the way** (not fixed; for Eastasia's FFI): an Objective-C
-  exception raised by a host call made inside a callback (here
-  `setString:forType:` with a nil type, inside `keyDown:`) stopped the
-  process with a trap, rather than being raised in Newspeak.
+- **Found on the way** (for Eastasia's FFI): the process stopped with a
+  trap when `setString:forType:` was sent with `global at:
+  'NSPasteboardTypeString'`. That name is undefined until AppKit's
+  BridgeSupport is loaded (`global framework: 'AppKit'`, by design), and
+  the FFI passed the undefined Alien as nil, so AppKit called
+  `CFEqual(NULL)` and CoreFoundation halted (`brk`). It was not an
+  Objective-C exception, and not a matter of callbacks: the same call made
+  directly traps too. The fix, an error at the call for an undefined
+  argument, is made in Eastasia's FFI (EASTASIA_FFI_DESIGN_2026-12-02.md
+  section 12).
 - `EastasiaHopscotchTextProbeApp.ns`, headless on both VMs (19 checks).
   - Focus and blur; typing; typing kept through an update; Enter and
     Escape; selection and deletion.

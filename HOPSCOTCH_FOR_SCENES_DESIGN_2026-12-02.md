@@ -1,6 +1,6 @@
 # Hopscotch for scenes: the native fork, design
 
-Draft, 2026-12-02; steps 1 to 3 built (section 4). The fourth stage towards a native Hopscotch on Eastasia,
+Draft, 2026-12-02; steps 1 to 4 built (section 4). The fourth stage towards a native Hopscotch on Eastasia,
 after the FFI, the live host and the scene tree
 (`EASTASIA_FFI_DESIGN_2026-12-02.md`, `EASTASIA_SCENE_TREE_DESIGN_2026-12-02.md`).
 Decided (Gilad, 2026-12-02): a fork of `HopscotchForHTML5`'s upper layer into
@@ -86,6 +86,25 @@ A survey of `HopscotchForHTML5.ns` (8402 lines, 95 classes) found:
    wheel events; `LazySequenceComposer` over `SequencePlanning`, measuring
    rows from their boxes.
 4. **The shell.** Toolbar, back and forward, several windows, then tiling.
+   In two parts:
+   - **4a, the shell.** `HopscotchShell` and `HopscotchWindow`, with
+     `NavigationHistory` and `MultiPageNavigationHistory`, which a window
+     keeps in memory as the embedded window does.
+     - `enterSubject:`, `enterPresenter:`, back and forward, the past and
+       future menus, home, history and refresh. On a refresh,
+       `refreshmentPresenter` and `registerNewPresenter:` reconcile with the
+       presenter shown, as in HopscotchForHTML5.
+     - `Subject presenter` keeps a presenter per window.
+     - A toolbar presenter, with buttons labelled in text rather than
+       images.
+     - A window's title follows its presenter's, and a window that is
+       resized lays out again.
+     - A press in a window makes it the current one. For that, the
+       Dispatcher can tell an observer of a press before it is delivered,
+       as a capturing listener does.
+   - **4b, tiling.** `Tiling`, `Tile`, `TilingSubject` and
+     `TilingPresenter`, and windows embedded in a box (`WindowFragment`,
+     `TiledHopscotchWindow`), with splitters drawn on the scene.
 5. **Text input.** A single-line text field: caret, selection, keys and
    input methods through `NSTextInputClient`.
 6. **An application.** One of the IDE's presenters, ported by changing its
@@ -248,13 +267,145 @@ A survey of `HopscotchForHTML5.ns` (8402 lines, 95 classes) found:
   a wheel over empty space went to the root; and the per-pass memo went
   stale when a lazy column resized its spacers mid-pass.
 
-Not yet (step 4 and on):
-- the toolbar and navigation;
-- resizing a window (the layout is for its first extent);
-- several windows (a subject keeps one presenter);
-- a popped-up menu tried by hand;
-- hover and drag gestures;
-- scroll bars (scrolling is by wheel only);
-- lazy rows of varying heights;
-- making a wheel cheaper (about 4 ms of the 8.7 is the event's path in the
-  probe, not yet profiled).
+**Step 4a.**
+
+- **The shell.** `HopscotchShell`, with `NavigationHistory` and
+  `MultiPageNavigationHistory` (HopscotchForHTML5's; Map and List
+  operations written as loops where it used `detect:ifNone:` and `keys`).
+  - It has `enterSubject:`, `enterPresenter:`, `goBack`, `goForward`,
+    `selectPastIndex:`, `selectFutureIndex:`, `goHome` (`HomeSubject`),
+    `showHistory` (`HistorySubject`, a transient presenter that lists the
+    pages with links and forget buttons), `refresh` (a new subject on the
+    same model), `eraseHistory` and `updateDisplay`.
+  - Its visual is a root column: a toolbar box and a content box. The
+    content box scrolls, and the presenter shown is laid out at least as
+    tall as it.
+- **Refresh by registration, as in HopscotchForHTML5.** `updateDisplay`
+  shows `currentPresenter refreshmentPresenter`. Registering that presenter
+  with the navigator reconciles it with the equal presenter already
+  visited, which keeps its boxes. Back and forward do the same, so a page
+  comes back as it was left. A presenter's `scrollPosition` is saved
+  before the next presenter is made, since `refreshmentPresenter` copies
+  it. HopscotchForHTML5 saved it only as the old presenter was replaced,
+  after the copy.
+- **Presenter and Subject.**
+  - `Presenter` gains `=` that asks for compatible windows,
+    `creatingWindow`, `isNested`, `isTransient`, `refreshmentPresenter`,
+    `refreshmentPresenterOfMyClass`, `presenterForAnotherWindow`,
+    `registerNewPresenter:`, `minimalMetapresenter` and `scrollPosition`.
+  - `Subject presenter` keeps a presenter per window (`presenterSlotWindow`
+    and `otherWindowPresenters`), and gains `freshPresenter` and
+    `refreshmentSubject`.
+  - The factory gains `enterSubject:` and `enterPresenter:`.
+  - `Fragment replaceVisual:with:` does nothing when the two are the same
+    box. Before, a presenter reconciled in place replaced its box with
+    itself and damaged it.
+- **The toolbar** (a `ToolbarPresenter` nested in the shell): ▾ ◀ ▶ ▾,
+  a filler, History, ⌂ and ↻. The ▾ buttons pop up the past and future as
+  native menus. Glyphs stand where HopscotchForHTML5 shows images, so that
+  the toolbar fits a 300-point window; in words it overflowed and scrolled,
+  and Refresh was out of sight.
+- **`HopscotchWindow`.**
+  - Its native window is titled as its presenter.
+  - It lays out again when resized: an `NSViewFrameDidChangeNotification`
+    observer, a block.
+  - A press anywhere in it makes it the current window, through the
+    Dispatcher's new `beforePress` (seen before a press is delivered, as a
+    capturing listener is).
+  - Without a host it has a Dispatcher of its own (`dispatcher`).
+  - `close` takes it out of the windows.
+- `EastasiaHopscotchShellProbeApp.ns`, headless on both VMs (17 checks).
+  - It checks the toolbar, a link, back (the page in its boxes), forward,
+    and back again (the page scrolled where it was left).
+  - It checks history (listing, transient, its links), home and refresh.
+  - With two windows on one subject, it checks that each has its own
+    presenter and boxes, and its own presenter of a subject the page keeps
+    and nests; that `updateAllWindows:` updates both; that a press makes a
+    window current; and that a closed window is gone.
+  - Negative controls: one presenter per subject rather than per window
+    fails the nested-presenter check; no `beforePress` fails the press
+    check; no save of the scroll position before an update breaks the
+    scroll probe's update.
+- `EastasiaHopscotchShellWindowProbeApp.ns`, native, interpreted and
+  compiled (9 checks).
+  - The title follows a posted click on a link, and one on back.
+  - After `setContentSize:` the window lays out for its new extent, and
+    the toolbar's last button and a right-aligned label are drawn at the
+    new right edge.
+  - A second native window opens, and a posted press in either window
+    makes it current.
+  - Negative control: without the resize observer, three checks fail. Ink
+    is counted only where pixels are opaque, since an undrawn view is
+    transparent, not dark.
+- The earlier native probes now measure from the content box's origin,
+  under the toolbar.
+
+**Step 4b.**
+
+- **Embedded windows.** `EmbeddedHopscotchWindow` is a shell whose root box
+  is in a box of another window's page, which lays it out. When what it
+  shows changes, it lays itself out again within the frame it was given
+  (`root relayout`). `moveInto:` moves its root box into another box.
+  `exit` (now on every shell) takes a window out of the windows.
+- **Tiling.** `Tile`, `Tiling` (split, close, close all but),
+  `TilingSubject`, `TilingPresenter` and `TiledHopscotchWindow`, as in
+  HopscotchForHTML5. Fragments: `SplitFragment` (a row or column of two
+  equal boxes, `flex: 1 1 0`, with a one-point grey line between),
+  `TiledWindowFragment` (a box holding its tile's window, made when the
+  tile is first shown and moved there afterwards; the tile, not the
+  fragment, owns the window), and `TileAreaFragment`.
+  - The tile area is no taller than the content without being told to: a
+    tile's window wants only its toolbar's height, since its content box's
+    basis is 0.
+  - The tiling keeps the windows, so a tile's window keeps its history and
+    its scroll position as tiles are split and closed. The page's Back
+    shows it undivided, in its boxes; Forward shows the same tiles again.
+- **The toolbar.** Both toolbars have split buttons (◫ side by side,
+  ⊟ stacked), and a tile's toolbar adds close (✕). The page's buttons
+  divide the page, or split its focused tile; a tile's split or close that
+  tile. Toolbar buttons are `narrow` (4 points beside the glyph), and
+  history is ☰, so that a tile's toolbar fits a tile.
+- **Focus.** A press makes the innermost window under it current
+  (`shellUnder:`, found from the pressed node up to a window's root box),
+  and a tile's window then makes its tile the focused one. This stands in
+  for HopscotchForHTML5's capturing listeners.
+- **Menus from a tile** pop up in the native window that shows the tile
+  (`topWindowOf:`).
+- **Found and fixed on the way.**
+  - The recording canvas measured a string's UTF-8 bytes as characters, so
+    glyphs (three bytes each) were three times too wide headless. It now
+    skips continuation bytes.
+  - The kernel's `Fraction` has no `//` (`NumberFloorDivide failed:
+    wrongKind`). A split shares a height in halves, so a lazy column in a
+    stacked tile hit it in `SequencePlanning windowFor:`. The lazy column
+    now gives that method Floats; the kernel is not changed.
+- `EastasiaHopscotchTilingProbeApp.ns`, headless on both VMs (12 checks).
+  - Splitting: two tiles, each a window with its own presenter and boxes,
+    sharing the width with the line between.
+  - Navigation: a link in a tile, and the tile's own back.
+  - A wheel over a tile scrolls it only; a press focuses a tile.
+  - A tile's stacked split, and closing it: the tile split from keeps its
+    window and scroll position.
+  - The page's back (undivided, in its boxes) and forward (the same tile
+    windows), and `updateAllWindows:` reaching every tile.
+  - Negative controls: making the outer window current fails the focus
+    check; a fragment that ends its tile's window fails three checks.
+- `EastasiaHopscotchTilingWindowProbeApp.ns`, native, interpreted and
+  compiled (4 checks). A posted click splits the window: both tiles are
+  drawn, with the line between. A wheel (a CGEvent) over the right tile
+  scrolls it only. Its ✕ closes it: the left tile takes the width, and the
+  line is gone. Negative control: an unfilled line fails.
+
+Not yet:
+- the keyboard's tiling commands (Cmd-X 2, 3, 1, 0), which wait for keys
+  (step 5);
+- dragging the line between tiles, which HopscotchForHTML5 does not do
+  either;
+- `WindowFragment`, a window embedded in a page other than a tile;
+- toolbar and presenter help;
+- removing a native window from the windows when its close button closes
+  it;
+- showing whether back and forward are possible;
+- hover and drag gestures, scroll bars, lazy rows of varying heights;
+- making a wheel cheaper;
+- a popped-up menu tried by hand.

@@ -16,7 +16,7 @@ and VCSIsomorphicGitBackendProvider; Hopscotch's interval teardowns
 (LiveLabelFragment, TimerFragment). Not converted: per-render listeners and
 observers, which never learn when their element is discarded (step 3, or
 delegation); NoteTaker (untracked) and TelescreenApp's loadPresentations
-sample. Steps 2 and 3 are not implemented.
+sample. Step 2 is implemented in Eurasia (section 4.3; eurasia 79b6746). Step 3 is not implemented.
 
 ## 1. The problem
 
@@ -141,6 +141,49 @@ With only steps 1 and 2, every expat whose object doesn't, through an
 Alien, keep its own wrapper alive is collected: timers, promise
 reactions nobody released, and listeners whose closures don't capture
 their element.
+
+### 4.3 As built (2026-12-03; eurasia 79b6746)
+
+- **VM.** A dropped expat becomes `(nil, FREE_EXPAT)` (`u32::MAX - 1`);
+  `Vm::free_expats`, lowest first, is rebuilt from the table with the
+  index, so it needs no format change and restores as it was. A closure
+  crossing takes the lowest free number before growing the table. A drop
+  of a tombstone frees it too; a drop of a free or unknown number is
+  ignored. At a clearing point the live VM asks `host.dropped_expats()`
+  before it collects and passes the list on in its `Clearing`; a replay
+  takes it from the logged `Clearing` instead.
+- **Log.** `Clearing::dropped`, after the cleared list in event 19.
+  `LOG_VERSION` 4 → 5; older logs are refused, as before.
+- **Web host.** `ffi_next_dropped()` (an import; -1 when none) feeds
+  `dropped_expats`. `eurasia.mjs` holds each wrapper in a `WeakRef`
+  (`Map` by number) and registers it with a `FinalizationRegistry`; the
+  finalizer pushes the number only if no newer wrapper for it is alive,
+  and making a wrapper anew takes its number off the pending list, so a
+  number is never reported while a wrapper for it lives.
+- **A JavaScript subtlety.** A `WeakRef`'s target stays alive until the
+  job that made or read it ends, so a JavaScript collection in the same
+  turn as the crossings frees none of them: the probe collects in a later
+  turn and reads the result in the one after.
+- **Measured.** `EurasiaExpatDropProbe` (web-tests.sh, interpreted and
+  compiled, under `node --expose-gc`): of 1000 closures handed in turn
+  to one JavaScript property, 1 object stays and the second 1000 reuse
+  the freed numbers (1005 numbers in all, against 2004 without a
+  JavaScript collection, the control, which keeps all 1000). Recorded
+  with checkpoints, it replays from the start and from a checkpoint
+  (replay-tests.sh). `controls.stats()` (and `window.eurasiaStats()` in
+  ide.html; heap_stat 3 and 4) report live expats and numbers given out.
+- **In the IDE** (before step 2): one round of browsing (Newspeak Source,
+  Collections, List, home) left about 1600 expats and 5700 host
+  references; about 1000 listeners were added, mostly Hopscotch's
+  per-render hover and press listeners on image buttons and links, whose
+  closures capture their element. That is the cycle of section 1, which
+  step 2 alone does not free; step 3 does.
+- **Eastasia.** `Host::dropped_expats` and `Clearing::dropped` are in
+  `host.rs`/`replay.rs`, contract files, committed on contract-v9 (5ac6d41)
+  and merged into main. First main's clock change (snapshot format 10, log
+  format 4; a014b84) was carried to the contract (6b73e1a), so that both
+  trees number log versions alike: both are now at log format 5. The
+  contract tree's VM asks no host for drops.
 
 ## 5. Step 3: breaking the cycle
 
@@ -284,12 +327,9 @@ Its host objects are C and Objective-C ones, through its FFI.
   unwinds into Objective-C. The block, its descriptor and its libffi
   closure are still never freed: the release frees the Newspeak closure
   and what it alone reaches, not the native memory.
-- **Not done.** `once:`/`once:or:` in the native platform class and
-  release calls in the native libraries; heap blocks whose disposal
-  frees the closure and drops the expat (step 2's drop path, not built
-  on Eurasia either). A recording with releases replayed on Eurasia: the
-  contract tree's interpreter only stubs 182, so that waits for the
-  script to build Eurasia's main.
+- **Not done** (as of the first commit; see the next entry). Freeing the
+  host's block; `once:`/`once:or:` on Eastasia; a recording with
+  releases replayed on Eurasia.
 - **Checked.** `eastasia/scripts/expat.sh` runs
   `EastasiaExpatReleaseProbeApp.ns`: interpreted, compiled, with a
   collection every 101 allocations and the heap verified, recorded, and
@@ -299,6 +339,46 @@ Its host objects are C and Objective-C ones, through its FFI.
   block runs: 4 checks fail); no lookup in the index (the closure that
   crossed twice keeps its object and one block runs: 2 fail); no rebuild
   on restore (the replay from the checkpoint diverges). The full checks pass with it (2026-12-03): fmt, clippy 0, 110 unit tests, the agreement gate including the compiled replay of the recorded IDE session, the collector checks, the 16 Are We Fast Yet results, and the kernel tests and benchmarks under stress compiled.
+
+**As built in Eastasia's Mac host (2026-12-03): blocks are freed.**
+
+- **What.** `global block:signature:` now answers a heap block: built
+  in clang's stack-block layout with a copy and a dispose helper and
+  copied to the heap by `_Block_copy`. The host's table holds it while
+  the VM has its Alien (as it holds any object); Objective-C retains it
+  for as long as it wants. When the last of them lets go, the runtime
+  calls the dispose helper, which frees the libffi closure and the
+  `Imp` behind it; the runtime frees the block. One descriptor per
+  signature is kept for good. So the native memory goes when nothing
+  can call the block any more, whether or not its expat was released,
+  and never while Objective-C can still call it: a call of a block
+  whose expat was released still arrives, and still fails as dead.
+- **`once:` and `once:or:`.** Eastasia runs the same platform class as
+  Eurasia (`platform/Eurasia/Runtime.ns`), so they were there already;
+  a closure is wrapped before it is made a block
+  (`global block: (js once: [...]) signature: 'v'`). The native
+  libraries make no blocks yet: their callbacks are methods
+  (`addMethod:`), which live as long as their class, so there was
+  nothing to convert.
+- **Not done.** Telling the VM that a block is gone, so that its expat
+  is dropped without `releaseExpat:` (step 2's drop path): it must be
+  logged, which changes the log format, and Eurasia has not built step
+  2. A method's closure and a C callback's (`callback:signature:`) are
+  never freed: nothing says when C has stopped holding a function
+  pointer. A recording with releases replayed on Eurasia: the contract
+  tree's interpreter still only stubs 182, and Eurasia's main reads log
+  format 4 where Eastasia and the contract tree write 3, so main cannot
+  replay Eastasia's recordings at all until the contract tree moves.
+- **Checked.** The probe now also wraps closures with `once:` and
+  `once:or:` (the first call runs, later ones and the pair's other do
+  nothing, and what they captured is collected) and lets go of all its
+  blocks at the end; `expat.sh` counts the seven in the host's trace
+  (`EASTASIA_FFI_TRACE`), with and without a collection every 101
+  allocations. A unit test (`blocks_and_callbacks_are_closures`) frees
+  two blocks when the VM lets go, and shows that one an array still
+  holds is not freed and still runs. Control: a block that keeps the
+  count it was made with is never freed; the unit test fails and the
+  script reports 0 of 7. FULL_CHECKS_PENDING
 
 ## 8. Order and open questions
 

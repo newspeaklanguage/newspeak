@@ -271,6 +271,35 @@ Its host objects are C and Objective-C ones, through its FFI.
 - The FFI design's "expats stay as they are: never released" changes to
   point here.
 
+**As built in Eastasia's VM (2026-12-03): step 1, the VM's side.**
+
+- **What.** `natives.rs` as the contract's (native 182). In the
+  interpreter, as on Eurasia: a released expat is the tombstone
+  `(nil, RELEASED_EXPAT)`, never reused; an index from (object, owner) to
+  number, rebuilt after every collection (minor ones too), after `become:`
+  and on restore, so an object crosses as one expat per actor; a call
+  through a tombstone answers `HostError::Dead`. No format changes.
+- **What the Mac host does with it.** A call of a released block or
+  callback reports the failure on stderr and answers zero; nothing
+  unwinds into Objective-C. The block, its descriptor and its libffi
+  closure are still never freed: the release frees the Newspeak closure
+  and what it alone reaches, not the native memory.
+- **Not done.** `once:`/`once:or:` in the native platform class and
+  release calls in the native libraries; heap blocks whose disposal
+  frees the closure and drops the expat (step 2's drop path, not built
+  on Eurasia either). A recording with releases replayed on Eurasia: the
+  contract tree's interpreter only stubs 182, so that waits for the
+  script to build Eurasia's main.
+- **Checked.** `eastasia/scripts/expat.sh` runs
+  `EastasiaExpatReleaseProbeApp.ns`: interpreted, compiled, with a
+  collection every 101 allocations and the heap verified, recorded, and
+  replayed from the start and from a checkpoint the probe takes between
+  one closure's two crossings. Controls, each made in the interpreter
+  and taken out again: a release that leaves the slot (the released
+  block runs: 4 checks fail); no lookup in the index (the closure that
+  crossed twice keeps its object and one block runs: 2 fail); no rebuild
+  on restore (the replay from the checkpoint diverges). The full checks pass with it (2026-12-03): fmt, clippy 0, 110 unit tests, the agreement gate including the compiled replay of the recorded IDE session, the collector checks, the 16 Are We Fast Yet results, and the kernel tests and benchmarks under stress compiled.
+
 ## 8. Order and open questions
 
 The steps add up; none replaces an earlier one:

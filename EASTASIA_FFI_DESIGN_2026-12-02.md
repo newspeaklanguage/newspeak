@@ -222,8 +222,10 @@ observes it. The Mac host releases those objects and frees the table slots.
   safe.
 - The same mechanism lets the web host free its `refs` later. That isn't
   needed now.
-- Expats stay as they are: never released, a GC root. Methods hold
-  per-class expats, so this isn't a per-instance leak.
+- Expats are GC roots until released (`vm releaseExpat:`; since
+  2026-12-03, `EURASIA_EXPAT_LIFETIME_DESIGN_2026-12-02.md`, section 7).
+  The host's block and libffi closure for one are still never freed.
+  Methods hold per-class expats, so this isn't a per-instance leak.
 - Aliens die on restore (reference −1), as in the contract. That's already
   in Eastasia.
 

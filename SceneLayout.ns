@@ -8,8 +8,13 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 		private List = platform collections List.
 	|
 ) (
+	lazy private layoutPass ::= 0.
 	public class Box new = (
-		(* A box: its node (a scene tree group placed at its frame's origin) holds its background and border, its text if it has one, and a group of its children's nodes, moved by its scroll offset and clipped to it if it clips. *)
+		(* A box: its node (a scene tree group placed at its frame's origin) holds its background and border, its text if it has one, and a group of its children's nodes, moved by its scroll offset and clipped to it if it clips.
+
+A box that scrolls is CSS's overflow: auto: when what it holds (its content extent) is larger than its frame, it clips to its frame and wheel events over it move its scroll offset, kept within the content; a wheel it cannot move further, or a box whose content fits, passes the event on to the next box out that scrolls. Scrolling lays the box out again, within its frame.
+
+Two hooks let what a box shows depend on where it is (a lazy sequence's rows): measureHook runs before the box's preferred extent is measured, with the measurer; layoutHook runs when the box is given its frame, before it lays out what it holds, when its ancestors' frames and scroll offsets are already set (see visibleSpanFor:). *)
 		
 		|
 			public node = tree Group new.
@@ -23,8 +28,8 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 			public grow <Number> ::= 0.
 			public shrink <Number> ::= 0.
 			public basis <Number>
-			public fixedWidth <Number>
-			public fixedHeight <Number>
+			fixedW <Number>
+			fixedH <Number>
 			public alignItems <String> ::= 'stretch'.
 			public alignSelf <String>
 			public justify <String> ::= 'start'.
@@ -39,11 +44,20 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 			public clips <Boolean> ::= false.
 			public scrollX <Number> ::= 0.
 			public scrollY <Number> ::= 0.
+			public scrolls <Boolean> ::= false.
+			public contentExtent <Point>
 			public frame <Rect>
+			public measurer
+			public measureHook <[:Box :Canvas | Object]>
+			public layoutHook <[:Box :Rect | Object]>
+			wheelInstalled <Boolean> ::= false.
+			preferredMemo <Point>
+			memoPass <Integer> ::= 0.
 		|
 		node add: inner.
 	) (
 		public add: box <Box> ^<Box> = (
+			remeasure.
 			box parent: self.
 			kids add: box.
 			inner add: box node.
@@ -59,6 +73,7 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 			(* Hold newKids, in their order: a box not among them is removed (its node damages where it drew), one new among them added, and the rest put in order; laying out again places them all. *)
 			
 			| order |
+			remeasure.
 			kids do: [:k |
 					(holds: newKids box: k) ifFalse: [
 							inner remove: k node.
@@ -128,42 +143,59 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 					decoration strokeWidth: borderWidth
 				]
 		)
+		public fixedHeight ^<Number> = (
+			^fixedH
+		)
+		public fixedHeight: h <Number> = (
+			h = fixedH ifFalse: [
+					fixedH:: h.
+					remeasure
+				]
+		)
+		public fixedWidth ^<Number> = (
+			^fixedW
+		)
+		public fixedWidth: w <Number> = (
+			w = fixedW ifFalse: [
+					fixedW:: w.
+					remeasure
+				]
+		)
+		public forgetPreferred = (
+			memoPass:: 0
+		)
 		holds: boxes box: b = (
 			boxes do: [:each | each == b ifTrue: [ ^true ] ].
 			^false
 		)
-		public layoutIn: r <Rect> measuring: m = (
-			(* Give this box the frame r (in its parent's coordinates) and lay out what it holds. *)
+		labelExtentIn: m ^<Point> = (
+			(* The extent of the text, if any, with the padding. *)
 			
-			| inside |
-			setFrame: r.
-			decorate.
-			clips ifTrue: [
-					| clip = tree Rect x: 0 y: 0 width: r width height: r height. |
-					node clip = clip ifFalse: [ node clip: clip ]
-				]
-				ifFalse: [ node clip isNil ifFalse: [ node clip: nil ] ].
-			setOffset.
-			inside:: tree Rect x: padLeft
-				y: padTop
-				width: (r width - padLeft - padRight max: 0)
-				height: (r height - padTop - padBottom max: 0).
-			label isNil ifFalse: [ placeLabelIn: inside measuring: m ].
-			'stack' = direction ifTrue: [
-					^kids do: [:child | child layoutIn: inside measuring: m ]
-				].
-			layoutLineIn: inside measuring: m
+			| metrics |
+			label isNil ifTrue: [ ^tree Point x: 0 y: 0 ].
+			metrics:: m metricsOf: label string font: label font.
+			^tree Point x: metrics width + padLeft + padRight
+				y: metrics ascent + metrics descent + padTop + padBottom
+		)
+		larger: a <Point> and: b <Point> ^<Point> = (
+			^tree Point x: (a x max: b x) y: (a y max: b y)
+		)
+		public layoutIn: r <Rect> measuring: m = (
+			(* Give this box the frame r (in its parent's coordinates) and lay out what it holds: a layout pass, in which each box's preferred extent is measured once. *)
+			
+			layoutPass:: layoutPass + 1.
+			placeIn: r measuring: m
 		)
 		layoutLineIn: inside <Rect> measuring: m = (
-			(* A row or a column: sizes along the main axis from basis or preferred size, grown or shrunk by weight to fill it; then placed by justification, and across by alignment. *)
+			(* A row or a column: sizes along the main axis from basis or preferred size, grown or shrunk by weight to fill it; then placed by justification, and across by alignment. What does not fit is the content's overflow, which a box that scrolls clips and scrolls. *)
 			
-			| row main cross prefs sizes total free growSum shrinkSum used offset position |
-			kids isEmpty ifTrue: [ ^self ].
+			| row main cross prefs sizes total free growSum shrinkSum used offset position line |
+			kids isEmpty ifTrue: [ ^settleScrollWithin: (labelExtentIn: m) ].
 			row:: 'row' = direction.
 			main:: row ifTrue: [ inside width ] ifFalse: [ inside height ].
 			cross:: row ifTrue: [ inside height ] ifFalse: [ inside width ].
 			prefs:: List new.
-			kids do: [:child | prefs add: (child preferredExtentIn: m) ].
+			kids do: [:child | prefs add: (child preferredIn: m) ].
 			sizes:: List new.
 			1 to: kids size
 				do: [:i |
@@ -201,6 +233,13 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 				].
 			used:: 0.
 			sizes do: [:s | used:: used + s ].
+			line:: row ifTrue: [
+					tree Point x: used + padLeft + padRight y: cross + padTop + padBottom
+				]
+				ifFalse: [
+					tree Point x: cross + padLeft + padRight y: used + padTop + padBottom
+				].
+			settleScrollWithin: (larger: line and: (labelExtentIn: m)).
 			offset:: 0.
 			used < main ifTrue: [
 					'center' = justify ifTrue: [ offset:: main - used / 2 ].
@@ -217,7 +256,7 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 					crossPosition:: 0.
 					'center' = align ifTrue: [ crossPosition:: cross - crossSize / 2 ].
 					'end' = align ifTrue: [ crossPosition:: cross - crossSize ].
-					child layoutIn: (row ifTrue: [
+					child placeIn: (row ifTrue: [
 								tree Rect x: inside x + position
 									y: inside y + crossPosition
 									width: size
@@ -233,16 +272,9 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 					position:: position + size
 				]
 		)
-		placeLabelIn: inside <Rect> measuring: m = (
-			| metrics origin |
-			metrics:: m metricsOf: label string font: label font.
-			origin:: tree Point x: inside x y: inside y + metrics ascent.
-			label origin = origin ifFalse: [ label origin: origin ]
-		)
-		public preferredExtentIn: m ^<Point> = (
-			(* The extent this box would like: its fixed width and height where it has them, else what its text or its children need, and its padding. *)
-			
+		measurePreferredIn: m ^<Point> = (
 			| w h |
+			measureHook isNil ifFalse: [ measureHook value: self value: m ].
 			w:: 0.
 			h:: 0.
 			label isNil ifFalse: [
@@ -251,7 +283,7 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 					h:: metrics ascent + metrics descent
 				].
 			kids do: [:child |
-					| p = child preferredExtentIn: m. pw ph |
+					| p = child preferredIn: m. pw ph |
 					pw:: p x.
 					ph:: p y.
 					('row' = direction and: [ child basis isNil not ]) ifTrue: [
@@ -277,11 +309,75 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 				].
 			w:: w + padLeft + padRight.
 			h:: h + padTop + padBottom.
-			fixedWidth isNil ifFalse: [ w:: fixedWidth ].
-			fixedHeight isNil ifFalse: [ h:: fixedHeight ].
+			fixedW isNil ifFalse: [ w:: fixedW ].
+			fixedH isNil ifFalse: [ h:: fixedH ].
 			^tree Point x: w y: h
 		)
+		public overflows ^<Boolean> = (
+			(* Whether what this box holds is larger than its frame (by more than half a point). *)
+			
+			contentExtent isNil ifTrue: [ ^false ].
+			^contentExtent x > (frame width + 0.5 asFloat) or: [
+					contentExtent y > (frame height + 0.5 asFloat)
+				]
+		)
+		public placeIn: r <Rect> measuring: m = (
+			(* As layoutIn:measuring:, within the layout pass under way: what a box sends its children. *)
+			
+			| inside |
+			measurer:: m.
+			setFrame: r.
+			layoutHook isNil ifFalse: [ layoutHook value: self value: r ].
+			decorate.
+			inside:: tree Rect x: padLeft
+				y: padTop
+				width: (r width - padLeft - padRight max: 0)
+				height: (r height - padTop - padBottom max: 0).
+			label isNil ifFalse: [ placeLabelIn: inside measuring: m ].
+			'stack' = direction ifTrue: [
+					settleScrollWithin: (labelExtentIn: m).
+					^kids do: [:child | child placeIn: inside measuring: m ]
+				].
+			layoutLineIn: inside measuring: m
+		)
+		placeLabelIn: inside <Rect> measuring: m = (
+			| metrics origin |
+			metrics:: m metricsOf: label string font: label font.
+			origin:: tree Point x: inside x y: inside y + metrics ascent.
+			label origin = origin ifFalse: [ label origin: origin ]
+		)
+		public preferredExtentIn: m ^<Point> = (
+			(* The extent this box would like: its fixed width and height where it has them, else what its text or its children need, and its padding. *)
+			
+			layoutPass:: layoutPass + 1.
+			^preferredIn: m
+		)
+		public preferredIn: m ^<Point> = (
+			(* As preferredExtentIn:, measured once in the layout pass under way: what a box sends its children. *)
+			
+			memoPass = layoutPass ifFalse: [
+					preferredMemo:: measurePreferredIn: m.
+					memoPass:: layoutPass
+				].
+			^preferredMemo
+		)
+		public relayout = (
+			(* Lay this box out again within its frame, as last measured. *)
+			
+			frame isNil ifFalse: [ layoutIn: frame measuring: measurer ]
+		)
+		remeasure = (
+			(* What this box holds, or its fixed size, changed: its preferred extent, and its ancestors', must be measured again, even within the layout pass under way (a lazy sequence changes its spacers and rows as it is laid out). *)
+			
+			| b |
+			b:: self.
+			[ b isNil ] whileFalse: [
+					b forgetPreferred.
+					b:: b parent
+				]
+		)
 		public remove: box <Box> ^<Box> = (
+			remeasure.
 			kids remove: box.
 			inner remove: box node.
 			box parent: nil.
@@ -291,6 +387,7 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 			(* Put new where old is, in old's place among the children. *)
 			
 			| i |
+			remeasure.
 			1 to: kids size do: [:k | (kids at: k) == old ifTrue: [ i:: k ] ].
 			i isNil ifTrue: [ ^add: new ].
 			old node damageWhereItDraws.
@@ -308,11 +405,28 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 			
 			frame isNil ifFalse: [ decorate ]
 		)
+		public scrollByX: dx <Number> y: dy <Number> ^<Boolean> = (
+			(* Move the scroll offset by dx and dy, kept within the content, and lay out again; answers whether it moved. *)
+			
+			| x y |
+			contentExtent isNil ifTrue: [ ^false ].
+			x:: (scrollX + dx min: (contentExtent x - frame width max: 0)) max: 0.
+			y:: (scrollY + dy min: (contentExtent y - frame height max: 0)) max: 0.
+			(x = scrollX and: [ y = scrollY ]) ifTrue: [ ^false ].
+			scrollX:: x.
+			scrollY:: y.
+			relayout.
+			^true
+		)
 		setFrame: r <Rect> = (
-			| t |
+			(* Place the node at r's origin; it is hit anywhere in r (its hit area), not only where it draws. *)
+			
+			| t area |
 			frame:: r.
 			t:: tree Affine translateX: r x y: r y.
-			node transform = t ifFalse: [ node transform: t ]
+			node transform = t ifFalse: [ node transform: t ].
+			area:: tree Rect x: 0 y: 0 width: r width height: r height.
+			node hitArea = area ifFalse: [ node hitArea: area ]
 		)
 		setOffset = (
 			| t |
@@ -320,12 +434,40 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 				ifFalse: [ tree Affine translateX: scrollX negated y: scrollY negated ].
 			inner transform = t ifFalse: [ inner transform: t ]
 		)
+		settleScrollWithin: content <Point> = (
+			(* Know the content's extent (at least the frame's); a box that scrolls keeps its offset within it, clips when it overflows, and takes wheel events. Then clip and move what it holds. *)
+			
+			contentExtent:: larger: content
+				and: (tree Point x: frame width y: frame height).
+			scrolls ifTrue: [
+					scrollX:: (scrollX min: contentExtent x - frame width) max: 0.
+					scrollY:: (scrollY min: contentExtent y - frame height) max: 0.
+					wheelInstalled ifFalse: [
+							wheelInstalled:: true.
+							node on: 'scrollWheel'
+								do: [:event |
+									(scrollByX: event deltaX negated y: event deltaY negated) ifFalse: [
+											event pass
+										]
+								]
+						]
+				].
+			(clips or: [ scrolls and: [ overflows ] ]) ifTrue: [
+					| clip = tree Rect x: 0 y: 0 width: frame width height: frame height. |
+					node clip = clip ifFalse: [ node clip: clip ]
+				]
+				ifFalse: [ node clip isNil ifFalse: [ node clip: nil ] ].
+			setOffset
+		)
 		public text ^<String> = (
 			^label isNil ifTrue: [ nil ] ifFalse: [ label string ]
 		)
 		public text: s <String> font: f <Font> color: c <Color> = (
 			(* Show s in f and c, at the top left of the padded box. *)
 			
+			(label isNil or: [ (label string = s and: [ label font = f ]) not ]) ifTrue: [
+					remeasure
+				].
 			label isNil ifTrue: [
 					label:: tree Text string: s font: f at: (tree Point x: padLeft y: padTop).
 					label color: c.
@@ -348,6 +490,22 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 			parent isNil ifTrue: [ ^p ].
 			^parent viewOrigin + (tree Point x: parent scrollX negated
 				y: parent scrollY negated) + p
+		)
+		public visibleSpanFor: r <Rect> ^<Point> = (
+			(* Where this box, given the frame r, is seen: x is how far its top is above the top of what shows it (the nearest box out that clips, or the outermost box), and y is that box's height. Its ancestors' frames and scroll offsets must be set, as they are when its layoutHook runs. *)
+			
+			| y p |
+			y:: r y.
+			p:: parent.
+			[ p isNil ] whileFalse: [
+					y:: y - p scrollY.
+					(p node clip isNil not or: [ p parent isNil ]) ifTrue: [
+							^tree Point x: y negated y: p frame height
+						].
+					y:: y + p frame y.
+					p:: p parent
+				].
+			^tree Point x: 0 y: r height
 		)
 	) : ()
 ) : ()

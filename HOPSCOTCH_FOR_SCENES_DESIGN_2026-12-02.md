@@ -1,6 +1,6 @@
 # Hopscotch for scenes: the native fork, design
 
-Draft, 2026-12-02; steps 1 and 2 built (section 4). The fourth stage towards a native Hopscotch on Eastasia,
+Draft, 2026-12-02; steps 1 to 3 built (section 4). The fourth stage towards a native Hopscotch on Eastasia,
 after the FFI, the live host and the scene tree
 (`EASTASIA_FFI_DESIGN_2026-12-02.md`, `EASTASIA_SCENE_TREE_DESIGN_2026-12-02.md`).
 Decided (Gilad, 2026-12-02): a fork of `HopscotchForHTML5`'s upper layer into
@@ -182,7 +182,79 @@ A survey of `HopscotchForHTML5.ns` (8402 lines, 95 classes) found:
 - Found by the probe: `reconcileKeyed:` sent `isMyKind:`, which is not
   public, to another fragment.
 
-Not yet (step 3 and on): scrolling, the toolbar and navigation, resizing a
-window (the layout is for its first extent), several windows (a subject
-keeps one presenter), a popped-up menu tried by hand, hover and
-drag gestures.
+**Step 3.**
+
+- **Wheel events** (SceneTree, SceneTreeCoreGraphics). `Dispatcher
+  wheelX:y:at:modifiers:` sends a `scrollWheel` event, with `deltaX` and
+  `deltaY` as AppKit's scrolling deltas, to the topmost node under the
+  point. A handler that sends the event `pass` lets it bubble on. SceneView
+  forwards `scrollWheel:` (a mouse wheel's lines are 10 points). A `Group`
+  may have a `hitArea`, where it is hit when no child is: a box is hit
+  anywhere in its frame, as an element is, so that a wheel over empty space
+  reaches the box that holds it.
+- **Boxes that scroll** (SceneLayout). `scrolls` is `overflow: auto`. The
+  box knows its content extent. When that is larger than its frame, the box
+  clips, and a wheel moves its scroll offset within the content and lays it
+  out again. A box at its end, or whose content fits, passes the wheel to
+  the next box out that scrolls; a box that can use part of a wheel uses it.
+- **In the fork.** Every sequence, and every fragment in one, scrolls, as
+  HopscotchForHTML5 gives them `overflow: auto`. The window's content is a
+  scrolling column whose presenter is at least the window's height, and
+  taller if it needs to be (the page scrolled).
+- **Lazy columns.** `LazySequenceComposer` and `LazyColumnComposer`, and
+  the factory's `lazyColumnOfSize:elementAt:`, `lazyColumnOf:elementAt:`
+  and their `rowHeight:` forms, ported from HopscotchForHTML5 with
+  `SequencePlanning windowFor:...` (only that method copied).
+  `Fragment mayDerealize` is copied too.
+  - The IntersectionObserver is replaced by two box hooks:
+    - `measureHook` runs when the box is measured; it measures a row height
+      from the first realized row's box and sizes the spacers;
+    - `layoutHook` runs when the box is given its frame, after its
+      ancestors' frames and offsets are set; it asks `Box visibleSpanFor:`
+      where it is seen and moves the window there.
+  - Since scrolling lays the scrolled box out again, every scroll moves
+    the window. Rows that stay keep their boxes, and rows that may not be
+    derealized are pinned and come back in their boxes. No fragment scopes
+    (Croquet) yet.
+- **Speed.** A layout pass measures each box's preferred extent once
+  (`placeIn:`/`preferredIn:`, memoized per pass). Adding, removing or
+  reordering children, changing a text, or changing a fixed size forgets
+  the memo up the ancestors, since a lazy column changes its spacers and
+  rows in the middle of a pass. The Mac canvas caches text metrics as it
+  caches lines.
+  - A layout that changes nothing went from 5.3 to 1.6 ms (interpreted,
+    10000-row lazy column, 300 by 200 window).
+  - A wheel of one row, made, sent, laid out and drawn, takes 8.7 ms; the
+    drawing alone takes 1.35 ms.
+- `EastasiaHopscotchScrollProbeApp.ns`, headless on both VMs (18 checks).
+  - It checks boxes that scroll: clipping, clamping, passing, partial use,
+    and a wheel over empty space.
+  - It checks a lazy column of 10000 rows: only rows near the view are
+    made; the content is as tall as all of them; the window follows a
+    wheel; rows keep their boxes; a pinned row comes back in its box;
+    `updateAllWindows:` remakes the rows shown, in their boxes.
+  - Negative controls: without the layout hook, without `pass`, without a
+    hit area, and without forgetting the memo on a fixed size, the checks
+    go red.
+- `EastasiaHopscotchScrollWindowProbeApp.ns`, in a native window,
+  interpreted and compiled. Its wheels are CGEvents
+  (`CGEventCreateScrollWheelEvent2`, in points), placed at the window's
+  point, made into NSEvents and given to the window with `sendEvent:`;
+  AppKit routes them to the SceneView. A wheel event made from a CGEvent
+  has no window, so its location is read as the window's. Its checks are
+  the content's offset, row 100 at the top, the pixels there, and timed
+  wheels.
+- Found by the probes: a group was hit only where something was drawn, so
+  a wheel over empty space went to the root; and the per-pass memo went
+  stale when a lazy column resized its spacers mid-pass.
+
+Not yet (step 4 and on):
+- the toolbar and navigation;
+- resizing a window (the layout is for its first extent);
+- several windows (a subject keeps one presenter);
+- a popped-up menu tried by hand;
+- hover and drag gestures;
+- scroll bars (scrolling is by wheel only);
+- lazy rows of varying heights;
+- making a wheel cheaper (about 4 ms of the 8.7 is the event's path in the
+  probe, not yet profiled).

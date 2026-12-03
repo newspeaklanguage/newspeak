@@ -1,0 +1,295 @@
+# Expat lifetime in Eurasia (design, 2026-12-02)
+
+Status: DRAFT. Step 1 is implemented in Eurasia (uncommitted, 2026-12-02):
+tombstones as `(nil, RELEASED_EXPAT)`, which needs no change to the
+machine-state format; one expat per (object, owner); `vm releaseExpat:`
+(native 182) and `platform js releaseExpat:`, `once:` and `once:or:`. psoup's
+and NS2JS's `js` (Aliens) have the same three, doing nothing, so shared
+libraries call them unchanged. Converted: every literal-block JS promise reaction
+(`then:`, and `then:onError:`/`then:onRejected:` pairs through a
+`promise:then:onError:` helper per module), `setTimeout:` and
+`requestAnimationFrame:` in Host.ns, HopscotchForHTML5, HopscotchForCroquet,
+HostForCroquet, HopscotchWebIDE, Browsing, Documents, Ampleforth,
+AmpleforthEditor, EmmanuelHTMLPresenters, Telescreen, WebFiles, AIAccess
+(including its re-arming timeout's `fire`), AI_IDE_Support, Repositories
+and VCSIsomorphicGitBackendProvider; Hopscotch's interval teardowns
+(LiveLabelFragment, TimerFragment). Not converted: per-render listeners and
+observers, which never learn when their element is discarded (step 3, or
+delegation); NoteTaker (untracked) and TelescreenApp's loadPresentations
+sample. Steps 2 and 3 are not implemented.
+
+## 1. The problem
+
+An **expat** is a Newspeak object handed to the host by reference. Today
+only closures cross that way: when one crosses (`Vm::marshal_out`,
+`Format::Closure`), the VM appends `(closure, owner)` to `Vm::expats`, and
+the web host wraps the new number in a fresh JS function (`expat(id)` in
+`web/eurasia.mjs`); any other object is refused. Every entry of `expats`
+is a GC root (`Vm::roots`), and the table only grows: the interpreter's
+own comment says "expat lifetime is open".
+
+Nothing below depends on an expat being a closure, because other objects
+may cross by reference later (a JS `Proxy` whose traps send to the
+object, say). A closure is just the case with one way in: being called.
+Below, "the expat's object" is whatever the table holds. An **entry
+through** an expat is anything that makes the VM run Newspeak code with
+that object, or hand it to running code: calling it, a proxy trap
+sending to it, and, if the host ever unwraps a wrapper back into its
+object when it crosses in (today it doesn't: a wrapper returned to the
+VM becomes an Alien of the JS function), that unwrapping too.
+
+Host references go the other way. Since `Host::released` (FFI design,
+section 6) the VM tells the host, at a full clearing point, which
+references no Alien holds, and the page drops those objects. That
+reclaims host objects the program dropped, but not one that is in a
+cycle through an expat:
+
+```
+DOM element --listener--> JS wrapper --(number)--> expats[n]   (VM root)
+     ^                                                  |
+     |                                                  v
+  refs[r]  <--(number)--  Alien r  <--captured by--  closure
+```
+
+The JS collector sees `refs` as a root, the VM sees `expats` as a root,
+and neither can see the whole loop. Emmanuel's NotePresenter attached a
+listener per render and so kept every past rendering alive, about 14 MB
+per re-render, until the IDE died ("capacity overflow"). The presenters
+now delegate (`DelegatedEvents`), which avoids the leak but doesn't fix
+its cause. Every `addEventListener:`, `then:` on a JS promise (Host.ns),
+timer and observer that a program creates over and over is a leak.
+
+## 2. Goals
+
+- An expat the host can no longer reach is eventually freed, and so is
+  what only it reaches.
+- The cycle in section 1 is collected when the page drops the element.
+- The program can't tell: no Alien ever names a dead host object, and an
+  object the host can still reach is never freed.
+- Recording and replay stay exact.
+- The cost is paid only at full clearing points, and only when there are
+  expats.
+
+Not goals: collecting cycles that go through the host when the host has
+no collector (the native host, Eastasia's C side). There, release is
+explicit (section 3.3, section 7).
+
+## 3. Step 1: a table with holes
+
+### 3.1 Freeing a slot
+
+`expats` becomes `Vec<Option<(Value, u32)>>` with a free list. `callback`
+already answers `HostError::Dead` for a number that names nothing, and the
+JS wrapper throws when the status is not 0, so calling a freed expat
+fails cleanly in the host and the program never sees it.
+
+A number may be **reused** only once the host can no longer call it,
+that is, once its wrapper is gone (step 2). A number freed while a
+wrapper may still exist (an explicit release, 3.3) is a tombstone: freed
+in the VM, never reused, so that a late call answers `Dead` rather than
+reaching another object.
+
+### 3.2 One expat per object
+
+The same closure crossing twice makes two expats and two wrappers today.
+A map from object to number, keyed by identity hash (stable across
+collections), makes it one. This also gives `removeEventListener` the
+same JS function that `addEventListener` was given, which it needs to
+work at all; today it silently removes nothing. It also gives the host
+one wrapper per object, so JS `===` on two crossings of one object holds.
+
+### 3.3 Explicit release
+
+`vm releaseExpat: object` frees the object's expat (a tombstone, 3.1).
+Libraries that know a callback's end call it:
+
+- **Promise reactions.** Host.ns's `jsPromise then: [...]` passes two
+  closures, of which at most one ever runs. The platform's promise bridge
+  should release both when either runs.
+- **Listeners.** A platform `removeEventListener:` releases after
+  removing.
+- **One-shot timers** release after firing.
+
+This is the only release on hosts without a collector.
+
+## 4. Step 2: the host says when a wrapper dies
+
+### 4.1 The web host
+
+`eurasia.mjs` registers each wrapper (a function today, any JS object a
+later kind of expat crosses as) with a `FinalizationRegistry` under its
+expat number. The wrapper must be the only thing in JS that names the
+number, so that its death means the host can no longer enter through
+it. The finalizer pushes the number onto a `dropped` list.
+Nothing calls the VM from the finalizer.
+
+### 4.2 Delivery at clearing points
+
+Dropping an expat changes what the VM's roots reach, and weak arrays
+and ephemerons can observe that, so a drop is an **input**. To keep
+replay exact without a new kind of event, drops are delivered at
+clearing points and logged in the clearing record:
+
+- `Clearing` gains `dropped: Vec<u32>`.
+- A new `Host` method `fn dropped_expats(&mut self) -> Vec<u32>` (default:
+  empty) is called at the start of a clearing point, before the
+  collection. The VM frees those slots (now reusable, 3.1).
+- The Recorder logs them in the `Cleared` event; the Replayer returns the
+  logged list. That is a log format change (`LOG_VERSION` + 1).
+
+With only steps 1 and 2, every expat whose object doesn't, through an
+Alien, keep its own wrapper alive is collected: timers, promise
+reactions nobody released, and listeners whose closures don't capture
+their element.
+
+## 5. Step 3: breaking the cycle
+
+### 5.1 Idea
+
+At a full clearing point the VM finds the Aliens that are alive **only
+because the host may call an expat**, and tells the host. The host holds
+those objects weakly. If the page drops the element, the JS collector
+can now collect the element, its listener and the wrapper together; the
+finalizer (step 2) drops the expat; the next full clearing point frees
+the expat's object and its Aliens; `Host::released` frees their slots.
+
+### 5.2 The two-phase mark
+
+Done before the full collection, as a separate mark-only pass (the
+collector's `Marker`):
+
+1. **Phase 1:** mark from every root except the expats. Weak arrays and
+   ephemerons are traced **as if strong** in both phases (5.4).
+2. **Phase 2:** for each expat whose object is unmarked after phase 1
+   (a *host-held* expat), mark from it. Each phase-2 object records the
+   expat that reached it first. When a traversal from expat `e` reaches
+   an object already marked by expat `f` in phase 2, `union(e, f)`
+   (union-find). The resulting **groups** partition the host-held
+   expats; each group gets the Alien references its traversals found.
+
+Phase 1 objects stop phase 2: the live document model, reachable from
+the roots, does not join every listener into one group. The cost is one
+mark of the reachable heap plus a union-find, linear overall.
+
+### 5.3 Telling the host, and the invariant
+
+A new output-only `Host` method:
+
+```rust
+/// After a full clearing point: these expats are held only by the host,
+/// in groups; each group's references are held only through it.
+fn host_held(&mut self, groups: &[(Vec<u32>, Vec<u32>)]) { let _ = groups; }
+```
+
+Like `released`, the Recorder forwards it without logging, and the
+Replayer and the native host ignore it.
+
+The web host:
+
+- Replaces `refs[r]` with a `WeakRef` for each reference in a group
+  (values that cannot be weakly held stay strong).
+- Keeps `groupOf[expat]`.
+- **Before** any entry through a host-held expat (section 1), makes its
+  group's references strong again. They stay strong until the next full
+  clearing point re-runs 5.2. To make that hard to get wrong, every
+  entry goes through one JS function, `enter(id, ...)`, which
+  strengthens and then calls the VM. Today the only entry is the
+  wrapper's call of `eurasia_callback`. A new kind of expat adds entries
+  by calling `enter`, never the VM's exports directly.
+- At each full clearing point, makes everything strong and applies the
+  new report.
+
+**Invariant:** while a reference is weak, no running Newspeak code can
+reach its Alien. Proof sketch: only the group's expat objects reach the
+group's phase-2 objects. Phase-1 objects can't reach them (or they would
+be phase 1), nor can another group's (or the traversal would have
+merged the groups). Running code gets hold of an expat's object only
+through an entry, whatever kind of object it is, and every entry
+strengthens the whole group first. So by the time Newspeak
+code can marshal the Alien out, or store it where phase 1 will find it
+next time, its object is strongly held again.
+
+### 5.4 What could break the invariant
+
+- **Weak arrays and ephemerons:** a weak array reachable from the roots
+  could hand back an Alien that only an expat holds strongly. Tracing
+  them as strong in both phases means such an Alien is phase 1, so its
+  reference stays strong.
+- **`vm allInstancesOf:`** walks from all roots, expats included, and so
+  can reach anything. Before answering, the VM sends a "strengthen all"
+  (`host_held(&[])` with a flag, or a separate method) and the host makes
+  everything strong until the next full clearing point.
+- **Other actors:** an expat runs in its owning actor; actors share no
+  objects except through far references, which are roots of the
+  receiving actor. No new hazard, but the walk is cohort-wide.
+- **Snapshots** hold no expats and kill all Aliens on a restore into a new
+  host, so they're unaffected.
+
+### 5.5 Timing
+
+Collecting a cycle takes a full VM clearing point (to weaken), a JS
+collection (to drop), then another full VM clearing point (to free the
+expat's object, then `released`). Entries in between only re-strengthen their
+own group, so a live widget that gets mouse events doesn't keep a
+detached rendering alive.
+
+## 6. Testing
+
+Probes in the style of `EurasiaHostReleaseProbe`, run by `web-tests.sh`
+under Node with `--expose-gc` so the probe can force a JS collection:
+
+- **Leak:** 10000 times, make an element, add a listener whose closure
+  captures it, and drop it. Expats and host references must stay
+  bounded. The old wasm is the negative control.
+- **Resurrection:** a listener on a detached-but-kept element stores its
+  element's Alien in a global from inside the callback; force JS and VM
+  collections; the stored Alien must still work.
+- **Weak array:** a host object reachable only through an expat and a
+  root weak array must survive.
+- **Explicit release:** calling a released expat makes JS throw, and the
+  number is not reused while the wrapper lives.
+- **Replay:** record a run with drops, then replay it: `replay-tests.sh`
+  must match, including the weak clearings.
+- **GC stress and compiled code** (`EURASIA_GC_STRESS`, `EURASIA_JIT=1`) for
+  each.
+
+## 7. Eastasia
+
+Eastasia is native only (Eastasia design: "not for the browser"), so it has
+no JavaScript, no `platform js`, and never runs the JS libraries of 3.3.
+Its host objects are C and Objective-C ones, through its FFI.
+
+- Step 1 carries over: tombstones, one expat per object, and
+  `vm releaseExpat:` (native 182). Libraries reach it through Eastasia's
+  own FFI platform module, not `platform js`.
+- Step 2's source of drops is the ObjC runtime: when it disposes an `@?`
+  block, the host drops the block's expat. ObjC method expats are one per
+  class (FFI design, section 5), so they need nothing.
+- Step 3 does not apply. The C side has no collector to collect a cycle
+  once its references are weakened; a cycle through ObjC is broken by
+  releasing explicitly (step 1) or by the ObjC side disposing the block.
+- The FFI design's "expats stay as they are: never released" changes to
+  point here.
+
+## 8. Order and open questions
+
+The steps add up; none replaces an earlier one:
+
+| Step | Needs | What only it does |
+|---|---|---|
+| 1 | — | Freeing a slot, which 2 and 3 end in. One wrapper per object (a bug fix). Explicit release: the only release on a host without a collector (native, Eastasia's C side), and the prompt one for one-shot callbacks anywhere. |
+| 2 | 1 | The signal that the host can no longer enter through an expat. Without it, step 3 weakens references that nothing ever frees. Alone, it collects expats that are not in a cycle after one JS collection. |
+| 3 | 1, 2 | The cycle through the host. It only arranges for JS to drop the wrapper; step 2 turns that into a drop. |
+
+So the order is 1, 2, 3, and stopping after any step leaves a consistent
+system.
+
+Open:
+
+- **Names:** `vm releaseExpat:`, `dropped_expats`, `host_held`.
+- **Where releases live:** whether the promise bridge and the listener
+  helpers live in psoup's shared modules (and so need a psoup
+  equivalent) or in Eurasia's platform only.
+- **Whether step 3 is needed:** delegated events may make it rare enough
+  to stay at steps 1 and 2. The leak probe will tell how common the
+  cycle is in the IDE.

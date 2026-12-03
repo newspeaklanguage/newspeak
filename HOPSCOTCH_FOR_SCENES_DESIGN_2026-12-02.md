@@ -1,6 +1,6 @@
 # Hopscotch for scenes: the native fork, design
 
-Draft, 2026-12-02; steps 1 to 4 built (section 4). The fourth stage towards a native Hopscotch on Eastasia,
+Draft, 2026-12-02; steps 1 to 5 built (section 4). The fourth stage towards a native Hopscotch on Eastasia,
 after the FFI, the live host and the scene tree
 (`EASTASIA_FFI_DESIGN_2026-12-02.md`, `EASTASIA_SCENE_TREE_DESIGN_2026-12-02.md`).
 Decided (Gilad, 2026-12-02): a fork of `HopscotchForHTML5`'s upper layer into
@@ -396,15 +396,95 @@ A survey of `HopscotchForHTML5.ns` (8402 lines, 95 classes) found:
   scrolls it only. Its ✕ closes it: the left tile takes the width, and the
   line is gone. Negative control: an unfilled line fails.
 
+**Step 5.**
+
+- **Text input in the scene tree.**
+  - The Dispatcher keeps the focus (`focus:` sends the old node a blur and
+    the new one a focus), and a press outside the focused node takes the
+    focus away, as a click outside an input does.
+  - It sends the focused node text (`text:`), editing commands named as
+    the input system names them (`command:`, such as deleteBackward:,
+    moveLeft:, insertNewline: and copy:) and an input method's marked text
+    (`markText:selected:`, `unmarkText`).
+  - It asks the focused node an input method's questions (`ask:` for
+    selectedRange, markedRange, hasMarkedText and caretRect); the handler
+    answers by setting the event's answer.
+  - `wantsText` tells whether the focused node takes text, and each event
+    knows its dispatcher.
+- **The scene view** (SceneTreeCoreGraphics) is an `NSTextInputClient`.
+  - While the focused node takes text, a key goes through
+    `interpretKeyEvents:`. The input system's `insertText:`,
+    `doCommandBySelector:` and marked text go to the dispatcher, and its
+    questions are answered by the focused node; `firstRectForCharacter-
+    Range:` converts the caret's rectangle to the screen.
+  - Command-key shortcuts (copy:, cut:, paste:, selectAll:, undo:), which
+    the input system leaves to menus, become commands.
+  - Ranges are in characters: UTF-16 units only within the Basic
+    Multilingual Plane.
+- **Boxes** (SceneLayout) gain an `underlay`, a group drawn under their
+  text, and an `overlay`, drawn over everything they hold.
+- **The text field** (the fork). `TextEditorFragment`, `TextFieldFragment`
+  and `SearchFieldFragment` keep HopscotchForHTML5's protocol (`text:`,
+  `acceptResponse:`, `changeResponse:`, `cancelResponse:`,
+  `textBeingAccepted`, `defaultAcceptResponse`), and the factory has
+  `textField:onAccept:`. A `FieldEditor` does what the input element did.
+  - A bordered box, blue while focused, holds a line box. The line is as
+    tall as the font's lines whatever the text, since CoreText measures an
+    empty string as nothing. The selection is drawn under the text; the
+    caret and an input method's underline over it.
+  - It edits by character: a String's elements are its UTF-8 bytes, so
+    offsets stay at characters' starts. It has insertion, deletion,
+    movement and selection by keys and by the mouse, select all, copy, cut
+    and paste (line breaks become spaces), Enter to accept and Escape to
+    cancel, in every field. It scrolls sideways to keep the caret in view.
+  - Typing that was not accepted is kept when the fragment is made again
+    with the same text; such a field has pending changes, and a lazy
+    column will not derealize it.
+- **The clipboard** is the module's `copyToClipboard:` and `clipboardText`:
+  an `NSPasteboard` (`pasteboard`, the general one unless set, as the
+  probes set a private one), or, without a host, a String of the module's
+  own. The pasteboard type is written out as `public.utf8-plain-text`:
+  `global at: 'NSPasteboardTypeString'` answers undefined unless AppKit's
+  constants are loaded.
+- **Found on the way** (not fixed; for Eastasia's FFI): an Objective-C
+  exception raised by a host call made inside a callback (here
+  `setString:forType:` with a nil type, inside `keyDown:`) stopped the
+  process with a trap, rather than being raised in Newspeak.
+- `EastasiaHopscotchTextProbeApp.ns`, headless on both VMs (19 checks).
+  - Focus and blur; typing; typing kept through an update; Enter and
+    Escape; selection and deletion.
+  - A two-byte character, with its ranges in characters; marked text and
+    its replacement; copy, cut and paste.
+  - The mouse placing the caret and selecting; scrolling to the caret;
+    the focus moving between fields and away.
+  - Negative controls: ranges in bytes, an update that resets the text,
+    and no blur on a press outside each make checks fail.
+- `EastasiaHopscotchTextWindowProbeApp.ns`, native, interpreted and
+  compiled (8 checks).
+  - A posted click focuses the field, and the caret is drawn.
+  - Real key events sent to the window give insertText: and
+    deleteBackward: through `interpretKeyEvents:`, and Return accepts.
+  - Command-A selects all, drawn as a selection, and Command-C copies to a
+    private pasteboard.
+  - The view is sent what an input method sends: marked text,
+    `hasMarkedText`, `markedRange`, `firstRectForCharacterRange:` and
+    `insertText:`.
+  - Negative control: keys that do not go through the input system fail
+    four checks.
+
 Not yet:
-- the keyboard's tiling commands (Cmd-X 2, 3, 1, 0), which wait for keys
-  (step 5);
-- dragging the line between tiles, which HopscotchForHTML5 does not do
-  either;
-- `WindowFragment`, a window embedded in a page other than a tile;
+- multi-line text and code editing (Emmanuel's, EASTASIA_DESIGN
+  section 10.4);
+- undo;
+- a blinking caret;
+- word movement and double-click selection;
+- tabbing between fields;
+- the keyboard's tiling commands (Cmd-X 2, 3, 1, 0), now possible with
+  keys;
+- dragging the line between tiles;
+- `WindowFragment`;
 - toolbar and presenter help;
-- removing a native window from the windows when its close button closes
-  it;
+- removing a closed native window from the windows;
 - showing whether back and forward are possible;
 - hover and drag gestures, scroll bars, lazy rows of varying heights;
 - making a wheel cheaper;

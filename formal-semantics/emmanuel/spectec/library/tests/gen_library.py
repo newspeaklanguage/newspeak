@@ -50,7 +50,7 @@ def parse_bracket(src, i):
         c = src[j]
         if c == ' ':
             j += 1; continue
-        if src.startswith('. ', j) or (c == '.' and src.startswith(CLOSE, j + 1)):
+        if c != '{' and src.startswith('. ', j) or (c == '.' and src.startswith(CLOSE, j + 1)):
             finish(); j += 1; continue
         if src.startswith(OPEN, j):                      # a markup literal argument
             flush_src(j)
@@ -58,7 +58,7 @@ def parse_bracket(src, i):
             pieces.append('(HHOLE %s)' % lit)
             cur[3].append('(HOSTEXPR 1 (%s))' % lit); cur[1] = k
             seg_start = j = k; continue
-        m = re.compile(r"'[^']*'|#\w+|nil|\w+:|\w+").match(src, j)
+        m = re.compile(r"\{[^}]*\}|'[^']*'|#\w+|nil|\w+:|\w+").match(src, j)
         assert m, (src, j)
         tokn = m.group(0)
         if tokn.endswith(':'):
@@ -446,6 +446,104 @@ WR6 = ("[\\paragraph\\][\\ref: #fig\\][\\endParagraph. figure. label: #fig. endF
        "figure. label: #fig. endFigure\\]")
 refs('lib-refs-first-label', WR6,
      resolved((INTO(0), INTO(0)), target('figure', [1], sym('fig'), INTO(1))))
+
+# Templates (eq:lib-lookup, eq:lib-send, eq:lib-construct): the fixture
+# template overrides verbatim: to refuse 'forbidden' and send anything else
+# to super, and adds the constructs greet:, which answers a greeting leaf,
+# and fail:, which fails.
+CONST.update({"'forbidden'": 1030})
+extra_defs.append('def $const(1030) = STRV (%s)' % chars('forbidden'))
+WT1 = "[\\verbatim: 'forbidden'\\]"
+tree('lib-template-override', WT1, doc(DOCF, [refused(S('verbatim:', C("'forbidden'")))]))
+WT2 = "[\\verbatim: 'x := 1'\\]"
+s_vx = S('verbatim:', C("'x := 1'"))
+tree('lib-template-super', WT2, doc(DOCF, [leafb(s_vx, st('verbatim', strv('x := 1')))]))
+WT3 = "[\\greet: #intro\\]"
+s_gi = S('greet:', C('#intro'))
+tree('lib-template-construct', WT3, doc(DOCF, [leafb(s_gi, st('greeting', sym('intro')))]))
+WT4 = "[\\greet: [\\Hi\\]\\]"
+s_gh = S('greet:', LIT(FIN('Hi')))
+tree('lib-template-construct-literal', WT4, doc(DOCF, [leafb(s_gh, st('greeting', inline('Hi')))]))
+WT5 = "[\\fail: nil. list. greet: #intro. endList\\]"
+s_gi2 = S('greet:', C('#intro'))
+tree('lib-template-fail', WT5, doc(DOCF, [refused(S('fail:', C('nil'))),
+    simple('list', 'list', 'endList', leafb(s_gi2, st('greeting', sym('intro'))))]))
+
+# Citations (eq:lib-entries, eq:lib-cite, eq:lib-citations): entries open
+# with a key at the document's top level and set their fields once (but
+# author:); cite:, cite:page:, and citeAuthor: are inline leaves, not in a
+# link's text; bibliography: names a bibliography. Citations resolve to the
+# document's own entries first, then the bibliography's, and are numbered by
+# first citation.
+CONST.update({"#bracha07": 1031, "#ungar87": 1032, "'conference'": 1033, "'2007'": 1034,
+              "'phd'": 1035, "'diploma'": 1036, "'12'": 1037, "'Bib'": 1038})
+for k, v in (("#bracha07", 'bracha07'), ("#ungar87", 'ungar87'), ("'conference'", 'conference'),
+             ("'2007'", '2007'), ("'phd'", 'phd'), ("'diploma'", 'diploma'), ("'12'", '12'), ("'Bib'", 'Bib')):
+    extra_defs.append('def $const(%d) = STRV (%s)' % (CONST[k], chars(v)))
+WC1 = ("[\\article: #bracha07. author: [\\Bracha\\]. title: [\\Newspeak\\]. venueKind: 'conference'. "
+       "year: '2007'. title: [\\Again\\]. venueKind: 'diploma'. endEntry\\]")
+s_art = S('article:', C('#bracha07')); s_au = S('author:', LIT(FIN('Bracha'))); s_ti = S('title:', LIT(FIN('Newspeak')))
+s_vk = S('venueKind:', C("'conference'")); s_yr = S('year:', C("'2007'"))
+s_ti2 = S('title:', LIT(FIN('Again'))); s_vk2 = S('venueKind:', C("'diploma'"))
+tree('lib-entry', WC1, doc(DOCF, [sub(T(st('article', sym('bracha07'), inline('Newspeak'), NIL, strv('conference'),
+        strv('2007'), NIL, NIL, NIL, NIL, inline('Bracha')),
+    [mut(s_au), mut(s_ti), mut(s_vk), mut(s_yr), refused(s_ti2), refused(s_vk2)],
+    [s_art, s_au, s_ti, s_vk, s_yr, S('endEntry')]))]))
+WC2 = "[\\book: nil. thesis: #ungar87. degree: 'diploma'. degree: 'phd'. venue: [\\X\\]. endEntry\\]"
+s_th = S('thesis:', C('#ungar87')); s_dd = S('degree:', C("'diploma'")); s_dp = S('degree:', C("'phd'"))
+s_ven = S('venue:', LIT(FIN('X')))
+tree('lib-entry-refusals', WC2, doc(DOCF, [refused(S('book:', C('nil'))),
+    sub(T(st('thesis', sym('ungar87'), NIL, NIL, strv('phd'), NIL, NIL),
+          [refused(s_dd), mut(s_dp), dnu(s_ven)], [s_th, s_dp, S('endEntry')]))]))
+WC3 = ("[\\paragraph\\]See [\\cite: #bracha07\\], [\\cite: #bracha07 page: '12'\\] and "
+       "[\\citeAuthor: #ungar87\\].[\\endParagraph. bibliography: 'Bib'\\]")
+s_c1 = S('cite:', C('#bracha07')); s_c2 = S('cite:page:', C('#bracha07'), C("'12'")); s_ca = S('citeAuthor:', C('#ungar87'))
+s_bib = S('bibliography:', C("'Bib'"))
+tree('lib-cite', WC3, doc(DOCF, [para(run('See '), leafb(s_c1, st('cite', sym('bracha07'), NIL)), run(', '),
+    leafb(s_c2, st('cite', sym('bracha07'), strv('12'))), run(' and '),
+    leafb(s_ca, st('citeAuthor', sym('ungar87'))), run('.')),
+    leafb(s_bib, st('bibliography', strv('Bib')))]))
+WC4 = "[\\paragraph. link: 'http://x'\\]a[\\cite: #bracha07. endLink. endParagraph\\]"
+s_lk = S('link:', C("'http://x'"))
+tree('lib-cite-not-in-link', WC4, doc(DOCF, [para(sub(T(st('link', strv('http://x')), [run('a'), dnu(s_c1)],
+    [s_lk, S('endLink')])))]))
+def cited(steps, n, src, *esteps): return '(CITED %s %d (ENTRYREF %d %s))' % (path(*steps), n, src, path(*esteps))
+def uncited(steps, key): return '(UNCITED %s %s)' % (path(*steps), key)
+def eref(src, *esteps): return '(ENTRYREF %d %s)' % (src, path(*esteps))
+def cites(name, src, bib, cs, refs):
+    register(src); register(bib)
+    rel(name, 'LibCites', '(HOSTSTATE 0, %s, %s)' % (chars(src), chars(bib)),
+        '(%s, %s)' % (' '.join(cs) if cs else 'eps', ' '.join(refs) if refs else 'eps'))
+WC5 = ("[\\paragraph\\][\\cite: #ungar87\\][\\cite: #bracha07\\][\\cite: #ungar87\\][\\cite: #nowhere\\]"
+       "[\\endParagraph. article: #bracha07. endEntry\\]")
+WB5 = "[\\book: #ungar87. endEntry. article: #bracha07. endEntry\\]"
+cites('lib-citations', WC5, WB5,
+      [cited((INTO(0), INTO(0)), 1, 1, INTO(0)), cited((INTO(0), INTO(1)), 2, 0, INTO(1)),
+       cited((INTO(0), INTO(2)), 1, 1, INTO(0)), uncited((INTO(0), INTO(3)), sym('nowhere'))],
+      [eref(1, INTO(0)), eref(0, INTO(1))])
+# Several entries cited at once, by a tuple of keys: a cite leaf holding the
+# tuple, with no page; a page, an empty tuple, or a tuple with a non-key is
+# refused. Each key resolves and is numbered in the tuple's order, at the
+# citation's one path.
+TUPS = {"{#bracha07. #ungar87}": ('bracha07', 'ungar87'), "{}": (),
+        "{#bracha07. nil}": ('bracha07', None), "{#bracha07. #ungar87. #nowhere}": ('bracha07', 'ungar87', 'nowhere')}
+def tupv(keys): return '(TUPV %s)' % seq(*[NIL if x is None else sym(x) for x in keys])
+for n, (k, keys) in enumerate(TUPS.items()):
+    CONST[k] = 1039 + n
+    extra_defs.append('def $const(%d) = %s' % (CONST[k], tupv(keys)))
+WC6 = ("[\\paragraph\\]See [\\cite: {#bracha07. #ungar87}\\][\\cite: {#bracha07. #ungar87} page: '12'\\]"
+       "[\\cite: {}\\][\\cite: {#bracha07. nil}\\].[\\endParagraph\\]")
+s_ct = S('cite:', C('{#bracha07. #ungar87}'))
+tree('lib-cite-tuple', WC6, doc(DOCF, [para(run('See '),
+    leafb(s_ct, st('cite', tupv(('bracha07', 'ungar87')), NIL)),
+    refused(S('cite:page:', C('{#bracha07. #ungar87}'), C("'12'"))),
+    refused(S('cite:', C('{}'))), refused(S('cite:', C('{#bracha07. nil}'))), run('.'))]))
+WC7 = ("[\\paragraph\\][\\cite: #ungar87\\][\\cite: {#bracha07. #ungar87. #nowhere}\\]"
+       "[\\endParagraph. article: #bracha07. endEntry\\]")
+cites('lib-citations-tuple', WC7, WB5,
+      [cited((INTO(0), INTO(0)), 1, 1, INTO(0)), cited((INTO(0), INTO(1)), 2, 0, INTO(1)),
+       cited((INTO(0), INTO(1)), 1, 1, INTO(0)), uncited((INTO(0), INTO(1)), sym('nowhere'))],
+      [eref(1, INTO(0)), eref(0, INTO(1))])
 
 rows.append('# Editing (Section 7).')
 emph_all = simple('emph', 'emphasis', 'endEmphasis', run('all'))

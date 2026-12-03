@@ -13,7 +13,7 @@ done; Chrome measured, activations and closures made in wasm (section
 done; two closure bodies per site, a second-level cache tried and
 dropped (section 18), and callbacks compiled, #doesNotUnderstand:
 cached (section 19), and alien sends cached, compiled methods named
-in profiles (section 20), uncommitted.
+in profiles (section 20), done.
 **Context:** `EURASIA_PERFORMANCE_2026-11-19.md` (the interpreter is about
 1.7x behind psoup; sections 6 to 12 say interpreter tuning has run its
 course), the arena and nursery designs (objects addressable as base plus

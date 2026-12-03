@@ -469,6 +469,20 @@ exception library does this with `vm abandonCallback: exception` (below);
 | `vm halt` | 103 | control | Enters the debugger when there is one; otherwise ends the VM with a stack dump. |
 | `vm versions` | new | resource | `{kernel version. bytecode version}` |
 
+*The monotonic clock across a restore (decided 2026-12-02; Eurasia,
+snapshot format 10).* `vm monotonicNanos`, and the timers the program sets
+by it, are the program's clock: the host's plus a shift, 0 until a restore.
+A checkpoint saves the shift and the latest time the program has read.
+Restored into a new host, the VM sets the shift so that the new host's
+first reading is that latest time: program time never goes back across a
+restore, and a timer pending in the image comes due after the delay it had
+left. A replay resumes the checkpoint itself and keeps its shift, so a
+recording logs the host's readings and a replay of it reads the same ones.
+Before this, a restored image's clock started over with the new host's:
+its timers waited about as long as the image had run, and its readings
+went back (`EurasiaClockProbe`; `EURASIA_TIME_TRAVEL_DESIGN_2026-11-30.md`,
+section 11). Eastasia must do the same.
+
 ## 9. Memory, snapshots, replay (kernel operations)
 
 | Operation | psoup | Category | Result | Notes |
@@ -534,8 +548,11 @@ Floats and Strings cross by value. Host `null` arrives as `nil`; host
 psoup (decided 2026-11-18; psoup's API, which `JSTesting` and Hopscotch use).
 `nil` passed to the host arrives as `null`, and the undefined Alien as
 `undefined`. A host number that is integral and within the host's exact
-range (2^53 for JavaScript) arrives as an Integer, any other as a Float; an
-Integer outside that range fails with `#outOfRange`. Every other host value
+range (2^53 for JavaScript) arrives as an Integer, any other as a Float. An
+Integer beyond 2^53 that fits in 64 bits crosses exactly as a 64-bit
+integer (`HostValue::Integer`, since Eastasia's FFI, 2026-12-02): a native
+host takes and answers them, and the web host refuses one with `#host:`.
+An Integer beyond 64 bits fails with `#outOfRange`. Every other host value
 arrives as an Alien; an Alien passed back arrives as its host object; an
 Expat arrives as its host function. A closure passed to the host becomes a
 new expat implicitly, as in psoup (decided 2026-11-18); `vm expat:` makes one
@@ -649,3 +666,129 @@ and finalize roles.
    needed by ordinary code (every nested class and mixin application). It
    should be reachable only through the language's own protocol, installed on
    the runtime's class-creation method, not as a public native.
+
+## 13. The allocation clock: what each operation counts
+
+*Added 2026-11-24.* The allocation counter is the clock that places
+checkpoints and clearing points (`kernel-semantics.tex`, "Freshness and the
+allocation clock" and "Clearing points"). Two VMs must advance it alike, so
+what each native adds to it is part of its catalog entry: the function
+`ticks` of the semantics. This section gives it. It was read from Eurasia's
+`natives.rs` and `interpreter.rs` (branch `contract-v9`) and checked against
+counts measured per native on the kernel tests and on a recorded IDE
+session; every measured count is one this section allows. Operations the
+measurements did not exercise are marked *(not measured)*.
+
+### 13.1 The general rule
+
+A native that **answers** counts one for each record and each boxed value
+it makes. A boxed value is a String, a ByteArray, a Float, or an Integer
+outside the SmallInteger range. An answer that is an existing object, a
+SmallInteger, a Boolean or `nil` counts nothing.
+
+A native that **tail-sends** counts nothing itself. The send it becomes
+counts as any send does; if it is not understood, that is the argument
+Array and the message (2).
+
+A native that **fails** counts nothing as a native. Rule Native-Fail then
+counts **4**: the native's name (a String), the argument Array, the
+reason's name (a String) and the failure object. It counts **5** when the
+reason's argument is itself made for the failure: the resource name of
+`#exhausted:`, or the host's message of `#host:`.
+
+Under this rule most natives need no entry. Those that never count when
+they answer:
+
+- identity, class and hash: `==`, `class`, `identityHash`, `identityHashOf:`,
+  `classOf:`, `isIdenticalTo:`;
+- comparisons and `=` on numbers;
+- reads and writes of indexed and named slots: `at:`, `at:put:`, `size`,
+  `replaceFrom:to:with:startingAt:`, `slotOf:at:`, `slotOf:at:put:`, the
+  closure and method field accessors;
+- string tests and searches: `hash`, `=`, `startsWith:`, `endsWith:`,
+  `indexOf:startingAt:`, `lastIndexOf:startingAt:`, `size`;
+- closure evaluation (`value` …, `valueWithArguments:`) and
+  `perform:withArguments:`, apart from what the code they run counts;
+- `print:`, `exit:`, `garbageCollect`, `checkpointNow`, `checkpointPolicy:`,
+  `programVersion`, `currentMessageLoop`, the role setters, the canonical
+  and value tests.
+
+### 13.2 Natives that count when they answer
+
+| Operation | Counts |
+|---|---|
+| Integer `+ - *`, `// \\ quo: rem:`, `bitAnd: bitOr: bitXor:`, `<< >>` | 1 if the answer is outside the SmallInteger range, else 0 |
+| `// \\ quo: rem:` with a Float operand | 1 (the Float) |
+| Float `+ - * /`, `sqrt sin cos tan exp ln log arcSin arcCos arcTan`, `pow:`, `arcTan2:` | 1 |
+| `asFloat` | 1 |
+| Float `floor ceiling rounded`, `asInteger` | 1 if the answer is outside the SmallInteger range, else 0 |
+| `asString` of a number, the three Float formatters | 1 |
+| `Float parse:` | 1 |
+| String `,`, `String with:`, and the String and ByteArray constructors from a collection | 1 |
+| `copyFrom:to:` (Array, String, ByteArray) | 1 |
+| `basicNew`, `instantiate:`, `allocate:` | 1 |
+| `new:` on an indexed class (Array, WeakArray, ByteArray, String) | 1 |
+| `Ephemeron new` (through `basicNew`) | 1 |
+| `Activation new`, `newClosureIn:initialBCI:numArgs:numCopied:` | 1 |
+| Method `bytecode` | 1 (a ByteArray copy) |
+| `clone:` *(not measured)* | 1 for each object of the cloned graph |
+| `applyMixin:superclass:enclosingObject:` | 2 (the class and its metaclass) |
+| `allInstancesOf:`, `mixinApplicationsOf:`, `subclassesOf:` | 1 (the answer Array) |
+| `incarnation`, `lineage` | 1 (a ByteArray copy), or 0 when `nil` |
+| `logPosition` | as an Integer answer; 0 when `nil` |
+| `monotonicNanos` | as an Integer answer (0 in practice) |
+| `readFile:` *(not measured)* | 1 (the ByteArray) |
+| `snapshot`, `genesisImageFrom:replacing:keepingSources:` *(not measured)* | 1 (the ByteArray) |
+
+### 13.3 Activations
+
+An activation has no record until it is reified. A native that reifies one
+counts 1 for each activation that had none:
+
+| Operation | Counts |
+|---|---|
+| `currentActivation` | 1 the first time for that activation, then 0 |
+| Activation `sender` | 1 if the sender had no record, else 0 |
+| Other activation accessors | 0, but 1 where the operation must first give a record to a frame that had none (measured: `size:`) |
+| `continueAt:with:` | 1 for each frame above the target that had no record |
+| `finish:` (end of turn) | 0 when no frame of the turn has a record; otherwise as `continueAt:with:` for every frame of the turn |
+| `runNative:receiver:arguments:` | what the native it runs counts |
+
+**To pin down.** When frames are detached (the last three rows) Eurasia also
+makes the stack image the detached activations keep. The measured totals
+(6 to 8 for `continueAt:with:`, 21 and 23 for `finish:`) are consistent with
+one record per frame plus that image, but I have not derived the count from
+the frames. Until it is written as a formula, Eurasia's
+`detach_frames_from` is the reference.
+
+### 13.4 Actors and promises
+
+| Operation | Counts |
+|---|---|
+| `farReference:to:` | 1 |
+| `newPromiseFor:` | 2 (the owner's far reference and the record) |
+| `promiseState:` | 1 (the answer Array) |
+| `post:to:` | 1 (the packet's copy in the receiving actor), and 1 for each element that crosses as a new far reference |
+| `promise:send:` | 1 (the entry), 1 for each argument that is not a value and gets a far reference, and 1 more: the promise's longer queue while it is pending, or the delivered packet once it is settled |
+| `promise:addWaiter:` | 2: the waiter's far reference, and the promise's longer waiter list while pending or the notification packet once settled |
+| `resolvePromise:with:`, `breakPromise:with:` | 0 or 1 for the value's far reference; 1 for each queued entry delivered; 1 for each waiter notified; 1 more (the reason String) when a promise is resolved with itself |
+| `newActor` | 1 for each object of the platform template's graph, cloned into the new actor, and 1 for the handle (184 with the kernel tests' template) |
+| `spawn:` *(not measured)* | 2 for the class, then as `newActor` |
+
+### 13.5 Host operations
+
+A host operation counts what comes back, as the semantics' table says for
+Host-Return: 1 if the result arrives as an alien, a String, a Float or a
+LargeInteger (a 64-bit integer outside the SmallInteger range), and 0 for
+`nil`, a Boolean or an integer that is a SmallInteger. This covers
+`at:`, `at:put:`, `call…`, `apply…`, `new…`, `instanceOf:`, `includesKey:`
+and `removeKey:` on aliens. `hostGlobal` counts 1. Whatever a callback the
+host makes during the operation counts is counted by the callback's own
+steps.
+
+### 13.6 What does not count
+
+Strings the VM makes for itself do not advance the clock: a selector it
+sends (`signal`, `valueWithArguments:`, `resolveRemotely:` …) and the name
+an alien send calls with, which is made once when a lookup cache is filled.
+Before 2026-11-24 they did, and the clock then depended on cache behaviour.

@@ -548,8 +548,11 @@ Floats and Strings cross by value. Host `null` arrives as `nil`; host
 psoup (decided 2026-11-18; psoup's API, which `JSTesting` and Hopscotch use).
 `nil` passed to the host arrives as `null`, and the undefined Alien as
 `undefined`. A host number that is integral and within the host's exact
-range (2^53 for JavaScript) arrives as an Integer, any other as a Float; an
-Integer outside that range fails with `#outOfRange`. Every other host value
+range (2^53 for JavaScript) arrives as an Integer, any other as a Float. An
+Integer beyond 2^53 that fits in 64 bits crosses exactly as a 64-bit
+integer (`HostValue::Integer`, since Eastasia's FFI, 2026-12-02): a native
+host takes and answers them, and the web host refuses one with `#host:`.
+An Integer beyond 64 bits fails with `#outOfRange`. Every other host value
 arrives as an Alien; an Alien passed back arrives as its host object; an
 Expat arrives as its host function. A closure passed to the host becomes a
 new expat implicitly, as in psoup (decided 2026-11-18); `vm expat:` makes one

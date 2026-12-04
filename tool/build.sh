@@ -236,8 +236,6 @@ python3 ${NEWSPEAK}/tool/check-duplicate-modules.py . || exit 1
 #     PrimordialSoup/WebRuntime CounterApp CounterApp.vfuel \
 #     PrimordialSoup/WebRuntime TodoMVCApp TodoMVCApp.vfuel \
 #     PrimordialSoup/CroquetRuntime TodoMVCApp CroquetTodoMVCApp.vfuel \
-#     PrimordialSoup/WebRuntime TwoViewEditorApp TwoViewEditorApp.vfuel \
-#     PrimordialSoup/WebRuntime TelescreenApp Telescreen.vfuel \
 #     PrimordialSoup/WebRuntime ObjectPresenterDemo ObjectPresenterDemo.vfuel \
 #     PrimordialSoup/WebRuntime BankAccountExemplarDemo BankAccountExemplarDemo.vfuel \
 #     PrimordialSoup/WebRuntime HopscotchFontDemo HopscotchFontDemo.vfuel \
@@ -263,8 +261,6 @@ ${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup \
     PrimordialSoup/WebRuntime CounterApp CounterApp.vfuel \
     PrimordialSoup/WebRuntime TodoMVCApp TodoMVCApp.vfuel \
     PrimordialSoup/CroquetRuntime TodoMVCApp CroquetTodoMVCApp.vfuel \
-    PrimordialSoup/WebRuntime TwoViewEditorApp TwoViewEditorApp.vfuel \
-    PrimordialSoup/WebRuntime TelescreenApp Telescreen.vfuel \
     PrimordialSoup/WebRuntime ObjectPresenterDemo ObjectPresenterDemo.vfuel \
     PrimordialSoup/WebRuntime BankAccountExemplarDemo BankAccountExemplarDemo.vfuel \
     PrimordialSoup/WebRuntime HopscotchFontDemo HopscotchFontDemo.vfuel \

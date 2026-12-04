@@ -224,7 +224,10 @@ observes it. The Mac host releases those objects and frees the table slots.
   needed now.
 - Expats are GC roots until released (`vm releaseExpat:`; since
   2026-12-03, `EURASIA_EXPAT_LIFETIME_DESIGN_2026-12-02.md`, section 7).
-  The host's block and libffi closure for one are still never freed.
+  A block is freed with its libffi closure once neither the VM nor
+  Objective-C holds it, and its expat is then dropped, so its closure
+  is collected without a release (since 2026-12-03; same section). A
+  method's closure and a C callback's never are.
   Methods hold per-class expats, so this isn't a per-instance leak.
 - Aliens die on restore (reference −1), as in the contract. That's already
   in Eastasia.
@@ -490,10 +493,12 @@ All six as recommended below.
 
 - **Blocks:** `global block: closure signature: 'v@Q^B'` answers a block
   (an Alien) that runs the closure; the signature is result first, then
-  the parameters after the block itself. It is a global block (clang's
-  layout, `_NSConcreteGlobalBlock`, with its signature in the descriptor),
-  so copying and releasing it change nothing; it lives as long as the
-  host, as an expat does. Its invoke is a libffi closure, built as a
+  the parameters after the block itself. It was a global block
+  (`_NSConcreteGlobalBlock`), which lived as long as the host; since
+  2026-12-03 it is a heap block (clang's layout, built as a stack block
+  and copied by `_Block_copy`, with its signature and a dispose helper in
+  the descriptor), freed with its libffi closure when the last holder
+  lets go. Its invoke is a libffi closure, built as a
   method's is (`ObjcHost::closure`, shared by methods, blocks and
   callbacks). A closure passed where a block is wanted is refused, with
   the way to make one: method encodings say only `@?`, not the block's

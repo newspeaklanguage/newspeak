@@ -258,7 +258,7 @@ identity) because it reifies their frames.
 | `vm markCanonical: o` | 127 | heap | editObjectSlots | `o` | |
 | `vm allInstancesOf: c` | 96 | reflective | inspect | Array, in allocation order | Cohort-wide, as in the semantics (`eq:all-instances-of` ranges over every actor heap). |
 | `vm mixinApplicationsOf: m` | new | reflective | inspect | Array of classes, in allocation order | Cohort-wide (`eq:mixin-applications`). Required by `mixinApplicationsQuery`. |
-| `vm reclassify: o as: c` | 134 | reflective | reclassifyObject | `o` | `#wrongKind: 2` if `c`'s layout is incompatible with `o`. A one-command commit of `changeObjectClass` (section 6). |
+| `vm reclassify: o as: c` | 134 | reflective | reclassifyObject | `o` | `#wrongKind: 1` if `o` is not an ordinary object; `#wrongKind: 2` if `c`'s instances are not ordinary objects, or a running activation on `o` would lose its current class. A one-command commit of `changeObjectClass` (section 6). On Eurasia, native 183 (134 went to `breakPromise:with:`). |
 
 Orders are deterministic by definition (allocation or creation order), so
 these queries need no log entry (design doc section 5).
@@ -383,8 +383,32 @@ running frames keep their methods. The new program objects are frozen.
 `vm mixinApplicationsOf:` (159), `vm subclassesOf:` (160) and
 `vm programVersion` (161) come with it. The class queries and
 `vm allInstancesOf:` (153) collect first, so that no dead object answers.
-Object and activation commands in the change set, and `reclassify:as:`,
-are not yet implemented.
+Object and activation commands in the change set are not yet
+implemented.
+
+**`reclassify:as:` implemented on Eurasia (2026-12-03)** as native 183,
+`vm reclassify: o as: c`, and `ObjectMirror>>setClass:` in the platform
+mirrors. It follows `changeObjectClass` and `reconcileObjectLayout`: a
+slot is identified by its mixin application and its index there, so the
+slots of every application both class chains share keep their values and
+the new class's other slots start as `nil`. Nested-class caches are slots
+of their application, so they are kept or dropped with it, as
+`reconcileNestedCaches` requires. An object whose size changes moves, and
+every reference to it is forwarded (the pass `commit:` uses), so its
+identity is kept. The program version increases and the caches are
+flushed, as for any commit. It fails, before changing anything:
+- with `#wrongKind: 1` if `o` is not an ordinary object: not Regular, or
+  frozen, a value, shared, or an Alien, far reference or expat;
+- with `#wrongKind: 2` if `c` is not a class whose instances are ordinary
+  objects (a special class, a value class, or one of those above), or if a
+  running activation on `o` would no longer have its current class on `o`'s
+  new chain (the semantics' `liveActivationRecordOK`).
+
+Excluding values, value classes and the classes the VM gives a meaning to
+is the VM's own safety (values are shared between actors; an Alien's slot
+is a host reference). The `reclassifyObject` right is not checked: Eurasia
+checks no rights yet (`commit:` none either). `EurasiaReclassifyProbe.ns`, run by `reflection-tests.sh`,
+tests it.
 
 **Single-command shortcuts.** `vm slotOf:at:put:` and `vm reclassify:as:`
 (section 4) are exactly one-command commits. They are kept as operations

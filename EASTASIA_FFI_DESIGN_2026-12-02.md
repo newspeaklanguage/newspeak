@@ -123,11 +123,11 @@ Driven by the Objective-C type encoding of each argument and result.
 | `c i s l q C I S L Q` | Integer | Integer (but see "64-bit integers" below) |
 | `f d` | Float or Integer | Float |
 | `B`, and `c` where the runtime says BOOL | Boolean | Boolean |
-| `@` | Alien → its object; String → a fresh `NSString`; `nil` → nil | `nil` → nil; an `NSString` → String (copied, UTF-8); anything else → Alien |
+| `@` | Alien → its object; String → a fresh `NSString`; `nil` → nil; undefined → refused (see 12) | `nil` → nil; an `NSString` → String (copied, UTF-8); anything else → Alien |
 | `#` | Alien | Alien |
 | `:` (SEL) | String | String |
 | `{…}` structure | structure Alien | structure Alien (the host keeps a boxed copy) |
-| `^…`, `*` pointers | pointer Alien, `nil` for NULL | pointer Alien, `nil` for NULL |
+| `^…`, `*` pointers | pointer Alien, `nil` for NULL; undefined → refused (see 12) | pointer Alien, `nil` for NULL |
 | `@?` block | closure → a block wrapping an expat | Alien |
 | C function pointer | closure → a libffi closure wrapping an expat, typed by the parameter | Alien |
 | `v` | — | `nil` |
@@ -222,8 +222,10 @@ observes it. The Mac host releases those objects and frees the table slots.
   safe.
 - The same mechanism lets the web host free its `refs` later. That isn't
   needed now.
-- Expats stay as they are: never released, a GC root. Methods hold
-  per-class expats, so this isn't a per-instance leak.
+- Expats are GC roots until released (`vm releaseExpat:`; since
+  2026-12-03, `EURASIA_EXPAT_LIFETIME_DESIGN_2026-12-02.md`, section 7).
+  The host's block and libffi closure for one are still never freed.
+  Methods hold per-class expats, so this isn't a per-instance leak.
 - Aliens die on restore (reference −1), as in the contract. That's already
   in Eastasia.
 
@@ -593,3 +595,218 @@ to change. `NSStringFromRect` is mostly Foundation formatting the string.
    and Hopscotch need next.
 6. **Speed:** cache the signature and marshalling plan per (class, selector)
    and per function. Measure the cost per call before going further.
+
+## 11. The live host (2026-12-02; steps 1 to 4 built)
+
+The next stage after the FFI: Eastasia as a Mac application that lives as
+long as its user wants it, driven by AppKit's run loop as Eurasia is by the
+browser's. Step 3's app mode (section 10.3) is a first cut: it takes events
+itself (`nextEventMatchingMask:`, default mode only), in slices of 10 ms,
+and resumes the VM between them. What it lacks:
+
+- **The VM stops while AppKit runs a mode of its own.** Menu tracking, a
+  live window resize and a modal panel run the run loop in other modes,
+  and the loop of step 3 is not running then: timers do not fire and turns
+  do not run.
+- **It polls.** Between events it wakes every 10 ms.
+- **Calls from other threads are refused** (section 10.5): a completion
+  handler on a background queue does nothing.
+- **No lifecycle:** no application menu, no Quit; the program ends when
+  its run returned and no window is visible.
+- **Save and restore of a running app** is untried on the Mac host.
+
+### 11.1 The run loop
+
+AppKit owns the loop: the host calls `[NSApp run]` and never takes events
+itself. The VM runs from run-loop callbacks on the main thread:
+
+- **A timer** (`CFRunLoopTimer`, in the common modes, so it fires during
+  tracking and resize too) is set to the VM's next wakeup whenever a run
+  or resume answers `Waiting(nanos)`, and resumes the VM when it fires.
+- **A wake source** (`CFRunLoopSource`, common modes): an idle callback
+  (a method, block or callback Newspeak defined, called from the run loop
+  while the VM is idle) signals it, and it resumes the VM, so that what the
+  turn queued runs, as the browser's loader resumes after an idle callback.
+- **The end:** a run that exits (`vm exit:`) or fails stops the
+  application (`[NSApp stop:]` then the process exits with its code). A
+  run that returned goes on while one of its windows is visible: the
+  program lives in its windows, menus and timers, as a page does.
+- **Recording:** the same, with `record_run`, `record_resume` and
+  `record_callback`; the log is written when the application terminates,
+  and replays headless as now.
+
+A turn runs inside a run-loop callback, so a long turn delays drawing and
+events as it would in a browser; that is the program's to avoid.
+
+**Step 1 as built (2026-12-02).** `eastasia_mac::app::run`
+calls `[NSApp run]` with a `CFRunLoopTimer` and a `CFRunLoopSource` in
+the common modes; `run_app` (eastasia-native) gives it a closure that
+resumes the VM (recording or not) and says what to wait for
+(`app::Next`). A timer or wake that fires while a VM entry is on the stack
+(a run loop nested in a host operation) finds the closure taken, and is
+deferred to when that entry returns: the VM is entered from one thread,
+and never mid-turn (the Eastasia session's two constraints: code memory's
+write protection is per thread, and an entry during a turn is untested
+except through callbacks). Ending: `[NSApp stop:]` and an application
+event, so that `run` returns. Found on the way:
+
+- A popup menu's window stays visible after the menu closes, so "a
+  visible window" means one that can be main (`canBecomeMainWindow`).
+- An application that activates takes the user's keystrokes: a test run
+  typed an `o` into the probe. The window probe now sets its activation
+  policy to prohibited (2), and every check still passes.
+
+Checked: the window probe passes on it, interpreted and compiled, and its
+recording replays on both VMs. Its new last check opens the view's
+context menu with a posted right click; AppKit tracks it, and a Newspeak
+timer that fires meanwhile sees `NSEventTrackingRunLoopMode` and cancels
+the menu. **Negative control:** with the timer in the default mode only,
+the timer never fires during tracking and the application hangs (killed
+after 6 s); `ffi.sh` now kills an application after 60 s, so a hang fails
+the check. No polling: an application that waits 3 s for one timer made
+457 context switches and retired 212 million instructions (most of them
+starting up), against 1885 and 252 million with step 3's loop.
+
+### 11.2 Other threads
+
+A method, block or callback Newspeak defined may be called on another
+thread (a completion handler on a background queue, a notification posted
+there). It cannot enter the VM there. When its result is void, its call is
+moved to the main thread: its arguments are copied as they are (objects
+retained, structures copied, pointers as addresses), the call returns at
+once, and on the main queue the arguments are marshalled and the closure
+runs as an idle callback. One whose result is not void cannot wait for the
+main thread without risking a deadlock, and is refused as now, with a
+message that says so.
+
+**Step 2 as built (2026-12-02).** In `imp_entry`, a call on
+another thread is captured (`move_to_main`): `self` and object arguments
+retained, C strings copied, every other argument copied as its bytes; it
+is handed to the main queue (`dispatch_async_f`) and returns at once. On
+the main thread it is queued and the wake source signalled; the run loop
+runs the queued calls (`run_moved`), each an idle callback, when it next
+resumes the VM, so never mid-turn and never from another thread. A call
+with a result is refused, with a message that says why. Outside app mode
+nothing runs the main queue, so a moved call never runs. A call that
+arrived before the loop started waits for the first wake, which the loop
+signals as it starts. Pointer arguments are moved as addresses: what they
+point to may be gone when the call runs (a concurrent enumeration's stop
+flag), as in C.
+
+Checked in the window probe: a block an `NSOperationQueue` runs on a
+background thread runs in Newspeak on the main thread
+(`NSThread isMainThread` is true there), and a concurrent
+`enumerateObjectsWithOptions:usingBlock:` calls its block once for each of
+8 elements, some during the send on the main thread (callbacks within the
+turn) and the others from worker threads (idle callbacks after it). The
+recording replays on both VMs. **Negative control:** refusing calls from
+other threads, as before, fails both checks (nil; 1 of 8).
+
+### 11.3 Lifecycle
+
+- **The application menu** is made by the host if the program has not set
+  one by the time its run first waits: the application's name, About,
+  Hide, Quit (command-Q). A program replaces it with `setMainMenu:`.
+- **Quit** asks the program: `applicationShouldTerminate:` of the host's
+  delegate sends a Newspeak `quitRequested` handler if the program set one
+  (an idle callback, answering whether to quit), else quits. Quitting ends
+  the run as `vm exit: 0` does.
+- **The activation policy** is regular (a Dock icon, menus) unless the
+  program sets another before its first window shows.
+
+**Step 3 as built (2026-12-02).** It differs from the plan
+above in two ways. There is no `quitRequested` handler: a program that
+wants a say in quitting sets its own application delegate through the FFI
+(`applicationShouldTerminate:`), which needs nothing of the host. And the
+activation policy is set lazily.
+
+- At its first wait, a program that has not set them gets the host's menu
+  bar (an application menu: About, Hide, Hide Others, Show All, Quit with
+  command-Q) and the host's delegate (`EastasiaApplicationDelegate`, made in
+  Rust). Its `applicationShouldTerminate:` answers cancel and stops the
+  loop (once the VM is idle, if a VM entry is on the stack), so the host
+  ends the process: the run ends as `vm exit: 0` does, and a recording is
+  written. AppKit's own Quit would `exit()` first, losing the log.
+- **The activation policy.** A process not in a bundle starts prohibited
+  (2): no Dock icon, and it cannot be activated, so no user could type into
+  it. The host makes it regular (0) at the first wait, unless the program
+  sent `setActivationPolicy:` itself (the host notes the send). Set before
+  the program ran, a regular policy the program then made prohibited
+  stopped posted mouse events from reaching the window probe's view.
+- Checked by `newspeak/EastasiaQuitProbeApp.ns` in `ffi.sh`: the host's
+  menu ends with Quit (command-Q, `terminate:`), a delegate is set, and a
+  posted command-Q ends the run at once with status 0. Recorded, its log
+  exists and replays on both VMs. **Negative controls:** without the
+  host's delegate the delegate check fails and the recorded run writes no
+  log (AppKit's `exit()`); without the host's menu, command-Q does nothing
+  and the probe fails. A program that sets no policy runs regular (checked
+  once by hand, since a regular application shows in the Dock and may take
+  focus).
+
+### 11.4 Save and restore
+
+`saveImage:` already writes the image (`Host::save_image`). Restoring it
+with `eastasia --app saved.eus` restores into a new host: every Alien is
+dead, and the program's restore handler (`whenRestored:`) makes its
+windows again. To check: a probe that opens a window, saves, and in the
+restored run reopens it and finds its state.
+
+**Step 4 as built (2026-12-02).** Nothing in the host had to
+change: `saveImage:` reaches `Host::save_image`, which writes the file, and
+`eastasia --app saved.eus` restores into a new host
+(`Vm::restored_into_new_host`, then `continue_run`) and runs it under the
+same run loop. Checked by `newspeak/EastasiaRestoreProbeApp.ns` in
+`ffi.sh`: the first run opens a window whose view is a class it defines,
+keeps state of its own, and saves itself from a timer; told `#saved` it
+closes and exits. The second run, from the saved image, finds its old
+window a dead Alien and its state intact, defines its class again (a new
+process has none of the old one's classes), reopens the window, and the
+run loop draws it. **Negative control:** restoring without
+`restored_into_new_host` runs no restore action; the restored run prints
+nothing and ends at once. A restored run cannot be recorded (a recording
+starts from a snapshot), as before.
+
+**The live host is built:** steps 1 to 4. What it does not do yet: a
+program's own `applicationShouldTerminate:` answering yes still lets
+AppKit `exit()` (a recording loses its tail); a moved call needs app mode;
+a long turn delays drawing and events, as in a browser.
+
+### 11.5 Steps
+
+1. The run loop of 11.1, with the window probe passing under it, a probe
+   timer that fires while a menu is tracked, and no polling (the process
+   idle at 0% between events).
+2. Other threads (11.2): a completion handler from a background queue
+   reaches Newspeak.
+3. Lifecycle (11.3): the application menu and Quit.
+4. Save and restore (11.4).
+
+## 12. Undefined is not nil (2026-12-02)
+
+`global at:` answers the undefined Alien for a name it does not know: a
+framework's constant whose BridgeSupport is not loaded is one
+(`NSPasteboardTypeString` is undefined until `global framework: 'AppKit'`).
+Passed on as an argument, undefined used to become nil (or NULL), which a
+framework may not survive: `setString: 'x' forType: (global at:
+'NSPasteboardTypeString')` reached `CFEqual(NULL)`, and CoreFoundation halted
+the process (`brk`, SIGTRAP). That is no exception, so `@try` (section 3)
+cannot catch it. Found by the Hopscotch fork's text field
+(HOPSCOTCH_FOR_SCENES_DESIGN_2026-12-02.md, step 5).
+
+Now an argument of an object, class, block or pointer type that is
+undefined is refused, as one of a selector or C string already was: the
+call raises `argument N of selector: undefined is passed where an object or
+a pointer is needed: a name that is not defined? ...`, naming the frameworks
+that need `framework:`. So does a library given to
+`function:library:signature:` as undefined (nil still means none).
+Newspeak's own nil crosses as null, not undefined, so only an undefined name
+passed on is affected. The change is in `eastasia-mac`'s argument
+marshalling alone (`objc.rs`, `UNDEFINED_ARGUMENT`); the VMs and recordings
+are unchanged. The Eastasia session saw no conflict with its work.
+
+`EastasiaObjectiveCProbeApp.ns` checks it (in `ffi.sh`): an undefined name
+passed to `addObject:`, and one passed as a library, each raise that error.
+Negative control: with the old marshalling, both checks fail. The first sees
+`NSInvalidArgumentException: ... object cannot be nil` instead, the nil that
+undefined used to become.
+

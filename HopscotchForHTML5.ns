@@ -175,6 +175,7 @@ support the Newspeak GUI. *)
 	lazy private body = document at: 'body'.
 	lazy private document = (* A lazy slot, so that a restore into a new host (Eurasia) looks the new page's document up again. *) window at: 'document'.
 	lazy public DOMParser = js global at: #DOMParser.
+	lazy private floatingHeadings = (* Lazy, so that a live module (a hot-load) gains it. *) FloatingHeadings new.
 	lazy private fontConfig = FontConfig new.
 	lazy private FragmentWithFactories = FragmentFactory mixinApply: Fragment.
 	lazy private history = window at: 'history'.
@@ -984,7 +985,8 @@ support the Newspeak GUI. *)
 			inputEditor leaveEditState.
 			updateGUI: [ promise:: subject sendText: text ].
 			promise isNil ifTrue: [ ^self ].
-			promise then: [:reply | updateGUI: [ subject markComplete ] ]
+			promise: promise
+				then: [:reply | updateGUI: [ subject markComplete ] ]
 				onError: [:err | updateGUI: [ subject markError: err printString ] ]
 		)
 	) : ()
@@ -1202,7 +1204,8 @@ The picker is hidden while a request is in flight, to avoid switching in the mid
 			| promise <Alien[Promise] | UndefinedObject> |
 			updateGUI: [ promise:: subject retryLastTurn ].
 			promise isNil ifTrue: [ ^self ].
-			promise then: [:reply | updateGUI: [ subject markComplete ] ]
+			promise: promise
+				then: [:reply | updateGUI: [ subject markComplete ] ]
 				onError: [:err | updateGUI: [ subject markError: err printString ] ]
 		)
 		retryRow = (
@@ -1492,10 +1495,10 @@ The picker is hidden while a request is in flight, to avoid switching in the mid
 	     it runs exactly as the button's onclick does, after CodeMirror has finished
 	     dispatching the key event. *)
 			
-			window setTimeout: [
-					respondToAccept: event.
-					nil
-				]
+			window setTimeout: (js once: [
+						respondToAccept: event.
+						nil
+					])
 				with: 0
 		)
 		applyStyle: style <{Integer. Integer. Alien[JSObject]}> = (
@@ -1869,10 +1872,10 @@ The picker is hidden while a request is in flight, to avoid switching in the mid
 			
 			true = stylingScheduled ifTrue: [ ^self ].
 			stylingScheduled:: true.
-			((window at: 'Promise') resolve: 0) then: [:ignored |
-					[ applyStyles ] on: Exception do: [:e | stylingScheduled:: false ].
-					nil
-				]
+			((window at: 'Promise') resolve: 0) then: (js once: [:ignored |
+						[ applyStyles ] on: Exception do: [:e | stylingScheduled:: false ].
+						nil
+					])
 		)
 		public selectCurrentLineBeingAccepted = (
 			(* Make the current line the selection a command acts on, for a command that takes the line when nothing is selected (Make DoIt Button). *)
@@ -2467,6 +2470,10 @@ Class methods that provide convenient defaults for the button image and the alig
 		public isKindOfEmbeddedHopscotchWindow = (
 			^true
 		)
+		keepToolbarInView = (
+			(* Nothing to do: the content scrolls by itself (styleHolders), under the toolbar. *)
+			
+		)
 		listenForBackButton = (
 			(* do nothing *)
 			
@@ -2622,6 +2629,276 @@ Class methods that provide convenient defaults for the button image and the alig
 			^allowMultiples: false
 		)
 	)
+	class FloatingComposer content: c = Composer new (
+		(* Its content, a heading or toolbar, kept in view while its container (the
+element its visual is in: a presenter's column, say) is. Scrolled past its
+place, it is moved down, by a transform, to the top of what shows of the
+window it is in (its HopscotchShellContentHolder, or the page), or to just
+below the floating content of a container around it, and no further than its
+container's bottom. A transform leaves the layout alone: nothing below moves,
+and nothing is measured differently.
+
+Not position: sticky, which would need no script: a sticky element sticks
+within its nearest ancestor that clips its overflow, and the sequence
+composers all do (overflow: auto), so it would stick within an element that
+never scrolls. FloatingHeadings moves the floating contents of the page, on a
+scroll or resize, and after one is rendered.
+
+A scope (isScope, floatScope:) does not float: it widens where the floating
+contents within it float, to its own container. *)
+		
+		|
+			public content <Fragment> = c.
+			public isScope <Boolean> ::= false.
+		|
+	) (
+		applyKindTo: div = (
+			(* A scope, or floating; tested as true = isScope since an instance made before isScope was (a hot-load) has nil there. *)
+			
+			| style = div at: 'style'. |
+			true = isScope ifTrue: [
+					div at: 'className' put: 'hopscotchFloatScope'.
+					style at: 'position' put: '';
+						at: 'z-index' put: ''
+				]
+				ifFalse: [
+					div at: 'className' put: 'hopscotchFloating'.
+					style at: 'position' put: 'relative';
+						at: 'z-index' put: '20'
+				]
+		)
+		public childrenDo: aBlock = (
+			nil = content ifFalse: [ aBlock value: content ]
+		)
+		createVisual = (
+			| div = document createElement: 'div'. |
+			div at: 'id' put: 'FloatingComposer'.
+			applyKindTo: div.
+			content parent: self.
+			div appendChild: content visual.
+			floatingHeadings schedule.
+			^div
+		)
+		public isKindOfFloatingComposer ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfFloatingComposer
+		)
+		updateVisualsFromSameKind: oldFragment <FloatingComposer> ^<Alien[Element]> = (
+			content parent: self.
+			content updateVisualsFrom: oldFragment content.
+			applyKindTo: oldFragment visual.
+			floatingHeadings schedule.
+			^oldFragment visual
+		)
+	) : ()
+	class FloatingHeadings new = (
+		(* Moves the floating contents (FloatingComposer) of the page to where they
+float, once a frame at most: on a scroll of anything in the page, on a resize,
+and when one is rendered (schedule). One listener of each kind, on the page's
+document and window, for all of them: a listener is a closure handed to the
+host, which the VM keeps for good. Installed once for each document, since a
+restore into a new host (Eurasia) has a new one. *)
+		
+		|
+			token = (window at: #Math) random printString.
+			pending ::= false.
+		|
+	) (
+		backgroundBehind: element ^<String> = (
+			(* The color element shows through to where it is: its nearest ancestor's
+that has one (a class heading's tint, say), or white. Floating, it must hide
+what it floats over. *)
+			
+			| e ::= element at: 'parentElement'. |
+			[ nil = e ] whileFalse: [
+					| c = (window getComputedStyle: e) at: 'backgroundColor'. |
+					(c = 'transparent' or: [ c = 'rgba(0, 0, 0, 0)' ]) ifFalse: [ ^c ].
+					e:: e at: 'parentElement'
+				].
+			^'white'
+		)
+		containerOf: element ^<Alien[Element]> = (
+			(* What element floats within: its container, or, if it is within a scope
+(FloatingComposer>>isScope), the scope's container. *)
+			
+			| container = element at: 'parentElement'. scope |
+			nil = container ifTrue: [ ^nil ].
+			scope:: container closest: '.hopscotchFloatScope'.
+			(nil = scope or: [ nil = (scope at: 'parentElement') ]) ifTrue: [ ^container ].
+			^scope at: 'parentElement'
+		)
+		install = (
+			| d = document. marker = 'hopscotchFloating' , token. |
+			(d at: marker) = true ifTrue: [ ^self ].
+			d at: marker put: true.
+			pending:: false.
+			d addEventListener: 'scroll'
+				action: [:event |
+					requestFrame.
+					nil
+				]
+				with: true.
+			window addEventListener: 'resize'
+				action: [:event |
+					requestFrame.
+					nil
+				]
+		)
+		padFrom: scroller = (
+			| pad = scroller at: 'hopscotchPad'. |
+			(scroller at: 'style') at: 'scrollPaddingTop'
+				put: (pad < 1 ifTrue: [ '' ] ifFalse: [ pad rounded printString , 'px' ])
+		)
+		padScrollingFor: placed <List> = (
+			(* So that what is scrolled into view (a reference followed in a
+document, say) is not hidden under what floats, or under the page's sticky
+toolbar (HopscotchWindow>>keepToolbarInView): each scrolling element's
+scroll-padding-top is the bottom of what floats over it. The page scrolls
+unless a window's content scrolls by itself (a tile's). The padding is summed
+on the elements themselves (hopscotchPad), not in a map: a host element has no
+identity in Newspeak. *)
+			
+			| root = document at: 'documentElement'. holders = document querySelectorAll: '.HopscotchShellContentHolder'. toolbar = document querySelector: 'body > .HopscotchShellToolbarHolder'. |
+			root at: 'hopscotchPad' put: 0.
+			0 to: (holders at: 'length') - 1
+				do: [:i | (holders item: i) at: 'hopscotchPad' put: 0 ].
+			nil = toolbar ifFalse: [
+					((toolbar at: 'style') at: 'position') = 'sticky' ifTrue: [
+							root at: 'hopscotchPad'
+								put: ((toolbar getBoundingClientRect at: 'bottom') max: 0)
+						]
+				].
+			placed do: [:e |
+					((e at: 'style') at: 'transform') = '' ifFalse: [
+							| scroller = scrollerOf: e. top = (scroller at: 'tagName') = 'HTML' ifTrue: [
+									0
+								]
+								ifFalse: [ scroller getBoundingClientRect at: 'top' ]. |
+							scroller at: 'hopscotchPad'
+								put: ((scroller at: 'hopscotchPad') max: (e getBoundingClientRect at: 'bottom') - top)
+						]
+				].
+			padFrom: root.
+			0 to: (holders at: 'length') - 1 do: [:i | padFrom: (holders item: i) ]
+		)
+		place: element within: placed <List> = (
+			(* Float element, if its container is scrolled past its place, at the top
+of what shows of its window, below the floating elements already placed whose
+containers hold it. *)
+			
+			| style = element at: 'style'. container = containerOf: element. top natural offset |
+			nil = container ifTrue: [ ^self ].
+			style at: 'transform' put: ''.
+			top:: topFor: element.
+			placed do: [:p |
+					| c = containerOf: p. |
+					(nil = c or: [ (c contains: element) not ]) ifFalse: [
+							top:: top max: (p getBoundingClientRect at: 'bottom')
+						]
+				].
+			natural:: element getBoundingClientRect.
+			offset:: top - (natural at: 'top') min: (container getBoundingClientRect at: 'bottom') - (natural at: 'bottom').
+			offset >= 1 ifTrue: [
+					style at: 'transform'
+						put: 'translateY(' , offset rounded printString , 'px)';
+						at: 'box-shadow' put: '0 2px 4px rgba(0, 0, 0, 0.15)';
+						at: 'background-color' put: (backgroundBehind: element).
+					unclipBetween: element and: container
+				]
+				ifFalse: [
+					style at: 'box-shadow' put: '';
+						at: 'background-color' put: ''.
+					reclipBetween: element and: container
+				]
+		)
+		reclipBetween: element and: container = (
+			| a ::= element at: 'parentElement'. |
+			[ nil = a or: [ a contains: container ] ] whileFalse: [
+					nil = (a at: 'hopscotchOverflow') ifFalse: [
+							(a at: 'style') at: 'overflow' put: (a at: 'hopscotchOverflow').
+							a at: 'hopscotchOverflow' put: nil
+						].
+					a:: a at: 'parentElement'
+				]
+		)
+		reposition = (
+			(* In the order of the page, so that a container's floating element is
+placed before those of the containers in it. *)
+			
+			| elements = document querySelectorAll: '.hopscotchFloating'. placed = List new. |
+			0 to: (elements at: 'length') - 1
+				do: [:i |
+					| e = elements item: i. |
+					place: e within: placed.
+					placed add: e
+				].
+			padScrollingFor: placed
+		)
+		requestFrame = (
+			pending ifTrue: [ ^self ].
+			pending:: true.
+			window requestAnimationFrame: (js once: [:time |
+						pending:: false.
+						[ reposition ] on: Error
+							do: [:e |
+								(window at: #console) log: 'Hopscotch floating: ' , e messageText printString
+							].
+						nil
+					])
+		)
+		public schedule = (
+			install.
+			requestFrame
+		)
+		scrollerOf: element ^<Alien[Element]> = (
+			(* The element that scrolls element: the nearest window content that scrolls by itself, or the page. *)
+			
+			| holder ::= element closest: '.HopscotchShellContentHolder'. |
+			[ nil = holder ] whileFalse: [
+					| overflow = (window getComputedStyle: holder) at: 'overflowY'. |
+					(overflow = 'auto' or: [ overflow = 'scroll' ]) ifTrue: [ ^holder ].
+					holder:: (holder at: 'parentElement') closest: '.HopscotchShellContentHolder'
+				].
+			^document at: 'documentElement'
+		)
+		topFor: element ^<Number> = (
+			(* The top of what shows of the windows element is in: below the top of
+each window's content, and below its toolbar, which may stick to the top of the
+page (HopscotchWindow>>keepToolbarInView). Each enclosing window counts, for a
+tile is a window inside the page's. *)
+			
+			| top ::= 0. holder ::= element closest: '.HopscotchShellContentHolder'. |
+			[ nil = holder ] whileFalse: [
+					| toolbar = holder at: 'previousElementSibling'. |
+					top:: top max: (holder getBoundingClientRect at: 'top').
+					nil = toolbar ifFalse: [
+							(toolbar at: 'className') = 'HopscotchShellToolbarHolder' ifTrue: [
+									top:: top max: (toolbar getBoundingClientRect at: 'bottom')
+								]
+						].
+					holder:: (holder at: 'parentElement') closest: '.HopscotchShellContentHolder'
+				].
+			^top
+		)
+		unclipBetween: element and: container = (
+			(* A transform does not take element out of the elements around it that
+clip their overflow, and the sequence composers all do (overflow: auto): moved
+past one, element would be cut off by it, unseen. So while element floats,
+those between it and its container show their overflow; each keeps the
+overflow it had (hopscotchOverflow), for reclipBetween:and:. Set on every placing, since a rendering may set it back. *)
+			
+			| a ::= element at: 'parentElement'. |
+			[ nil = a or: [ a contains: container ] ] whileFalse: [
+					nil = (a at: 'hopscotchOverflow') ifTrue: [
+							a at: 'hopscotchOverflow' put: ((a at: 'style') at: 'overflow')
+						].
+					(a at: 'style') at: 'overflow' put: 'visible'.
+					a:: a at: 'parentElement'
+				]
+		)
+	) : ()
 	public class Fragment new = (
 		(* The root of the hierarchy for logical UI tree nodes.
 
@@ -2979,6 +3256,21 @@ Constraints on methods placed here:
 			^BlankFragment new expansibility: 1;
 				compressibility: 1
 		)
+		floating: def <Fragment> ^<Fragment> = (
+			(* def, a heading or a toolbar, kept in view while its container is:
+scrolled past its place, it floats at the top of what shows of the window,
+until the container's bottom reaches it (FloatingComposer). *)
+			
+			^FloatingComposer content: def
+		)
+		floatScope: def <Fragment> ^<Fragment> = (
+			(* def, a heading part of which floats (floating:), not within def, but
+within def's own container: a class's heading floats its name line, not the
+header beneath it, and the name line floats as long as the class shows. *)
+			
+			^(FloatingComposer content: def) isScope: true;
+				yourself
+		)
 		holder: def <Fragment | [Fragment]> = (
 			^HolderComposer withContent: def
 		)
@@ -3147,10 +3439,10 @@ merely documents it. *)
 			^RowComposer definitions: definitions
 		)
 		schedule: action <[Object]> = (
-			window setTimeout: [
-					action value.
-					nil
-				]
+			window setTimeout: (js once: [
+						action value.
+						nil
+					])
 				with: 0
 		)
 		slider: value <Holder> min: mn <Float> max: mx <Float> = (
@@ -3205,6 +3497,13 @@ merely documents it. *)
 		)
 		webTransclusionFragmentTranscluding: name <String> content: c <Fragment> lazily: lz <Boolean> titled: t <String> ^<Fragment> = (
 			^WebTransclusionFragment transcluding: name content: c lazily: lz titled: t
+		)
+		wrappingRow: definitions ^<RowComposer> = (
+			(* A row that runs onto as many lines as it needs, rather than growing
+wider than its container or scrolling sideways within it: a toolbar's, say. *)
+			
+			^(RowComposer definitions: definitions) wraps: true;
+				yourself
 		)
 		zebra: sequence <Sequence[Fragment]> ^<Sequence[Fragment]> = (
 			sequence addDecorator: ZebraDecorator lighterColorFirst.
@@ -3798,7 +4097,8 @@ We guard against all of the above problems by obtaining the refreshmentPresenter
 		)
 		public displayPresenter: p = (
 			super displayPresenter: p.
-			setTitle: p title
+			setTitle: p title.
+			keepToolbarInView
 		)
 		public exit = (
 			eraseHistory.
@@ -3830,6 +4130,16 @@ We guard against all of the above problems by obtaining the refreshmentPresenter
 			^(((event at: #altKey) == true or: [ (event at: #shiftKey) == true ]) or: [
 					(event at: (mac ifTrue: [ #ctrlKey ] ifFalse: [ #metaKey ])) == true
 				]) not
+		)
+		keepToolbarInView = (
+			(* The page scrolls, not the window's content (as a tile's or an embedded window's does), so the toolbar sticks to the top of the page, above the floating headings (FloatingComposer, which float below it: FloatingHeadings>>topFor:). Sticky works here, unlike for a heading, because no ancestor of the toolbar clips its overflow. Its help, when opened, takes at most 60% of the page, and scrolls the rest. Set on every display, so that a window made before this was (a hot-load) gains it. *)
+			
+			(toolbarHolder at: 'style') at: 'position' put: 'sticky';
+				at: 'top' put: '0';
+				at: 'z-index' put: '30';
+				at: 'background-color' put: 'white';
+				at: 'max-height' put: '60vh';
+				at: 'overflow-y' put: 'auto'
 		)
 		keptToolbarPresenter ^<Presenter> = (
 			(* The toolbar this window was made with, so that after the image is restored into a new host the toolbar's state, such as text typed in a search field, comes back with it (captureHostState); a new one for a window made before windows kept theirs. *)
@@ -4753,6 +5063,11 @@ sound even though it can only walk the rows that are realized. *)
 			compute <[String]> = b.
 			intervalMs <Integer> = ms.
 			timerId
+			lazy
+			ticker = [
+				tick.
+				nil
+			].
 		|
 		refreshText.
 	) (
@@ -4787,15 +5102,12 @@ sound even though it can only walk the rows that are realized. *)
 		   nil (or another bilingual primitive / alien). *)
 			
 			timerId isNil ifFalse: [ ^self ].
-			timerId:: js global setInterval: [
-					tick.
-					nil
-				]
-				every: intervalMs
+			timerId:: js global setInterval: ticker every: intervalMs
 		)
 		public stopTicking = (
 			timerId isNil ifTrue: [ ^self ].
 			js global clearInterval: timerId.
+			js releaseExpat: ticker.
 			timerId:: nil
 		)
 		tick = (
@@ -5884,10 +6196,22 @@ depending on how they are used. *)
 		)
 	) : ()
 	class RowComposer definitions: fs <List[Fragment]> = SequenceComposer definitions: fs (
+		|
+			public wraps <Boolean> ::= false.
+		|
 	) (
+		applyWrapTo: visual <Alien[HTMLElement]> = (
+			(* A row that wraps breaks onto further lines where its container ends
+(wrappingRow:). Tested as true = wraps, since a row made before rows had wraps
+(a hot-load) has nil there. *)
+			
+			(visual at: 'style') at: 'flex-wrap'
+				put: (true = wraps ifTrue: [ 'wrap' ] ifFalse: [ 'nowrap' ])
+		)
 		createVisual ^<Alien[HTMLElement]> = (
 			| visual = super createVisual. |
 			(visual at: 'style') at: 'font-size' put: styleFontSizeText.
+			applyWrapTo: visual.
 			^visual
 		)
 		flexDirection ^<String> = (
@@ -5898,6 +6222,11 @@ depending on how they are used. *)
 		)
 		isMyKind: f <Fragment> ^<Boolean> = (
 			^f isKindOfRowComposer
+		)
+		updateVisualsFromSameKind: oldFragment <RowComposer> ^<Alien[Element]> = (
+			| v = super updateVisualsFromSameKind: oldFragment. |
+			applyWrapTo: v.
+			^v
 		)
 	) : ()
 	public class SearchFieldFragment new = TextFieldFragment new (
@@ -7409,10 +7738,16 @@ the cursor position based on that. But so far that hasn't worked. And we have is
 		isMyKind: f <Fragment> ^<Boolean> = (
 			^f isKindOfTimerFragment
 		)
+		public stopTimer = (
+			(* Stops the countdown, and lets go of its callback (js releaseExpat:). *)
+			
+			js global clearInterval: timerId.
+			js releaseExpat: updateFunction
+		)
 		updateVisualsFromSameKind: oldFragment <TimerFragment> ^<Alien[Element]> = (
 			| oldTimer = oldFragment visual. |
 			timeLeft:: oldFragment timeLeft.
-			js global clearInterval: oldFragment timerId.
+			oldFragment stopTimer.
 			timerId:: js global setInterval: updateFunction every: 1000.
 			^oldTimer
 		)
@@ -8089,32 +8424,32 @@ Animation frames stop while the page is not being painted, and a request already
 		pageIsHidden ifTrue: [
 				
 				(* A promise turn, not a timer: a hidden page's timers are throttled to one a second, and after five minutes to one a minute - by which time the events addressed to this content have long arrived. The turn comes right after the current one, ahead of any further event. Nothing may be raised inside it. *)
-				((window at: 'Promise') resolve: 0) then: [:ignored |
-						[ fallback value ] on: Exception do: [:e | nil ].
-						nil
-					].
+				((window at: 'Promise') resolve: 0) then: (js once: [:ignored |
+							[ fallback value ] on: Exception do: [:e | nil ].
+							nil
+						]).
 				^self
 			].
-		window requestAnimationFrame: [:time1 <Float> |
-				window requestAnimationFrame: [:time2 <Float> |
-						window requestAnimationFrame: [:time3 <Float> |
-								settled ifFalse: [
-										settled:: true.
-										action value
-									].
+		window requestAnimationFrame: (js once: [:time1 <Float> |
+					window requestAnimationFrame: (js once: [:time2 <Float> |
+								window requestAnimationFrame: (js once: [:time3 <Float> |
+											settled ifFalse: [
+													settled:: true.
+													action value
+												].
+											nil
+										]).
 								nil
-							].
-						nil
-					].
-				nil
-			].
-		window setTimeout: [
-				settled ifFalse: [
-						settled:: true.
-						fallback value
-					].
-				nil
-			]
+							]).
+					nil
+				]).
+		window setTimeout: (js once: [
+					settled ifFalse: [
+							settled:: true.
+							fallback value
+						].
+					nil
+				])
 			with: noFrameTimeout
 	)
 	noFrameTimeout ^<Integer> = (
@@ -8158,6 +8493,12 @@ Animation frames stop while the page is not being painted, and a request already
 		(menu at: 'style') at: 'left'
 			put: ((window at: #scrollX) + left) asString , 'px';
 			at: 'top' put: ((window at: #scrollY) + top) asString , 'px'
+	)
+	promise: jsPromise <Alien[Promise]> then: fulfilled <[:Object | Object]> onError: broken <[:Object | Object]> = (
+		(* jsPromise then: fulfilled onError: broken, with reactions that let go of each other when one runs (js once:or:), since the host calls at most one: on Eurasia a reaction the host keeps would otherwise keep all it reaches alive for good (EURASIA_EXPAT_LIFETIME_DESIGN_2026-12-02.md, section 3.3). *)
+		
+		| reactions = js once: fulfilled or: broken. |
+		^jsPromise then: reactions first onError: reactions last
 	)
 	public refreshImage = (
 		^images refreshImage

@@ -2114,6 +2114,20 @@ permanently cold.
   header under code that may already have tested it, so it must invalidate
   the frames that hold that object's guard, in the simplest form every
   optimized frame of the actor.
+- **As built, 2026-12-04: `reclassify:as:` (native 183).** Ported from
+  Eurasia's main (946f2b9), with its two failures (`wrongKind: 1`, the
+  object is not an ordinary one; `wrongKind: 2`, the class is not an
+  ordinary class, or a running activation's class would leave the
+  object's chain). A moved object is forwarded everywhere, by the pass
+  `commit:` uses. It counts as a program change and discards all
+  compiled code: the simplest form, to narrow if reclassifying becomes
+  frequent. `scripts/reclassify.sh` runs Eurasia's
+  `EurasiaReclassifyProbe.ns` interpreted, compiled, with a collection
+  every 101 allocations and the heap verified, and records and replays
+  it on each VM and the other (Eurasia's main; the contract tree's VM
+  does not implement 183). Controls: without the activation check the
+  probe answers wrongly; without forwarding the VM aborts. Not checked:
+  a reclassification of an object that compiled code is running on.
 
 ## 8. Actors and processors
 

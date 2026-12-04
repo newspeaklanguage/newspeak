@@ -16,7 +16,7 @@ and VCSIsomorphicGitBackendProvider; Hopscotch's interval teardowns
 (LiveLabelFragment, TimerFragment). Not converted: per-render listeners and
 observers, which never learn when their element is discarded (step 3, or
 delegation); NoteTaker (untracked) and TelescreenApp's loadPresentations
-sample. Step 2 is implemented in Eurasia (section 4.3; eurasia 79b6746). Step 3 is not implemented.
+sample. Step 2 is implemented in Eurasia (section 4.3; eurasia 79b6746). Step 3 is implemented (section 5.6; uncommitted).
 
 ## 1. The problem
 
@@ -276,6 +276,98 @@ expat's object, then `released`). Entries in between only re-strengthen their
 own group, so a live widget that gets mouse events doesn't keep a
 detached rendering alive.
 
+### 5.6 As built (2026-12-03; uncommitted)
+
+- **A correction to 5.3.** A `WeakRef` alone is not safe. A group's
+  wrapper can be alive while its referenced object is not otherwise held
+  (a closure JavaScript keeps, say in a global or a timer, that captures
+  the Alien of an object nothing else holds). The JavaScript collector
+  would then free the object, and the next entry would strengthen a dead
+  reference. So each of the group's live wrappers also **keeps** the
+  group's objects, as the key of a `WeakMap` entry whose value is the list
+  of them: an ephemeron. The objects die only with all the group's
+  wrappers, and a cycle (element, listener, wrapper, element) is still
+  collected, because the ephemeron's key is only reached through its
+  value. `Host::host_held`'s contract says so: the host must keep a
+  group's objects while it can still enter through the group.
+- **VM.** `Heap::host_held_groups` (gc.rs) does the two-phase mark on the
+  heap just after the full collection, so it sees only live objects and
+  needs no forwarding. Phase 1 notes the references it reaches. Phase 2
+  records, per object, the first expat to reach it, in a `BTreeMap`.
+  Besides traversals meeting, two Aliens of one reference also join their
+  groups. Groups that weaken no reference are left out. Unit test:
+  `host_held_expats_are_grouped_with_the_references_only_they_reach`.
+- **When.** `Vm::report_host_held` runs at a full clearing point, after
+  `released`, whenever the VM holds host references or last reported a
+  group. An empty report means everything strong. `vm allInstancesOf:`
+  sends one (only if the last report had groups) instead of a separate
+  method. A replay (the host decides the clearing) reports nothing, and
+  the Recorder forwards without logging, so the log format is unchanged.
+- **Web host.** `ffi_host_held(ptr, len)` takes one run of numbers: per
+  group, the count and numbers of its expats, then of its references. A
+  weak reference's slot holds `WEAK`; `weakRefs` maps it to a `WeakRef`.
+  One whose object died (so its whole group is unreachable) holds `DEAD`
+  until the VM releases it; an operation on it answers "dead" (7). Every
+  entry goes through `enter(id)`. The report first strengthens
+  everything, then replaces `groupOf` and `keep`.
+- **Grouping is conservative.** A host-held closure reaching a big
+  structure joins every other closure that reaches any part of it. In the
+  probe, a WeakArray of markers held only by a timer's closure merged all
+  1000 cycles into one group that the pending timer kept alive, so the
+  probe keeps it in a slot. Phase-1 objects stop the traversals, so this
+  only happens with structures reachable from nothing but the host.
+- **Tests.** `EurasiaExpatCycleProbe` (web-tests.sh, interpreted and
+  compiled; also checked under `EURASIA_GC_STRESS`). Of 1000 objects, each
+  in a cycle with its own closure, 1 stays and 3 host references are left
+  at exit. An object only a JavaScript-held closure reaches survives a
+  JavaScript collection, is stored by that closure, and survives another
+  after the closure is dropped. `run()`'s `hostHeld` option (test-only;
+  `EURASIA_HOST_HELD` in run-node.mjs) gives the controls, each of which
+  goes red: `off` keeps all 1000 (1002 references); `nokeep` and
+  `nostrengthen` each leave the stored Alien dead. Recorded with
+  checkpoints, it replays from the start and from each checkpoint
+  (replay-tests.sh).
+- **Scheduling.** Only a full clearing point releases references and
+  reports host-held groups, and the IDE went 24 rounds of browsing
+  without one: its old objects did not double. A full clearing point is
+  now also due when the host references plus live expats have doubled
+  since the last one (`Vm::host_share`, at least 4096). With that, 60
+  rounds made 4 reports instead of 1. Replay is unaffected: it takes its
+  clearings from the log.
+- **Measuring.** heap_stat 5-8 (`controls.stats()`: `hostHeld`,
+  `groups`, `groupReferences`, `reports`) give the last report's
+  host-held expats, groups, weakened references, and the number of
+  reports; `weakReferences` counts the host's weak slots.
+- **In the IDE: the history, not the VM.** The analysis works there:
+  at a report, about 90% of live expats are host-held (36254 of 39698).
+  But in a browsing loop (Newspeak Source, Collections, List, home)
+  JavaScript collects almost none of the wrappers: live expats never fall
+  (95K after 60 rounds) and host references keep growing (173K). A
+  diagnostic (`Vm::retention_report`, `controls.retention()`, the
+  shortest path from a root to each Alien the roots reach, tallied by
+  its first and last objects) showed why. After 12 rounds, 16588 of the
+  17832 Aliens the roots reach are held through `IDEWindow >
+  SinglePageNavigationHistory > List`, under 12 distinct
+  `ObjectPresenter`s, one per visit to List. Opening a class presents a
+  fresh exemplar (`ClassSubject>>presenter` evaluates `:exemplar:`), so
+  its `ObjectSubject` is never equal to the last one, `equalVisitOr:`
+  finds no equal visit, and the history (and `ids`, whose keys are
+  never erased) keeps every visit's presenter, with its whole rendering.
+  A strong reference to any node keeps the node's detached DOM tree
+  alive, and with it every listener in it. That is the IDE's history
+  retaining what it was built to retain, on psoup as well. Control:
+  the same loop without opening List. After 30 rounds the roots reach
+  only 3639 Aliens, 3077 of them the one `NamespacePresenter`'s current
+  rendering. Host references fall back at each full clearing point
+  (21145, then 5439, 6923, 8478 over 90 rounds).
+- **Open: a smaller leak on the JavaScript side.** In that control, the
+  weakly held references still grow (1123, 2319, 3532 at the three
+  reports), and so do live expats after each clearing point (5054,
+  7736, 10634): about 40 references and 90 expats a round. These are
+  not reached from the VM's roots, so something in JavaScript keeps
+  their wrappers or elements alive. Next: a heap snapshot of the page
+  (retainers of the weakly held objects).
+
 ## 6. Testing
 
 Probes in the style of `EurasiaHostReleaseProbe`, run by `web-tests.sh`
@@ -340,7 +432,7 @@ Its host objects are C and Objective-C ones, through its FFI.
   crossed twice keeps its object and one block runs: 2 fail); no rebuild
   on restore (the replay from the checkpoint diverges). The full checks pass with it (2026-12-03): fmt, clippy 0, 110 unit tests, the agreement gate including the compiled replay of the recorded IDE session, the collector checks, the 16 Are We Fast Yet results, and the kernel tests and benchmarks under stress compiled.
 
-**As built in Eastasia's Mac host (2026-12-03): blocks are freed.**
+**As built in Eastasia's Mac host (2026-12-03): blocks are freed, and their expats dropped.**
 
 - **What.** `global block:signature:` now answers a heap block: built
   in clang's stack-block layout with a copy and a dispose helper and
@@ -360,25 +452,73 @@ Its host objects are C and Objective-C ones, through its FFI.
   libraries make no blocks yet: their callbacks are methods
   (`addMethod:`), which live as long as their class, so there was
   nothing to convert.
-- **Not done.** Telling the VM that a block is gone, so that its expat
-  is dropped without `releaseExpat:` (step 2's drop path): it must be
-  logged, which changes the log format, and Eurasia has not built step
-  2. A method's closure and a C callback's (`callback:signature:`) are
-  never freed: nothing says when C has stopped holding a function
-  pointer. A recording with releases replayed on Eurasia: the contract
-  tree's interpreter still only stubs 182, and Eurasia's main reads log
-  format 4 where Eastasia and the contract tree write 3, so main cannot
-  replay Eastasia's recordings at all until the contract tree moves.
-- **Checked.** The probe now also wraps closures with `once:` and
+- **Drops (step 2).** Eastasia has the contract's two commits (clock
+  6b73e1a, drops 5ac6d41): `natives.rs` and `replay.rs` are the
+  contract's, logs are format 5 and snapshots format 10. Its VM does
+  with a dropped expat what Eurasia's main does (section 4.3): asks
+  `Host::dropped_expats` before a collection it decides, takes the list
+  from the clearing in a replay, makes the slot `(nil, FREE_EXPAT)` and
+  gives the number out again, lowest first; a dropped tombstone is freed
+  too. The Mac host counts, per expat, the closures it made that can
+  still call it (blocks, methods, C callbacks). When a block is freed
+  and the count reaches zero the expat is queued, and the queue is what
+  `dropped_expats` answers; a block made for a queued expat takes it
+  off the queue, since the VM has not heard yet and the number still
+  names the same closure. A method's closure and a callback's are never
+  freed, so an expat that has one is never dropped. The count and queue
+  are shared and locked, because a block is freed on whatever thread
+  lets go of it last. So a block's closure needs no `releaseExpat:` to
+  be collected: one full collection frees the block (the Alien is
+  gone), and the next clearing point hears of the drop.
+- **The clock.** As in the contract: the VM keeps a `Clock`, saved in a
+  checkpoint; natives read time through it; a restore into a new host
+  goes on from the latest reading; a wakeup is handed to the host in
+  host time.
+- **Not done.** A method's closure and a C callback's
+  (`callback:signature:`) are never freed: nothing says when C has
+  stopped holding a function pointer. Step 3 does not apply (no host
+  collector, so no cycle through the host that weakening would free: an
+  Objective-C object that holds a block whose closure holds its Alien
+  stays, as any retain cycle does). The contract tree's own interpreter
+  still stubs 182 and drops nothing, so a recording with releases or
+  drops replays on Eurasia's main only.
+- **Checked.** The probe also wraps closures with `once:` and
   `once:or:` (the first call runs, later ones and the pair's other do
-  nothing, and what they captured is collected) and lets go of all its
-  blocks at the end; `expat.sh` counts the seven in the host's trace
-  (`EASTASIA_FFI_TRACE`), with and without a collection every 101
-  allocations. A unit test (`blocks_and_callbacks_are_closures`) frees
-  two blocks when the VM lets go, and shows that one an array still
-  holds is not freed and still runs. Control: a block that keeps the
-  count it was made with is never freed; the unit test fails and the
-  script reports 0 of 7. FULL_CHECKS_PENDING
+  nothing, and what they captured is collected), lets go of all its
+  blocks at the end, and checks that the closure of a block it never
+  released is collected after two collections. `expat.sh` counts the
+  seven freed blocks in the host's trace (`EASTASIA_FFI_TRACE`), with
+  and without a collection every 101 allocations, reads there that a
+  last closure takes number 0 again, and replays the recording on
+  Eurasia's main (when built) from the start and from the checkpoint.
+  Unit test `blocks_and_callbacks_are_closures`: two blocks freed when
+  the VM lets go; one an array still holds is not freed and still runs;
+  an expat with two blocks is dropped after the second, not if made a
+  block again first, and is reported once. Controls: a block that keeps
+  the count it was made with (the unit test fails, the script reports 0
+  of 7); `EASTASIA_FFI_KEEP` (nothing freed: the drop check fails);
+  drops ignored by the VM (the drop check fails); freed numbers not
+  given out (the script's number check fails). The contract tree's
+  Eurasia diverges on the recording at the first release, which shows
+  the replay on main tells. Full checks 2026-12-04 (with the Alien-send
+  change below and native 183): fmt and clippy clean, 110 unit tests,
+  `agree.sh` with the compiler's gate, `collector.sh`, the 16 Are We
+  Fast Yet results and the two stress runs, `ffi.sh`, `scene.sh`,
+  `expat.sh` and `reclassify.sh` all pass.
+- **The recorded IDE session.** A session recorded in a browser showed
+  a hole in the contract: a not-understood send to an Alien was cached
+  either as a plain `doesNotUnderstand:` (three allocations) or as the
+  VM's shortcut (one), according to whether the kernel's
+  `hostNamesFully` was known when the cache entry was made, so the
+  allocation clock depended on when a lookup cache evicts. Contract
+  9df947c (log format 6) closes it: until the host has been asked, such
+  a send is not cached at all. Eastasia has the same (`AlienSend::
+  Unasked`), and flushes its lookup cache on a restore into a new host.
+  `eastasia/target/ide/session.eurl` is now a format 6 session of 8206
+  events; it replays on Eastasia interpreted and compiled, with the
+  heap verified, and on Eurasia's main. `agree.sh` replays it on main
+  (the contract tree's VM stubs 182) and from checkpoint 2 only if the
+  log has one; this one has none.
 
 ## 8. Order and open questions
 

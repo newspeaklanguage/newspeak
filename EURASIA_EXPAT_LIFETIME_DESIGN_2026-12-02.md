@@ -1,6 +1,7 @@
 # Expat lifetime in Eurasia (design, 2026-12-02)
 
-Status: DRAFT. Step 1 is implemented in Eurasia (uncommitted, 2026-12-02):
+Status: DRAFT. Step 1 is implemented in Eurasia (newspeak 968a01f0; native
+182 on contract-v9, 6c4b38e):
 tombstones as `(nil, RELEASED_EXPAT)`, which needs no change to the
 machine-state format; one expat per (object, owner); `vm releaseExpat:`
 (native 182) and `platform js releaseExpat:`, `once:` and `once:or:`. psoup's
@@ -16,7 +17,8 @@ and VCSIsomorphicGitBackendProvider; Hopscotch's interval teardowns
 (LiveLabelFragment, TimerFragment). Not converted: per-render listeners and
 observers, which never learn when their element is discarded (step 3, or
 delegation); NoteTaker (untracked) and TelescreenApp's loadPresentations
-sample. Step 2 is implemented in Eurasia (section 4.3; eurasia 79b6746). Step 3 is implemented (section 5.6; uncommitted).
+sample. Step 2 is implemented in Eurasia (section 4.3; eurasia 79b6746). Step 3 is implemented (section 5.6; `Host::host_held` on contract-v9,
+ec14ebc, merged into main as 8ac7192; the rest eurasia 69a7a31).
 
 ## 1. The problem
 
@@ -276,7 +278,7 @@ expat's object, then `released`). Entries in between only re-strengthen their
 own group, so a live widget that gets mouse events doesn't keep a
 detached rendering alive.
 
-### 5.6 As built (2026-12-03; uncommitted)
+### 5.6 As built (2026-12-03; eurasia 69a7a31)
 
 - **A correction to 5.3.** A `WeakRef` alone is not safe. A group's
   wrapper can be alive while its referenced object is not otherwise held

@@ -387,7 +387,7 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	public class IDEChatDocumentSubject onChatDocument: doc <Document> session: s <Session> focus: f <ChatFocus> = IDEChatSubject onModel: s (
 		(* Chat subject bound to a ChatDocument: instead of (or in addition to)
  the conversation living in the inline ChatPresenter view, each turn is
- appended as an HTML section into the document's contents and the live
+ appended as a chatTurn:role: amplet to the document's source and the live
  view is refreshed. The Session under the hood is still the source of
  truth for messages — the document sections are a *projection* of what
  displayMessages returns. We track lastTurnIndexBeforeSend so that, on
@@ -1006,9 +1006,9 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	   "no longer pending" label for the nil case — presentation
 	   stays on the presenter side.
 
-	   Caching is required: prepareForLiveViewRefresh: nukes the
-	   Ampleforth fragment cache on every refresh and the inline
-	   presenter rebuilds messagesArea on every uiGeneration bump,
+	   Caching is required: a document's amplets may be evaluated again
+	   when it is rendered again, and the inline presenter rebuilds
+	   messagesArea on every uiGeneration bump,
 	   so without a stable subject the first render's synchronous
 	   compute would fire refreshBlock → updateGUI → another render
 	   → fresh subject → ... runaway. *)
@@ -1133,44 +1133,25 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	)
 	addAmpletTool ^<Tool> = (
 		^Tool name: 'add_amplet'
-			description: 'Append a new amplet to a document. The amplet''s expression (the "name" attribute) is the supplied Newspeak expression, evaluated against the host Document when the document renders. A fresh ampletId is allocated automatically. Returns the new ampletId. Destructive — describe the change to the user before calling. v1 always appends at the end; targeted placement will come later.'
-			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"expression":{"type":"string","description":"Newspeak expression for the amplet (the name attribute)"}},"required":["name","expression"]}'
+			description: 'Append a new amplet, [\amplet: [EXPRESSION]\], to the end of a document''s Emmanuel source (in a chat document, before the chat''s own controls). The expression is Newspeak code evaluated against the host Document when the document renders. Destructive — describe the change to the user before calling. To place an amplet elsewhere, edit the source with set_document_contents.'
+			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"expression":{"type":"string","description":"Newspeak expression for the amplet"}},"required":["name","expression"]}'
 			handler: [:input |
-				| name expr doc container newId jsDoc newAmplet body bodies thinking |
+				| name expr doc src chunk at |
 				name:: input at: 'name'.
 				expr:: input at: 'expression'.
 				doc:: documentAt: name.
-				container:: parseAmpletContainer: doc contents.
+				src:: doc contents.
+				chunk:: doc ampletMarkupFor: expr.
 				
-				(* The document body lives inside a wrapping <div class="self_ampleforth">
-			   (the editable "blue box"); insert new amplets there so they land
-			   inside the document boundary, not as a sibling of the wrapper. Fall
-			   back to the container if no such wrapper is present. *)
-				bodies:: container getElementsByClassName: 'self_ampleforth'.
-				body:: (bodies at: 'length') > 0 ifTrue: [ bodies at: 0 ]
-					ifFalse: [ container ].
-				newId:: doc nextAmpletId printString.
-				jsDoc:: js global at: 'document'.
-				newAmplet:: jsDoc createElement: 'div'.
-				newAmplet setAttribute: 'class' to: 'ampleforth'.
-				newAmplet setAttribute: 'ampletId' to: newId.
-				newAmplet setAttribute: 'name' to: expr.
-				newAmplet setAttribute: 'contenteditable' to: 'false'.
-				
-				(* For ChatDocuments, place the amplet just before the
-			   thinkingOrModelPicker amplet so chat controls stay anchored at
-			   the bottom. For regular docs, append at the end of the wrapper. *)
-				thinking:: doc isKindOfChatDocument ifTrue: [
-						findChatStructuralAmplet: 'thinkingOrModelPicker' in: container
-					]
-					ifFalse: [ nil ].
-				thinking isNil ifTrue: [ body appendChild: newAmplet ]
-					ifFalse: [
-						(thinking at: 'parentNode') insertBefore: newAmplet before: thinking
-					].
-				doc mutateContentsTo: (container at: 'innerHTML').
+				(* In a chat document, the amplet goes just before the chat's machinery (the thinking indicator or model picker, and the input editor), so that they stay at the end; elsewhere, at the end of the source. *)
+				at:: doc isKindOfChatDocument ifTrue: [ src indexOf: chatMachineryMarker ]
+					ifFalse: [ 0 ].
+				doc mutateContentsTo: (at > 0 ifTrue: [
+							(src copyFrom: 1 to: at - 1) , chunk , (src copyFrom: at to: src size)
+						]
+						ifFalse: [ src , chunk ]).
 				ide browsing updateCurrentDisplay.
-				'Added amplet to ' , name , ' (ampletId=' , newId , ')'
+				'Added amplet to ' , name
 			]
 	)
 	public agentReachableHere: agentName <String> then: k <[:Boolean | Object]> = (
@@ -1251,6 +1232,16 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 		objectRegistry at: 'workspace' put: aiWorkspaceSubject_slot objectMirror.
 		^aiWorkspaceSubject_slot
 	)
+	ampletOf: doc <Document> at: index ^<Array> = (
+		(* The amplet of doc at index (1 is the first), as Document>>ampletSpans answers it; an error naming the range when there is none. *)
+		
+		| spans = doc ampletSpans. k = index isKindOfString ifTrue: [ index asInteger ]
+			ifFalse: [ index ]. |
+		(k isNil or: [ k < 1 or: [ k > spans size ] ]) ifTrue: [
+				Error signal: 'No amplet ' , index printString , ' in ' , doc name , ': it has ' , spans size printString , ' (list_amplets numbers them from 1)'
+			].
+		^spans at: k
+	)
 	answerReachability: k <[:Boolean | Object]> with: able <Boolean> = (
 		(* Run the continuation and contain anything it raises: most call sites are
 	   inside a JS promise continuation, where a raise is lost on the alien
@@ -1280,60 +1271,23 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 		^'ns_ai_apikey_' , (providerClassFor: pn) name
 	)
 	public appendChangesetAmplet: id <String> into: doc <Document> = (
-		(* Relocation of old ChatDocument>>appendChangesetAmpletFor:. Inserts a
-	   `changesetPresenterFor: 'csN'` amplet before the model-machinery gap;
-	   the doc's forwarder re-routes that expression back here on render. *)
+		(* Insert a `changesetPresenterFor: 'csN'` amplet before the chat's
+	   machinery; the doc's forwarder re-routes that expression back here on
+	   render. *)
 		
-		| container thinking gap jsDoc amplet ampletId parent expr |
-		container:: parseAmpletContainer: doc contents.
-		thinking:: findChatStructuralAmplet: 'thinkingOrModelPicker' in: container.
-		thinking isNil ifTrue: [
-				Error signal: 'Chat document is missing its structural amplets; cannot append amplet'
-			].
-		gap:: ensureModelMachineryGap: container beforeThinking: thinking.
-		jsDoc:: js global at: 'document'.
-		doc maxAmpletCount: doc maxAmpletCount + 1.
-		ampletId:: doc maxAmpletCount printString.
-		expr:: 'changesetPresenterFor: ' , (asAmpletTextLiteral: id).
-		amplet:: jsDoc createElement: 'div'.
-		amplet setAttribute: 'class' to: 'ampleforth'.
-		amplet setAttribute: 'ampletId' to: ampletId.
-		amplet setAttribute: 'name' to: expr.
-		amplet setAttribute: 'contenteditable' to: 'false'.
-		amplet setAttribute: 'style' to: 'display:block; margin:8px 0;'.
-		parent:: gap at: 'parentNode'.
-		parent insertBefore: amplet before: gap.
-		doc mutateContentsTo: (container at: 'innerHTML')
+		insertInChat: (doc ampletMarkupFor: 'changesetPresenterFor: ' , (asAmpletTextLiteral: id))
+			into: doc
 	)
 	public appendSection: text <String> role: role <String> into: doc <Document> = (
 		(* Append one chat turn as a `chatTurn:role:` amplet, inserted just before
-	   the model-machinery gap. The literal text + role ride in the amplet's
-	   name expression (escaped via asAmpletTextLiteral:), so the turn is part
-	   of the document's saved HTML and reconstructs on load via the ordinary
-	   evaluateFragment: path — no chat-specific load code. Turns are thus
-	   first-class, addressable amplets the user can interleave content between,
-	   rather than opaque injected HTML. *)
+	   the chat's machinery. The literal text and role ride in the amplet's
+	   code (as string literals: asAmpletTextLiteral:), so the turn is part of
+	   the document's saved source and reconstructs on load as any amplet does
+	   -- no chat-specific load code. Turns are thus first-class amplets the
+	   user can interleave content between. *)
 		
-		| container thinking gap jsDoc amplet ampletId parent expr |
-		container:: parseAmpletContainer: doc contents.
-		thinking:: findChatStructuralAmplet: 'thinkingOrModelPicker' in: container.
-		thinking isNil ifTrue: [
-				Error signal: 'Chat document is missing its structural amplets; cannot append turn'
-			].
-		gap:: ensureModelMachineryGap: container beforeThinking: thinking.
-		jsDoc:: js global at: 'document'.
-		doc maxAmpletCount: doc maxAmpletCount + 1.
-		ampletId:: doc maxAmpletCount printString.
-		expr:: 'chatTurn: ' , (asAmpletTextLiteral: text) , ' role: ' , (asAmpletTextLiteral: role).
-		amplet:: jsDoc createElement: 'div'.
-		amplet setAttribute: 'class' to: 'ampleforth'.
-		amplet setAttribute: 'ampletId' to: ampletId.
-		amplet setAttribute: 'name' to: expr.
-		amplet setAttribute: 'contenteditable' to: 'false'.
-		amplet setAttribute: 'style' to: 'display:block; margin:4px 0;'.
-		parent:: gap at: 'parentNode'.
-		parent insertBefore: amplet before: gap.
-		doc mutateContentsTo: (container at: 'innerHTML')
+		insertInChat: (doc ampletMarkupFor: 'chatTurn: ' , (asAmpletTextLiteral: text) , ' role: ' , (asAmpletTextLiteral: role))
+			into: doc
 	)
 	applyBusEvent: dataStr <String> = (
 		(* One inbound bus message, as delivered by the synchronized inbox.
@@ -1555,11 +1509,10 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	)
 	asAmpletTextLiteral: s <String> ^<String> = (
 		(* Wrap s as a Newspeak single-quoted string literal, doubling embedded
-	   apostrophes, for embedding in an amplet name expression. The resulting
-	   attribute's HTML escaping is handled by the DOM on setAttribute:/innerHTML
-	   serialization and undone on load by getAttribute, so the expression
-	   round-trips through save/load. Nil-safe: runs at append time inside a
-	   Promise then: block (markComplete), where a DNU would corrupt the bridge. *)
+	   apostrophes, for embedding in an amplet's code. Emmanuel reads a string
+	   literal in an amplet's code whole, so nothing else in s needs escaping.
+	   Nil-safe: runs at append time inside a Promise then: block
+	   (markComplete), where a DNU would corrupt the bridge. *)
 		
 		| safe |
 		safe:: s isNil ifTrue: [ '' ] ifFalse: [ s ].
@@ -1719,144 +1672,13 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			].
 		^doc changesetSubjectsByIdSlot
 	)
-	public chatControlsFor: doc <Document> ^<Presenter> = (
-		^ChatControlsPresenter onSubject: doc
-	)
-	chatDocNamed: chatName <String> ^<Document | UndefinedObject> = (
-		(* Exact, case-sensitive match against the Root chat documents. *)
-		
-		chatDocumentsInRoot do: [:doc | doc name = chatName ifTrue: [ ^doc ] ].
-		^nil
-	)
-	chatDocumentsInRoot ^<List[Document]> = (
-		(* Every chat document currently in Root, in Root's insertion order
-	   (roughly creation order). A chat document is a Document answering
-	   isKindOfChatDocument. Used by ChatControlsPresenter and the regular
-	   chat presenter's switcher so the two stay in sync. *)
-		
-		| docs |
-		docs:: List new.
-		Root keysAndValuesDo: [:k :v |
-				([ v isKindOfChatDocument ] on: Exception do: [:e | false ]) ifTrue: [
-						docs add: v
-					]
-			].
-		^docs
-	)
-	public chatLauncher = (
-		(* Toolbar AI-chat entry point. Navigates to the ACTIVE CHAT DOC's
-	   full document view (Ampleforth contents with chatControls,
-	   thinkingOrModelPicker, userInputEditor structural amplets, and
-	   chat turns as HTML sections). This is the canonical home of the
-	   chat — the chat is a first-class IDE entity that lives in Root
-	   with a name, and the toolbar is a shortcut to it.
-
-	   Distinct from ensureSharedChat, which the per-presenter brain
-	   buttons use to render an ephemeral inline ChatPresenter region.
-	   Both reach the same underlying conversation (the Session backing
-	   currentChatSubject_slot); the difference is presentation.
-
-	   Resolution order:
-	     1. If currentChatSubject_slot is an IDEChatDocumentSubject —
-	        the common case after any prior chat-doc visit or startChat
-	        — return a DocumentSubject on its document.
-	     2. Legacy fallback: if it's some other (non-doc-bound) chat
-	        subject, return it directly so the toolbar still works.
-	     3. No cached chat at all: build a setup subject. If a key is
-	        already stored, run startChat (which creates the doc and
-	        returns a DocumentSubject for it). Otherwise return the
-	        setup subject so the user can configure. *)
-		
-		| subj setup chatDocOrSetup |
-		subj:: currentChatSubject_slot.
-		subj isKindOfIDEChatDocumentSubject ifTrue: [
-				^ide documents DocumentSubject onModel: subj document
-			].
-		subj isNil ifFalse: [ ^subj ].
-		setup:: IDEChatSetupSubject onModel: AnthropicProvider.
-		setup apiKey isEmpty ifTrue: [ ^setup ].
-		chatDocOrSetup:: setup startChat.
-		chatDocOrSetup isNil ifTrue: [ ^setup ].
-		^chatDocOrSetup
-	)
-	chatMetaOf: doc <Document> attr: attr <String> ifAbsent: default <String> ^<String> = (
-		(* Read a data- attribute off the chat doc's self_ampleforth wrapper.
-	   provider/model live there so they survive save/load like any HTML. *)
-		
-		| container wrappers wrapper v |
-		container:: parseAmpletContainer: doc contents.
-		wrappers:: container getElementsByClassName: 'self_ampleforth'.
-		(wrappers at: 'length') = 0 ifTrue: [ ^default ].
-		wrapper:: wrappers at: 0.
-		(wrapper hasAttribute: attr) ifFalse: [ ^default ].
-		v:: wrapper getAttribute: attr.
-		(v isNil or: [ v isEmpty ]) ifTrue: [ ^default ].
-		^v
-	)
-	chatModelOf: doc <Document> ^<String> = (
-		^chatMetaOf: doc attr: 'data-chat-model' ifAbsent: 'claude-sonnet-4-6'
-	)
-	chatProviderOf: doc <Document> ^<String> = (
-		^chatMetaOf: doc attr: 'data-chat-provider' ifAbsent: 'anthropic'
-	)
-	chatShellInnerHTMLForName: n <String> provider: pn <String> model: mn <String> ^<String> = (
-		(* The chat document body (becomes `contents`): an editable self_ampleforth
-	   canvas carrying provider+model as data- attributes (so they round-trip
-	   through save/load with no custom load hook) plus the three structural
-	   amplets. Counterpart of old initialChatDocumentContents:. *)
-		
-		^'<div class="self_ampleforth" contenteditable="true" data-chat-provider="' , pn , '" data-chat-model="' , mn , '" style="border: 2px solid blue; resize: horizontal; overflow: auto; overflow-wrap: break-word; width: 40em;" onkeyup="updateRawHTML()" ondragover="((e) => {e.preventDefault();})(event)"> <!-- self_ampleforth -->
-<h1>' , n , '</h1>
-<div class="ampleforth" ampletId="1" name="chatControls" contenteditable="false"> </div>
-<div class="modelMachineryGap" style="display:block; min-height:3em; padding:0.5em; margin:0.5em 0;"> </div>
-<div class="ampleforth" ampletId="2" name="thinkingOrModelPicker" contenteditable="false"> </div>
-<div class="ampleforth" ampletId="3" name="userInputEditor" contenteditable="false" style="display:block; width:100%; min-height:4em; margin-top:0.5em;"> </div>
-</div>'
-	)
-	public chatSubjectFor: doc <Document> ^<IDEChatDocumentSubject> = (
-		(* Build/cache the doc's IDEChatDocumentSubject (and its Session) on the
-	   doc's chatSubjectSlot, and return it. This is the RENDER path (called by
-	   thinkingPickerFor:/inputEditorFor: every time a chat doc's amplets render),
-	   so it must NOT retarget the current chat or touch localStorage — otherwise
-	   transcluding/rendering one chat doc would steal "current" from another live
-	   chat. Retargeting is deliberate only: makeCurrentChat: / startChat (M1). *)
-		
-		doc maxAmpletCount < 3 ifTrue: [ doc maxAmpletCount: 3 ].
-		doc chatSubjectSlot isNil ifTrue: [
-				| fh |
-				fh:: ChatFocus onDoc: doc.
-				doc chatSubjectSlot: (IDEChatDocumentSubject onChatDocument: doc
-						session: (createFreshSessionFor: doc focus: fh)
-						focus: fh)
-			].
-		^doc chatSubjectSlot
-	)
-	chatSwitchMenuActions ^<List> = (
-		(* {label. action} pairs for a "switch chat" dropdown: one per
-	   ChatDocument in Root, each navigating the IDE to that chat's full
-	   document view. The previously-open chat keeps its Session, so its
-	   conversation resumes when reselected. The action blocks reach `ide`
-	   lexically, so this is reusable from any nested presenter. *)
-		
-		^chatDocumentsInRoot collect: [:doc |
-				{doc name. [
-					
-					(* Explicit switch → make the selected chat current (render no longer
-				   retargets — M1), then navigate to its full document view. *)
-					makeCurrentChat: doc.
-					ide browsing navigateTo: (ide documents DocumentSubject onModel: doc)
-				]. }
-			]
-	)
-	chatTemplateClassBody ^<String> = (
-		(* The shared class body every chat document carries (the "template"). It
-	   holds only per-chat state slots + thin forwarders to the `…For: doc`
+	chatClassBodyForProvider: pn <String> model: mn <String> ^<String> = (
+		(* The class body every chat document carries (the "template"), with its
+	   provider pn and model mn as methods, so that they are saved with it. It
+	   holds only per-chat state slots and thin forwarders to the `…For: doc`
 	   module methods above, so the real chat logic is single-sourced here and
-	   evolves for all chats (old saved ones included). Emitted into the
-	   `classBody="…"` attribute of the document wrapper by createChatNamed:…,
-	   so it MUST contain no double-quote characters (single-quoted strings are
-	   doubled per Newspeak literal rules). `ide` resolves lexically to
-	   DocumentHolder's ide slot (= webIDE) where these per-doc classes nest. *)
+	   evolves for all chats. `ide` resolves lexically to DocumentHolder's ide
+	   slot (= webIDE) where these per-doc classes nest. *)
 		
 		^'(
 	|
@@ -1865,6 +1687,12 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 		public changesetSubjectsByIdSlot ::= nil.
 	|
 ) (
+	public chatModel = (
+		^' , (asAmpletTextLiteral: mn) , '
+	)
+	public chatProvider = (
+		^' , (asAmpletTextLiteral: pn) , '
+	)
 	public appendAssistantSection: text = (
 		ide aiSupport appendSection: text role: ''assistant'' into: self
 	)
@@ -1904,9 +1732,6 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	public pendingChangesetIds = (
 		^ide aiSupport pendingChangesetIdsFor: self
 	)
-	public prepareForLiveViewRefresh: editor = (
-		ide aiSupport invalidateChatAmpletCachesOn: editor
-	)
 	public session = (
 		^chatSubject session
 	)
@@ -1918,6 +1743,120 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	)
 ) : ()
 '
+	)
+	public chatControlsFor: doc <Document> ^<Presenter> = (
+		^ChatControlsPresenter onSubject: doc
+	)
+	chatDocNamed: chatName <String> ^<Document | UndefinedObject> = (
+		(* Exact, case-sensitive match against the Root chat documents. *)
+		
+		chatDocumentsInRoot do: [:doc | doc name = chatName ifTrue: [ ^doc ] ].
+		^nil
+	)
+	chatDocumentsInRoot ^<List[Document]> = (
+		(* Every chat document currently in Root, in Root's insertion order
+	   (roughly creation order). A chat document is a Document answering
+	   isKindOfChatDocument. Used by ChatControlsPresenter and the regular
+	   chat presenter's switcher so the two stay in sync. *)
+		
+		| docs |
+		docs:: List new.
+		Root keysAndValuesDo: [:k :v |
+				([ v isKindOfChatDocument ] on: Exception do: [:e | false ]) ifTrue: [
+						docs add: v
+					]
+			].
+		^docs
+	)
+	public chatLauncher = (
+		(* Toolbar AI-chat entry point. Navigates to the ACTIVE CHAT DOC's
+	   full document view (Ampleforth contents with chatControls,
+	   thinkingOrModelPicker, userInputEditor structural amplets, and
+	   chat turns as chatTurn:role: amplets). This is the canonical home of the
+	   chat — the chat is a first-class IDE entity that lives in Root
+	   with a name, and the toolbar is a shortcut to it.
+
+	   Distinct from ensureSharedChat, which the per-presenter brain
+	   buttons use to render an ephemeral inline ChatPresenter region.
+	   Both reach the same underlying conversation (the Session backing
+	   currentChatSubject_slot); the difference is presentation.
+
+	   Resolution order:
+	     1. If currentChatSubject_slot is an IDEChatDocumentSubject —
+	        the common case after any prior chat-doc visit or startChat
+	        — return a DocumentSubject on its document.
+	     2. Legacy fallback: if it's some other (non-doc-bound) chat
+	        subject, return it directly so the toolbar still works.
+	     3. No cached chat at all: build a setup subject. If a key is
+	        already stored, run startChat (which creates the doc and
+	        returns a DocumentSubject for it). Otherwise return the
+	        setup subject so the user can configure. *)
+		
+		| subj setup chatDocOrSetup |
+		subj:: currentChatSubject_slot.
+		subj isKindOfIDEChatDocumentSubject ifTrue: [
+				^ide documents DocumentSubject onModel: subj document
+			].
+		subj isNil ifFalse: [ ^subj ].
+		setup:: IDEChatSetupSubject onModel: AnthropicProvider.
+		setup apiKey isEmpty ifTrue: [ ^setup ].
+		chatDocOrSetup:: setup startChat.
+		chatDocOrSetup isNil ifTrue: [ ^setup ].
+		^chatDocOrSetup
+	)
+	chatMachineryMarker ^<String> = (
+		(* The amplet that begins a chat document's machinery, which stays at its end: what is added to the chat goes before it (insertInChat:into:). *)
+		
+		^'[\amplet: [thinkingOrModelPicker]\]'
+	)
+	chatModelOf: doc <Document> ^<String> = (
+		(* The chat's model, a method of its class body (chatClassBodyForProvider:model:), so that it is saved with it. *)
+		
+		^doc chatModel
+	)
+	chatProviderOf: doc <Document> ^<String> = (
+		(* The chat's provider, a method of its class body (chatClassBodyForProvider:model:), so that it is saved with it. *)
+		
+		^doc chatProvider
+	)
+	chatSourceForName: n <String> ^<String> = (
+		(* The Emmanuel source of a new chat document: its title, its controls, and its machinery (chatMachineryMarker), the thinking indicator or model picker and the input editor, before which the turns go. *)
+		
+		^'[\title: [\' , n , '\]\][\amplet: [chatControls]\]' , chatMachineryMarker , '[\amplet: [userInputEditor]\]'
+	)
+	public chatSubjectFor: doc <Document> ^<IDEChatDocumentSubject> = (
+		(* Build/cache the doc's IDEChatDocumentSubject (and its Session) on the
+	   doc's chatSubjectSlot, and return it. This is the RENDER path (called by
+	   thinkingPickerFor:/inputEditorFor: every time a chat doc's amplets render),
+	   so it must NOT retarget the current chat or touch localStorage — otherwise
+	   transcluding/rendering one chat doc would steal "current" from another live
+	   chat. Retargeting is deliberate only: makeCurrentChat: / startChat (M1). *)
+		
+		doc chatSubjectSlot isNil ifTrue: [
+				| fh |
+				fh:: ChatFocus onDoc: doc.
+				doc chatSubjectSlot: (IDEChatDocumentSubject onChatDocument: doc
+						session: (createFreshSessionFor: doc focus: fh)
+						focus: fh)
+			].
+		^doc chatSubjectSlot
+	)
+	chatSwitchMenuActions ^<List> = (
+		(* {label. action} pairs for a "switch chat" dropdown: one per
+	   ChatDocument in Root, each navigating the IDE to that chat's full
+	   document view. The previously-open chat keeps its Session, so its
+	   conversation resumes when reselected. The action blocks reach `ide`
+	   lexically, so this is reusable from any nested presenter. *)
+		
+		^chatDocumentsInRoot collect: [:doc |
+				{doc name. [
+					
+					(* Explicit switch → make the selected chat current (render no longer
+				   retargets — M1), then navigate to its full document view. *)
+					makeCurrentChat: doc.
+					ide browsing navigateTo: (ide documents DocumentSubject onModel: doc)
+				]. }
+			]
 	)
 	public chatTurnText: t <String> role: r <String> ^<Fragment> = (
 		(* The amplet value for a chatTurn:role: amplet: one chat turn as an
@@ -1999,26 +1938,23 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			]
 	)
 	createChatNamed: n <String> provider: pn <String> model: mn <String> ^<Document> = (
-		(* Create a chat as an ordinary per-document-class document (the
-	   clone-template realization): build the standard document wrapper with the
-	   chat template class body + the shell HTML, and hand it to the generic
-	   public creator. The result is a Document subclass nested in DocumentHolder
-	   — load-compatible by construction and listed like any document. Does NOT
-	   bind into a namespace; the caller binds where it wants. *)
+		(* Create a chat as an ordinary document of a class of its own: the chat
+	   template's class body (chatClassBodyForProvider:model:) and the chat's
+	   source (chatSourceForName:). Load-compatible by construction and listed
+	   like any document. Does NOT bind into a namespace; the caller binds where
+	   it wants. *)
 		
-		| wrapper |
-		wrapper:: '<div class = "ampleforthDocumentClass" name = "' , n , '" classBody = "' , chatTemplateClassBody , '"></div><div class = "ampleforthDocumentBody" edition="2">' , (chatShellInnerHTMLForName: n
-			provider: pn
-			model: mn) , '</div>'.
-		^ide documents freshDocumentWithContents: wrapper
+		^ide documents documentNamed: n asSymbol
+			source: (chatSourceForName: n)
+			classBody: (chatClassBodyForProvider: pn model: mn)
 	)
 	public createChatWithProvider: provider <Provider> ^<IDEChatSubject> = (
 		^IDEChatSubject onModel: (createSessionWithProvider: provider)
 	)
 	createDocumentTool ^<Tool> = (
 		^Tool name: 'create_document'
-			description: 'Create a new Ampleforth document at the given dotted path. The path''s parent must be an existing namespace (e.g. just "MyNotes" puts it in Root; "Foo.Bar.Notes" puts Notes in Root.Foo.Bar). The starting HTML goes in initial_contents, or equivalently in contents - the name set_document_contents uses for the same thing. If neither is present, the document is created with the default blank template. Fails if any entry already exists at that path.'
-			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Dotted path for the new document"},"initial_contents":{"type":"string","description":"The new document''s initial HTML. Optional; omit for the blank template."},"contents":{"type":"string","description":"Alias for initial_contents, so a caller that spells the field the way set_document_contents does is not silently ignored."}},"required":["name"]}'
+			description: 'Create a new Ampleforth document at the given dotted path. The path''s parent must be an existing namespace (e.g. just "MyNotes" puts it in Root; "Foo.Bar.Notes" puts Notes in Root.Foo.Bar). The starting Emmanuel source goes in initial_contents, or equivalently in contents - the name set_document_contents uses for the same thing. If neither is present, the document is created with a title and an empty paragraph. Fails if any entry already exists at that path.'
+			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Dotted path for the new document"},"initial_contents":{"type":"string","description":"The new document''s initial Emmanuel source. Optional; omit for a blank document."},"contents":{"type":"string","description":"Alias for initial_contents, so a caller that spells the field the way set_document_contents does is not silently ignored."}},"required":["name"]}'
 			handler: [:input |
 				| name pair parent leaf doc initial |
 				name:: input at: 'name'.
@@ -2032,17 +1968,15 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 				doc:: initial isNil ifTrue: [
 						ide documents freshDocumentNamed: leaf asSymbol
 					]
-					ifFalse: [
-						ide documents freshDocumentNamed: leaf asSymbol initialText: initial
-					].
+					ifFalse: [ ide documents freshDocumentNamed: leaf asSymbol source: initial ].
 				parent at: leaf asSymbol put: doc.
 				ide browsing updateCurrentDisplay.
 				'Created document ' , name
 			]
 	)
 	createFreshSessionFor: doc <Document> focus: focus <ChatFocus> ^<Session> = (
-		(* Build a Session from the chat doc's stored provider/model (read from its
-	   HTML so they round-trip through save/load). The session's tools report
+		(* Build a Session from the chat doc's stored provider/model (methods of its
+	   class body, so they round-trip through save/load). The session's tools report
 	   `focus` for current_focus — the per-chat focus shared with this doc's
 	   IDEChatDocumentSubject (M2a). Mirrors old ChatDocument>>createFreshSession.
 
@@ -2144,20 +2078,18 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	)
 	deleteAmpletTool ^<Tool> = (
 		^Tool name: 'delete_amplet'
-			description: 'Remove an amplet from a document, identified by ampletId. Destructive — describe the change to the user before calling.'
-			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"amplet_id":{"type":"string","description":"The ampletId of the amplet to delete (from list_amplets)"}},"required":["name","amplet_id"]}'
+			description: 'Remove an amplet from a document''s Emmanuel source, identified by its index (from list_amplets). Destructive — describe the change to the user before calling.'
+			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"amplet_index":{"type":"integer","description":"The index of the amplet to delete, from list_amplets (1 is the first)"}},"required":["name","amplet_index"]}'
 			handler: [:input |
-				| name aid doc container amplet parent |
+				| name doc span src |
 				name:: input at: 'name'.
-				aid:: input at: 'amplet_id'.
 				doc:: documentAt: name.
-				container:: parseAmpletContainer: doc contents.
-				amplet:: findAmpletWithId: aid in: container.
-				parent:: amplet at: 'parentNode'.
-				parent removeChild: amplet.
-				doc mutateContentsTo: (container at: 'innerHTML').
+				span:: ampletOf: doc at: (input at: 'amplet_index').
+				src:: doc contents.
+				doc mutateContentsTo: (src copyFrom: 1 to: (span at: 1) - 1) , (src copyFrom: (span at: 2)
+						to: src size).
 				ide browsing updateCurrentDisplay.
-				'Deleted amplet ' , aid , ' from ' , name
+				'Deleted amplet ' , (input at: 'amplet_index') printString , ' from ' , name
 			]
 	)
 	deleteDocumentTool ^<Tool> = (
@@ -2182,7 +2114,7 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	)
 	deleteMediaTool ^<Tool> = (
 		^Tool name: 'delete_media'
-			description: 'Remove a media entry from a document''s media registry, identified by its path. Destructive — describe the change to the user first. If the document''s HTML or any amplet expression references this path, those references will dangle.'
+			description: 'Remove a media entry from a document''s media registry, identified by its path. Destructive — describe the change to the user first. If the document''s source or any amplet expression references this path, those references will dangle.'
 			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"path":{"type":"string","description":"The media path (from list_media)"}},"required":["name","path"]}'
 			handler: [:input |
 				| name path doc reg |
@@ -2374,7 +2306,7 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	   PROPOSED the changeset, NOT the global current chat, so a proposal made
 	   during one session does not surface in whichever chat happens to be current
 	   (M2b). The same id has to surface in both presenter flavours of the chat —
-	   the doc view (amplets inserted into the chat doc HTML by
+	   the doc view (amplets inserted into the chat doc's source by
 	   IDEChatDocumentSubject>>markComplete) and the inline view (per-message-index
 	   map populated by IDEChatSubject>>markComplete and read by
 	   IDEChatPresenter>>messagesArea). Push to BOTH queues so a doc-backed chat
@@ -2412,31 +2344,6 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 					do: [:e | ide noteSwallowed: e in: 'applying an inbound bus message' ].
 				nil
 			]
-	)
-	ensureModelMachineryGap: container <Object> beforeThinking: thinking <Object> ^<Object> = (
-		(* Find the block-level gap that sits between the chat content and
-	   the model machinery, creating one in-place if the doc was
-	   built before initialChatDocumentContents: started emitting one.
-	   Returned element is used as the insertion anchor by
-	   insertTurnSection: and appendChangesetAmpletFor: so every new
-	   row lands above the gap and the model picker / input editor
-	   stay on their own line below it. *)
-		
-		| gaps gap jsDoc parent |
-		gaps:: container getElementsByClassName: 'modelMachineryGap'.
-		(gaps at: 'length') > 0 ifTrue: [ ^gaps at: 0 ].
-		jsDoc:: js global at: 'document'.
-		gap:: jsDoc createElement: 'div'.
-		gap setAttribute: 'class' to: 'modelMachineryGap'.
-		gap setAttribute: 'style'
-			to: 'display:block; min-height:3em; padding:0.5em; margin:0.5em 0;'.
-		
-		(* No contenteditable override — inherits "true" from the
-	   self_ampleforth wrapper so the user can type freeform notes
-	   between AI responses and the model machinery. *)
-		parent:: thinking at: 'parentNode'.
-		parent insertBefore: gap before: thinking.
-		^gap
 	)
 	public ensureSharedChat = (
 		(* Return whatever subject the brain-button should navigate to next:
@@ -2636,34 +2543,6 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 						ifFalse: [ name , String lf , String lf , text ].
 					toolResultText: body
 				])
-	)
-	findAmpletWithId: id <String> in: container <Object> ^<Object> = (
-		| amplets count i |
-		amplets:: container getElementsByClassName: 'ampleforth'.
-		count:: amplets at: 'length'.
-		i:: 0.
-		[ i < count ] whileTrue: [
-				| amplet thisId |
-				amplet:: amplets at: i.
-				thisId:: amplet getAttribute: 'ampletId'.
-				thisId = id ifTrue: [ ^amplet ].
-				i:: i + 1
-			].
-		Error signal: 'No amplet with ampletId="' , id , '" in this document'
-	)
-	findChatStructuralAmplet: name <String> in: container <Object> ^<Object | UndefinedObject> = (
-		| amplets count i |
-		amplets:: container getElementsByClassName: 'ampleforth'.
-		count:: amplets at: 'length'.
-		i:: 0.
-		[ i < count ] whileTrue: [
-				| amplet n |
-				amplet:: amplets at: i.
-				n:: amplet getAttribute: 'name'.
-				n = name ifTrue: [ ^amplet ].
-				i:: i + 1
-			].
-		^nil
 	)
 	findLazySlotMirrorNamed: selector <Symbol> inMixin: mixin ^<Object> = (
 		mixin lazySlots do: [:ls | ls name = selector ifTrue: [ ^ls ] ].
@@ -2887,7 +2766,7 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 	)
 	getDocumentTool ^<Tool> = (
 		^Tool name: 'get_document'
-			description: 'Get the textual contents of an IDE document (e.g. a literate/Ampleforth document stored in a namespace). Specify the document name or a dotted path to its location in the namespace tree.'
+			description: 'Get the Emmanuel source of an IDE document (an Ampleforth document stored in a namespace). Specify the document name or a dotted path to its location in the namespace tree.'
 			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path (e.g. \"MyNotes\")."}},"required":["name"]}'
 			handler: [:input |
 				| path entry |
@@ -3090,7 +2969,7 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 			]
 	)
 	initialContentsFrom: input <Alien> ^<String | UndefinedObject> = (
-		(* The starting HTML for a new document, or nil when the caller supplied
+		(* The starting source for a new document, or nil when the caller supplied
 	   none. Two spellings are accepted: initial_contents, this tool's own
 	   field, and contents, the name set_document_contents uses for the same
 	   thing. A caller that guessed the sibling's spelling used to have its
@@ -3107,6 +2986,16 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 	)
 	public inputEditorFor: doc <Document> ^<Presenter> = (
 		^ChatInputPresenter onSubject: (chatSubjectFor: doc)
+	)
+	insertInChat: chunk <String> into: doc <Document> = (
+		(* Insert chunk, Emmanuel source, into the chat document doc, just before its machinery (chatMachineryMarker). *)
+		
+		| src = doc contents. at = src indexOf: chatMachineryMarker. |
+		at = 0 ifTrue: [
+				Error signal: 'Chat document is missing its structural amplets; cannot append to it'
+			].
+		doc mutateContentsTo: (src copyFrom: 1 to: at - 1) , chunk , (src copyFrom: at
+				to: src size)
 	)
 	inspectActivationTool ^<Tool> = (
 		^Tool name: 'inspect_activation'
@@ -3189,21 +3078,6 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 	   AtomicInstallWrapper>>install:into: uses the same trick. *)
 		
 		^((ObjectMirror reflecting: builder) getSlot: #intermediate) reflectee
-	)
-	public invalidateChatAmpletCachesOn: editor = (
-		(* Relocation of old ChatDocument>>invalidateAmpletCachesOn:. Drops every
-	   cached amplet fragment/expression except the doc-identity entry so the
-	   structural amplets re-evaluate (their state lives on the chat subject). *)
-		
-		| keysToRemove <List> |
-		keysToRemove:: List new.
-		editor fragmentMapping keysAndValuesDo: [:k :v |
-				k = 'AmpleforthTargetDocument' ifFalse: [ keysToRemove add: k ]
-			].
-		keysToRemove do: [:k | editor fragmentMapping removeKey: k ].
-		keysToRemove:: List new.
-		editor expressionMapping keysAndValuesDo: [:k :v | keysToRemove add: k ].
-		keysToRemove do: [:k | editor expressionMapping removeKey: k ]
 	)
 	isBinaryMime: mime <String> ^<Boolean> = (
 		(* Known binary MIME categories we deliver as media attachments. Everything
@@ -3351,28 +3225,19 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 	)
 	listAmpletsTool ^<Tool> = (
 		^Tool name: 'list_amplets'
-			description: 'List the amplets in a document. Each amplet is reported as a fenced block: a header line "=== [INDEX] ampletId=ID ===" followed by the amplet''s Newspeak expression. The ampletId is stable within an editing session but gets renumbered when the document is reloaded from disk — do not assume ids persist across sessions.'
+			description: 'List the amplets in a document''s Emmanuel source, in order. Each amplet is reported as a fenced block: a header line "=== [INDEX] ===" followed by the amplet''s Newspeak code. The index (1 is the first) is what delete_amplet and set_amplet_expression take; it changes when amplets before it are added or removed, so list again after such a change.'
 			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"}},"required":["name"]}'
 			handler: [:input |
-				| name doc container amplets count i result |
+				| name doc spans result |
 				name:: input at: 'name'.
 				doc:: documentAt: name.
-				container:: parseAmpletContainer: doc contents.
-				amplets:: container getElementsByClassName: 'ampleforth'.
-				count:: amplets at: 'length'.
-				count = 0 ifTrue: [ 'No amplets in ' , name ]
+				spans:: doc ampletSpans.
+				spans isEmpty ifTrue: [ 'No amplets in ' , name ]
 					ifFalse: [
-						result:: 'Amplets in ' , name , ' (' , count printString , '):\n'.
-						i:: 0.
-						[ i < count ] whileTrue: [
-								| amplet aid expr |
-								amplet:: amplets at: i.
-								aid:: amplet getAttribute: 'ampletId'.
-								aid isNil ifTrue: [ aid:: '?' ].
-								expr:: amplet getAttribute: 'name'.
-								expr isNil ifTrue: [ expr:: '' ].
-								result:: result , '=== [' , i printString , '] ampletId=' , aid , ' ===\n' , expr , '\n'.
-								i:: i + 1
+						result:: 'Amplets in ' , name , ' (' , spans size printString , '):\n'.
+						1 to: spans size
+							do: [:i |
+								result:: result , '=== [' , i printString , '] ===\n' , ((spans at: i) at: 3) , '\n'
 							].
 						result
 					]
@@ -3810,36 +3675,33 @@ Namespace protocol: at:, at:put:, at:ifAbsent:, keys, keysAndValuesDo:, includes
 
 # Ampleforth documents
 
-An Ampleforth document is a live HTML document that mixes prose with embedded live Hopscotch widgets. Documents are first-class IDE entities, stored in the namespace as instances of Document subclasses (one class per named document, nested in the IDE''s documentHolder).
+An Ampleforth document is a live document that mixes prose with embedded live Hopscotch widgets. Its content is an Emmanuel source: a markup language whose markup is enclosed in [\ and \]. Documents are first-class IDE entities, stored in the namespace as instances of Document subclasses (one class per named document, nested in the IDE''s documentHolder); the class body is the document''s code.
 
 Document slots:
 - name <String>
-- contents <String>                      the HTML text.
+- contents <String>                      the Emmanuel source.
 - mediaRegistry <Map[String, Blob]>      embedded media (images, audio, video).
 
-Document inherits from ProgrammingPresenter, so all Hopscotch fragment builders are available (label:, link:, button:, column:, row:, holder:, image:, textDisplay:, ...). This is so amplet expressions evaluated against a Document can use those builders directly.
+The get_document tool returns the document''s source. Before writing Emmanuel, read an existing document''s source with get_document and follow its forms. The common ones:
 
-The get_document tool returns the document''s contents (HTML).
+  [\title: [\The Title\]\]
+  [\paragraph\]Some text, with [\emphasis\]emphasis[\endEmphasis\] and [\strong\]strong[\endStrong\] runs.[\endParagraph\]
+  [\section: [\A Heading\]\] ... [\endSection\]
+  [\amplet: [code]\]
 
 # Amplets
 
-An amplet is a placeholder inside a document''s HTML:
+An amplet is Newspeak code in a document''s source, [\amplet: [code]\], whose value, a Hopscotch Fragment, is shown in its place. The code runs in the scope of the host Document instance.
 
-  <div class="ampleforth" ampletId="..." name="EXPR" contenteditable="false"> ... </div>
-
-The "name" attribute is a Newspeak expression. When the document renders, each amplet''s expression is evaluated as a message send against the host Document instance; the resulting Fragment replaces the placeholder.
-
-Because Document inherits from ProgrammingPresenter, amplet expressions can call fragment builders directly, e.g.:
+Document inherits FragmentFactory, so amplet code can call fragment builders directly, e.g.:
 
 - label: ''Hello''
 - button: ''Run'' action: [doSomething]
-- inspect: anObject
 - evaluate: ''someExpression''
 - column: { ... }   row: { ... }
+- classPresenter: #SomeClass    transclude: ''AnotherDocument''
 
 Document also offers addMethodFromSource:, addClassFromSource:, addLazySlotFromSource:, so an amplet can extend its host document''s API mid-document. Document''s doesNotUnderstand: looks up unknown names in Root, so amplets can reach top-level entities directly.
-
-Amplet evaluation is incremental: if an amplet''s expression text hasn''t changed since the last render (tracked by ampletId), the existing fragment is reused — important for preserving UI state.
 
 # Style guidelines
 
@@ -3868,16 +3730,16 @@ Each entry names the tool, then its input fields in braces; a field marked ? is 
 - list_class_members  {class_name}  Structured listing with access modifiers, both sides.
 - get_member_source   {class_name, selector, side?}  Source of a method or a lazy slot. Set side: "class" for class-side; default is instance.
 - senders_of, implementors_of    {selector}  Cross-cutting selector lookups across the system.
-- get_document        {name}  HTML contents of a Document, by name or dotted path.
-- create_document     {name, initial_contents?}  Create a new Document at the given dotted path (parent must be a namespace). initial_contents is the starting HTML; contents is accepted as an alias for it. Omit both for a blank document.
-- set_document_contents  {name, contents}  Replace an existing Document''s HTML contents. Destructive — describe the change to the user before calling.
+- get_document        {name}  The Emmanuel source of a Document, by name or dotted path.
+- create_document     {name, initial_contents?}  Create a new Document at the given dotted path (parent must be a namespace). initial_contents is the starting Emmanuel source; contents is accepted as an alias for it. Omit both for a blank document.
+- set_document_contents  {name, contents}  Replace an existing Document''s Emmanuel source. Destructive — describe the change to the user before calling.
 - delete_document     {name}  Remove a Document from its namespace. Destructive.
-- list_amplets        {name}  List the amplets in a document. Each entry: index, ampletId, and the Newspeak expression. Use this before targeting an amplet by id. ampletIds are session-stable but get renumbered on reload, so don''t cache them across sessions.
-- add_amplet          {name, expression}  Append a new amplet to a document with a given expression. Allocates a fresh ampletId. Destructive (changes the document HTML) — describe the change first. v1 only appends at the end; finer placement will come later.
-- set_amplet_expression  {name, amplet_id, expression}  Change an existing amplet''s Newspeak expression by ampletId. Destructive — describe first.
-- delete_amplet       {name, amplet_id}  Remove an amplet by ampletId. Destructive — describe first.
+- list_amplets        {name}  List the amplets in a document''s source, numbered from 1 in order, each with its Newspeak code. Use this before targeting an amplet by index; list again after adding or removing one, since the indices after it change.
+- add_amplet          {name, expression}  Append a new amplet to a document''s source (in a chat document, before the chat''s controls). Destructive — describe the change first. To place an amplet elsewhere, edit the source with set_document_contents.
+- set_amplet_expression  {name, amplet_index, expression}  Change an existing amplet''s Newspeak code, by index. Destructive — describe first.
+- delete_amplet       {name, amplet_index}  Remove an amplet, by index. Destructive — describe first.
 - list_media          {name}  List media entries (images, audio, video) attached to a document: path, MIME type, size.
-- delete_media        {name, path}  Remove a media entry from a document''s mediaRegistry by path. Destructive — if the document HTML or an amplet references the path, those references will dangle. Check refs first.
+- delete_media        {name, path}  Remove a media entry from a document''s mediaRegistry by path. Destructive — if the document''s source or an amplet references the path, those references will dangle. Check refs first.
 - current_focus       {}  What the user is currently asking about — set when the user opens the chat from a presenter or otherwise signals focus. Call this FIRST when the user says "this", "here", "the current method", refers to a member without naming its class, or otherwise speaks deictically. If the focus is "(no focus set)", ask the user or use other tools.
 - local_fetch         {url}  Fetch any URL and return its text body. This is the DEFAULT web-fetch tool: it runs on the user''s own machine and network at no cost. Use it when you need the authoritative definition of a Newspeak construct. The published reference material is:
                         - Newspeak Language Specification (grammar in EBNF + prose):
@@ -4100,13 +3962,6 @@ When the user asks about an entity in their system, use the IDE tools to look it
 				i:: i + 1
 			].
 		^{current. leaf. }
-	)
-	parseAmpletContainer: html <String> ^<Object> = (
-		| jsDoc div |
-		jsDoc:: js global at: 'document'.
-		div:: jsDoc createElement: 'div'.
-		div at: 'innerHTML' put: html.
-		^div
 	)
 	patchEnclosingOf: childClassBuilder withParent: parentClassBuilder = (
 		(* When we navigate DOWN from a top-level builder into
@@ -4905,20 +4760,18 @@ The Tester instance is captured for subsequent calls to get_test_results, run_fa
 	)
 	setAmpletExpressionTool ^<Tool> = (
 		^Tool name: 'set_amplet_expression'
-			description: 'Change the Newspeak expression of an existing amplet, identified by ampletId. Destructive — describe the change to the user before calling.'
-			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"amplet_id":{"type":"string","description":"The ampletId of the amplet to modify (from list_amplets)"},"expression":{"type":"string","description":"New Newspeak expression for the name attribute"}},"required":["name","amplet_id","expression"]}'
+			description: 'Change the Newspeak code of an existing amplet in a document''s Emmanuel source, identified by its index (from list_amplets). Destructive — describe the change to the user before calling.'
+			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"amplet_index":{"type":"integer","description":"The index of the amplet to change, from list_amplets (1 is the first)"},"expression":{"type":"string","description":"The amplet''s new Newspeak code"}},"required":["name","amplet_index","expression"]}'
 			handler: [:input |
-				| name aid expr doc container amplet |
+				| name doc span src |
 				name:: input at: 'name'.
-				aid:: input at: 'amplet_id'.
-				expr:: input at: 'expression'.
 				doc:: documentAt: name.
-				container:: parseAmpletContainer: doc contents.
-				amplet:: findAmpletWithId: aid in: container.
-				amplet setAttribute: 'name' to: expr.
-				doc mutateContentsTo: (container at: 'innerHTML').
+				span:: ampletOf: doc at: (input at: 'amplet_index').
+				src:: doc contents.
+				doc mutateContentsTo: (src copyFrom: 1 to: (span at: 1) - 1) , (doc ampletMarkupFor: (input at: 'expression')) , (src copyFrom: (span at: 2)
+						to: src size).
 				ide browsing updateCurrentDisplay.
-				'Updated amplet ' , aid , ' in ' , name
+				'Updated amplet ' , (input at: 'amplet_index') printString , ' in ' , name
 			]
 	)
 	public setClassFocusOn: cdm = (
@@ -4945,8 +4798,8 @@ The Tester instance is captured for subsequent calls to get_test_results, run_fa
 	)
 	setDocumentContentsTool ^<Tool> = (
 		^Tool name: 'set_document_contents'
-			description: 'Replace the HTML contents of an existing Ampleforth document. The previous contents are lost — describe the change to the user before calling. Use get_document first if you need to know the current state.'
-			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"contents":{"type":"string","description":"New HTML contents"}},"required":["name","contents"]}'
+			description: 'Replace the Emmanuel source of an existing Ampleforth document. The previous source is lost — describe the change to the user before calling. Use get_document first if you need to know the current state.'
+			inputSchema: '{"type":"object","properties":{"name":{"type":"string","description":"Document name or dotted path"},"contents":{"type":"string","description":"The new Emmanuel source"}},"required":["name","contents"]}'
 			handler: [:input |
 				| name doc |
 				name:: input at: 'name'.

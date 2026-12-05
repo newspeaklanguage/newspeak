@@ -45,12 +45,13 @@ live editor; and the document toolbar's commands, as edits of the source. *)
 			private live
 			private rawView
 			
-			(* The live editor this presenter shows: its window's (editor). *)
+			(* The live editor this presenter shows (editor): its own, or the one of
+the generation it took over. *)
 			private liveEditorSlot ::= nil.
 			
 			(* This presenter's outlet on the document's contentsChanged duct, so
-that a change made elsewhere (a tool, a chat, another editor) is shown in the
-raw view; the document brings the live view up to date itself. *)
+that a change made elsewhere (a tool, a chat, another presentation of the
+document) is shown in both its views. *)
 			private contentsOutlet ::= nil.
 			
 			(* Set when a newer generation adopts this presenter's DOM: a retired
@@ -67,7 +68,7 @@ say why nothing changed. *)
 			r isNil ifTrue: [ ^window alert: why ].
 			src:: r at: 1.
 			src = subject document contents ifTrue: [ ^self ].
-			subject document sourceFromRawView: src from: self.
+			takeSource: src.
 			cm text: src origin: 'liveview'.
 			editor showSourceOffset: (r at: 2)
 		)
@@ -97,7 +98,10 @@ which CodeMirror counts in. *)
 			detachContentsOutlet.
 			contentsOutlet:: doc contentsChanged => [:packet |
 				(retired or: [ (packet at: 2) == self ]) ifFalse: [
-						[ cm text: doc contents ] on: Exception
+						[
+							showInLiveEditor: doc contents.
+							cm text: doc contents
+						] on: Exception
 							do: [:e |
 								ide noteSwallowed: e in: 'updating an Emmanuel raw view'.
 								nil
@@ -120,16 +124,12 @@ out when both raw views were open. *)
 				at: 'flex' put: 'none'.
 			cm changeResponse: [:ed :event |
 					| incoming = ed textBeingAccepted. |
-					incoming = doc contents ifFalse: [
-							doc sourceFromRawView: incoming from: self
-						].
+					incoming = doc contents ifFalse: [ takeSource: incoming ].
 					nil
 				];
 				acceptResponse: [:ed :event |
 						| incoming = ed textBeingAccepted. |
-						incoming = doc contents ifFalse: [
-								doc sourceFromRawView: incoming from: self
-							].
+						incoming = doc contents ifFalse: [ takeSource: incoming ].
 						nil
 					].
 			
@@ -157,11 +157,16 @@ bounded. *)
 			contentsOutlet:: nil
 		)
 		editor = (
-			(* The live editor of this presenter's window (Document>>liveEditorFor:), the same for every generation of presenter there. *)
+			(* The live editor this presenter shows: a new one (Document>>newLiveEditor), unless this presenter took over its predecessor's (updateVisualsFromSameKind:). *)
 			
 			liveEditorSlot isNil ifTrue: [
-					liveEditorSlot:: subject document liveEditorFor: windowOrNil
+					liveEditorSlot:: subject document newLiveEditor
 				].
+			^liveEditorSlot
+		)
+		public heldLiveEditor = (
+			(* The live editor this presenter shows, or nil if it has made none: what a newer generation takes over. *)
+			
 			^liveEditorSlot
 		)
 		public isFollowing = (
@@ -207,7 +212,6 @@ there for a moment; on a jump, put the raw view's cursor there. *)
 				with: 900
 		)
 		public noticeExposure = (
-			reclaimLiveEditor.
 			wireSync.
 			super noticeExposure
 		)
@@ -228,19 +232,6 @@ following. *)
 				]
 				ifFalse: [ pos:: cmi getCursor ].
 			^codePointIndexOf: (cmi indexFromPos: pos)
-		)
-		reclaimLiveEditor = (
-			(* The document has one live editor, which all its editor presenters
-show, and a visual is in one place at a time: another presentation of the
-document (a viewer that transcludes it, say) may have taken it since this
-one was made. When this one is shown or updated, it takes the live editor
-back, or its live view would be empty. *)
-			
-			| ed = editor. |
-			(live isNil or: [ live hasVisual not ]) ifTrue: [ ^self ].
-			(ed hasVisual and: [ live visual contains: ed visual ]) ifTrue: [ ^self ].
-			ed parent: live.
-			live visual appendChild: ed visual
 		)
 		public referenceMenuItems = (
 			(* A Reference menu's items: each labelled block of the document,
@@ -364,7 +355,7 @@ with its heading selected for typing over. *)
 			
 			| src = editor sourceWithPage: p. |
 			src isNil ifTrue: [ ^self ].
-			subject document sourceFromRawView: src from: self.
+			takeSource: src.
 			cm text: src origin: 'liveview'
 		)
 		public respondToShowIt = (
@@ -380,6 +371,14 @@ with its heading selected for typing over. *)
 		)
 		public respondToUnderline = (
 			editor styleSelection: 'underline'
+		)
+		showInLiveEditor: src = (
+			(* Bring the live editor, if this presenter has made it, to the source src, unless it holds it already. *)
+			
+			liveEditorSlot isNil ifTrue: [ ^self ].
+			liveEditorSlot session sourceString = src ifFalse: [
+					liveEditorSlot source: src
+				]
 		)
 		showInRawView: k jump: jump = (
 			(* Show the offset k of the source in the raw view: on a jump, opening
@@ -429,6 +428,12 @@ the other. *)
 			k:: ed sourceOffsetAtX: (ev at: #clientX) y: (ev at: #clientY).
 			k isNil ifFalse: [ showInRawView: k jump: true ]
 		)
+		takeSource: src = (
+			(* Make src, written in the raw view or by a command of this presenter, the document's source, and show it in the live view; the document's other presentations are told of it. *)
+			
+			subject document sourceFromRawView: src from: self.
+			showInLiveEditor: src
+		)
 		public toggleFollowing = (
 			(* Follow the caret between the views, or stop; following opens the
 raw view. *)
@@ -440,14 +445,16 @@ raw view. *)
 			rawView toggle
 		)
 		updateVisualsFromSameKind: oldPresenter = (
-			(* A newer generation is adopting the old one's DOM: retire the old one
-and detach its contentsChanged outlet, so that only the live generation
-updates. *)
+			(* A newer generation is adopting the old one's DOM: it takes over the
+old one's live editor (its caret, its amplets' results), before it makes its
+definition, which shows it; and it retires the old one and detaches its
+contentsChanged outlet, so that only the live generation updates. *)
 			
-			| result = super updateVisualsFromSameKind: oldPresenter. |
+			| result |
+			liveEditorSlot isNil ifTrue: [ liveEditorSlot:: oldPresenter heldLiveEditor ].
+			result:: super updateVisualsFromSameKind: oldPresenter.
 			oldPresenter retired: true.
 			oldPresenter detachContentsOutlet.
-			reclaimLiveEditor.
 			^result
 		)
 		utf16IndexOf: k = (
@@ -469,11 +476,6 @@ opens) is not told of its exposure. *)
 			made ifTrue: [ wireSync ].
 			^v
 		)
-		windowOrNil = (
-			(* The window this presenter is shown in, or nil while it is in none. *)
-			
-			^[ shell ] on: Exception do: [:e | nil ]
-		)
 		wired: liveEditor = (
 			(* The live editor, its changes copied to the document and the raw view;
 this presenter syncs it with the raw view. *)
@@ -490,7 +492,7 @@ this presenter syncs it with the raw view. *)
 			(* Listen, once for each element this presenter's view is in, for the
 events of the sync between the views. The generations of presenters that
 adopt the element come and go; the listeners act through the presenter that
-shows the document's live editor now, when the element holds it. *)
+shows this presentation's live editor now, when the element holds it. *)
 			
 			| v ed handler |
 			hasVisual ifFalse: [ ^self ].

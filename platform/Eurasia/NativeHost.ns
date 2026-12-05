@@ -1,0 +1,444 @@
+Newspeak3
+'Root'
+class NativeHost usingPlatform: p = (
+	(* Host services on the native host (Eastasia), as Host is on the web (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1, N3; services topic by topic). Secrets are kept in the macOS Keychain and settings in the image, attenuated as Host's are: a consumer is handed those under its own prefix. The web's other services are not given natively yet, and say so rather than fail: no fetcher or performer (the network, N3 later), no git (real git repositories, later), no bus. *)
+	
+	|
+		private js = p js.
+		private Map = p collections Map.
+		private List = p collections List.
+		private Promise = p actors Promise.
+	|
+) (
+	lazy public draftsRepository = (* The IDE's drafts repository: a real git repository in newspeak-ide-drafts in the current working directory (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1: the drafts repository defaults to the current working directory; a directory of its own there, so that a repository the user works in is never written to). *) DraftsRepo on: (gitRepositoryAt: fileManagerCurrentDirectory , '/newspeak-ide-drafts').
+	lazy private global = (* A host object: lazy, so that it is looked up at run time, not at genesis; with Security's declarations (the Keychain's) loaded. *) js global framework: 'Security';
+		yourself.
+	lazy private settingsStore = (* Every consumer's settings, by full name (prefix , key): objects in the image, kept by saving it; there is no other store natively. *) Map new.
+	public class DraftsRepo on: repository <GitRepository> = (
+		(* The IDE's drafts repository (git behind local undo: each Accept a commit) in a real git repository, with the part of VCSIsomorphicGitBackendProvider's DraftsRepo protocol that records Accepts (divergesFromHEAD:newFiles:, hasSubtree:, stageSubtreeReplacements:newFiles:, commit:), answering Newspeak promises where that answers JavaScript ones. Its working tree is kept equal to HEAD (what is staged is committed), so it compares with the working tree rather than reading HEAD's blobs. And the part Browsing's history views read (cachedHistoryOf:, cachedMemberSourceAt:in:, historyOf:, memberSourceAt:in:, isReadyForHistory, invalidateHistoryCache, name), answering at once. Not yet: history (the whole log), readBlobAt:in:, snapshotAt:, recordSnapshot:, which nothing in the IDE uses on drafts. *)
+		
+		|
+			private repo <GitRepository> = repository.
+			private initialized <Boolean> ::= false.
+		|
+	) (
+		public cachedHistoryOf: path <String> ^<List[Map]> = (
+			(* The commits that touched the file path, newest first, each as isomorphic-git's log entry is shaped (oid; commit message; commit author timestamp, in seconds), so that Browsing's history views read them alike. Git answers at once, so this is never a miss (nil): the views' asynchronous fallback (historyOf:) is not needed natively. *)
+			
+			| entries |
+			ensureInitialized.
+			entries:: List new.
+			hasHEAD ifFalse: [ ^entries ].
+			(split: (repo git: {'log'. '--format=%H%x1f%at%x1f%B%x1e'. '--'. path. })
+				on: (String fromRunes: {30. })) do: [:record |
+					| fields entry commit author |
+					fields:: split: (withoutLeadingLineEnd: record)
+						on: (String fromRunes: {31. }).
+					fields size = 3 ifTrue: [
+							entry:: Map new.
+							entry at: 'oid' put: (fields at: 1).
+							commit:: Map new.
+							commit at: 'message' put: (withoutLineEnd: (fields at: 3)).
+							author:: Map new.
+							author at: 'timestamp' put: (integerFrom: (fields at: 2)).
+							commit at: 'author' put: author.
+							entry at: 'commit' put: commit.
+							entries add: entry
+						]
+				].
+			^entries
+		)
+		public cachedMemberSourceAt: path <String> in: sha <String> ^<String> = (
+			(* The file path as it was at the commit sha (empty if it was not there): at once, as cachedHistoryOf:. *)
+			
+			| outcome |
+			ensureInitialized.
+			outcome:: repo run: {'show'. sha , ':' , path. }.
+			0 = (outcome at: 1) ifFalse: [ ^'' ].
+			^outcome at: 2
+		)
+		public commit: message <String> ^<Promise[String]> = (
+			(* Commit what is staged (even nothing, as isomorphic-git does), as IDE Drafts; the new commit's SHA. *)
+			
+			ensureInitialized.
+			repo git: {'-c'. 'user.name=IDE Drafts'. '-c'. 'user.email=drafts@newspeak.local'. 'commit'. '-q'. '--allow-empty'. '--allow-empty-message'. '-m'. message. }.
+			^Promise fulfilled: (withoutLineEnd: (repo git: {'rev-parse'. 'HEAD'. }))
+		)
+		diffOf: prefixes <Array[String]> ^<Map[String, List[String]]> = (
+			(* What is staged under prefixes, against HEAD (against nothing, before the first commit): added, modified and removed paths. Read line by line, unquoted (paths here have no line breaks): output with NULs (-z) does not survive the trip to a String. *)
+			
+			| diff tab |
+			diff:: Map new.
+			diff at: 'added' put: List new.
+			diff at: 'modified' put: List new.
+			diff at: 'removed' put: List new.
+			tab:: String fromRunes: {9. }.
+			(split: (repo git: {'-c'. 'core.quotePath=false'. 'diff'. '--cached'. '--name-status'. '--no-renames'. '--'. } , prefixes)
+				on: (String fromRunes: {10. })) do: [:line |
+					| t status path |
+					t:: line indexOf: tab.
+					t > 0 ifTrue: [
+							status:: line copyFrom: 1 to: t - 1.
+							path:: line copyFrom: t + 1 to: line size.
+							status = 'A' ifTrue: [ (diff at: 'added') add: path ].
+							status = 'M' ifTrue: [ (diff at: 'modified') add: path ].
+							status = 'D' ifTrue: [ (diff at: 'removed') add: path ]
+						]
+				].
+			^diff
+		)
+		public divergesFromHEAD: prefix <String> newFiles: files <Map[String, String]> ^<Promise[Boolean]> = (
+			(* Whether HEAD's tree under prefix differs from files, in its paths or contents (true if there is no HEAD yet and files is not empty). Read-only. *)
+			
+			| present |
+			ensureInitialized.
+			hasHEAD ifFalse: [ ^Promise fulfilled: files isEmpty not ].
+			(repo git: {'status'. '--porcelain'. '--'. prefix. }) isEmpty ifFalse: [
+					^Promise fulfilled: true
+				].
+			present:: repo filesUnder: prefix.
+			present size = files size ifFalse: [ ^Promise fulfilled: true ].
+			present do: [:f |
+					(files at: f ifAbsent: [ ^Promise fulfilled: true ]) = (repo readFile: f) ifFalse: [
+							^Promise fulfilled: true
+						]
+				].
+			^Promise fulfilled: false
+		)
+		ensureInitialized = (
+			initialized ifTrue: [ ^self ].
+			repo initialize.
+			initialized:: true
+		)
+		hasHEAD ^<Boolean> = (
+			^repo succeeds: {'rev-parse'. '--verify'. '-q'. 'HEAD'. }
+		)
+		public hasSubtree: subdir <String> ^<Promise[Boolean]> = (
+			(* Whether the working tree has anything under subdir. *)
+			
+			ensureInitialized.
+			^Promise fulfilled: (repo filesUnder: subdir) isEmpty not
+		)
+		public historyOf: path <String> ^<Promise[List[Map]]> = (
+			^Promise fulfilled: (cachedHistoryOf: path)
+		)
+		integerFrom: digits <String> ^<Integer> = (
+			(* The decimal digits as an Integer (the kernels do not agree on String>>asInteger). *)
+			
+			| n |
+			n:: 0.
+			1 to: digits size
+				do: [:i |
+					| b = digits at: i. |
+					(b >= 48 and: [ b <= 57 ]) ifTrue: [ n:: n * 10 + (b - 48) ]
+				].
+			^n
+		)
+		public invalidateHistoryCache = (
+			(* Nothing is cached: each history is read from git when it is asked for. *)
+			
+		)
+		public isReadyForHistory ^<Boolean> = (
+			^true
+		)
+		public memberSourceAt: path <String> in: sha <String> ^<Promise[String]> = (
+			^Promise fulfilled: (cachedMemberSourceAt: path in: sha)
+		)
+		public name ^<Symbol> = (
+			(* As isomorphic-git's DraftsRepo's. *)
+			
+			^#drafts
+		)
+		split: s <String> on: separator <String> ^<List[String]> = (
+			| result start end |
+			result:: List new.
+			start:: 1.
+			[
+				end:: s indexOf: separator startingAt: start.
+				end = 0
+			] whileFalse: [
+					result add: (s copyFrom: start to: end - 1).
+					start:: end + 1
+				].
+			start <= s size ifTrue: [ result add: (s copyFrom: start to: s size) ].
+			^result
+		)
+		public stageSubtreeReplacements: prefixes <Array[String]> newFiles: files <Map[String, String]> ^<Promise[Map[String, List[String]]]> = (
+			(* Make the working tree under each of prefixes exactly files (written, and those not among them removed), stage it, and answer what changed against HEAD: a Map of added, modified and removed paths (content-identical rewrites do not appear). *)
+			
+			ensureInitialized.
+			prefixes do: [:prefix |
+					(repo filesUnder: prefix) do: [:f |
+							(files includesKey: f) ifFalse: [ repo removeFile: f ]
+						]
+				].
+			files keysAndValuesDo: [:f :contents | repo writeFile: f contents: contents ].
+			repo git: {'add'. '-A'. '--'. } , prefixes.
+			^Promise fulfilled: (diffOf: prefixes)
+		)
+		withoutLeadingLineEnd: s <String> ^<String> = (
+			^(s startsWith: (String fromRunes: {10. })) ifTrue: [
+					s copyFrom: 2 to: s size
+				]
+				ifFalse: [ s ]
+		)
+		withoutLineEnd: s <String> ^<String> = (
+			^(s endsWith: (String fromRunes: {10. })) ifTrue: [
+					s copyFrom: 1 to: s size - 1
+				]
+				ifFalse: [ s ]
+		)
+	) : ()
+	public class GitRepository at: dir <String> = (
+		(* A git repository in the directory dir, and nothing outside it (an attenuated capability, as the host's others): real git (/usr/bin/git) run there, and files read, written and removed under it, by paths relative to it that may not climb out of it. Git is run synchronously (NSTask), for short operations. *)
+		
+		|
+			public path <String> = dir.
+		|
+	) (
+		absolute: relative <String> ^<String> = (
+			((relative startsWith: '/') or: [
+					relative = '..' or: [
+							(relative startsWith: '../') or: [
+									(relative indexOf: '/../') > 0 or: [ relative endsWith: '/..' ]
+								]
+						]
+				]) ifTrue: [ Error signal: 'Not a path within the repository: ' , relative ].
+			^path , '/' , relative
+		)
+		dataOf: s <String> = (
+			^(global at: 'NSData') dataWithBytes: s length: s size
+		)
+		public exists: relative <String> ^<Boolean> = (
+			^fileManager fileExistsAtPath: (absolute: relative)
+		)
+		fileManager = (
+			^(global at: 'NSFileManager') defaultManager
+		)
+		public filesUnder: relative <String> ^<List[String]> = (
+			(* The files (not directories) under the directory relative, by their paths relative to the repository, outside .git; empty if there is no such directory. *)
+			
+			| base subpaths result |
+			base:: absolute: relative.
+			result:: List new.
+			subpaths:: fileManager subpathsAtPath: base.
+			subpaths isNil ifTrue: [ ^result ].
+			0 to: subpaths count - 1
+				do: [:i |
+					| sub full |
+					sub:: subpaths objectAtIndex: i.
+					full:: (relative endsWith: '/') ifTrue: [ relative , sub ]
+						ifFalse: [ relative , '/' , sub ].
+					((sub startsWith: '.git') or: [ isDirectory: full ]) ifFalse: [
+							result add: full
+						]
+				].
+			^result
+		)
+		public git: arguments <Array[String]> ^<String> = (
+			(* Run git with arguments in the repository; its output. A failure is signalled with what git said. *)
+			
+			| outcome |
+			outcome:: run: arguments.
+			0 = (outcome at: 1) ifFalse: [
+					Error signal: 'git ' , (arguments at: 1) , ' failed (' , (outcome at: 1) printString , '): ' , (outcome at: 3)
+				].
+			^outcome at: 2
+		)
+		public initialize = (
+			(* Make the directory, with any it is in, and a repository in it if there is none. *)
+			
+			fileManager createDirectoryAtPath: path
+				withIntermediateDirectories: true
+				attributes: nil
+				error: nil.
+			(exists: '.git') ifFalse: [ git: {'init'. '-q'. '-b'. 'main'. } ]
+		)
+		isDirectory: relative <String> ^<Boolean> = (
+			| flag |
+			flag:: global allocate: 'c' count: 1.
+			(fileManager fileExistsAtPath: (absolute: relative) isDirectory: flag) ifFalse: [
+					^false
+				].
+			^(0 = (flag at: 0)) not
+		)
+		lastSlashIn: s <String> ^<Integer> = (
+			s size to: 1 by: -1 do: [:i | 47 = (s at: i) ifTrue: [ ^i ] ].
+			^0
+		)
+		public readFile: relative <String> ^<String | UndefinedObject> = (
+			| data |
+			data:: (global at: 'NSData') dataWithContentsOfFile: (absolute: relative).
+			data isNil ifTrue: [ ^nil ].
+			^(global at: 'NSString') alloc initWithData: data encoding: 4
+		)
+		public removeFile: relative <String> = (
+			fileManager removeItemAtPath: (absolute: relative) error: nil
+		)
+		public run: arguments <Array[String]> ^<{Integer. String. String}> = (
+			(* Run git; its status, output and error output. *)
+			
+			| task args out err output errors |
+			task:: (global at: 'NSTask') new.
+			task setLaunchPath: '/usr/bin/git'.
+			args:: (global at: 'NSMutableArray') array.
+			arguments do: [:a | args addObject: a ].
+			task setArguments: args.
+			task setCurrentDirectoryPath: path.
+			out:: (global at: 'NSPipe') pipe.
+			err:: (global at: 'NSPipe') pipe.
+			task setStandardOutput: out.
+			task setStandardError: err.
+			task launch.
+			output:: textOf: out fileHandleForReading readDataToEndOfFile.
+			errors:: textOf: err fileHandleForReading readDataToEndOfFile.
+			task waitUntilExit.
+			^{task terminationStatus. output. errors. }
+		)
+		public succeeds: arguments <Array[String]> ^<Boolean> = (
+			(* Whether git with arguments succeeds (exits with status 0). *)
+			
+			^0 = ((run: arguments) at: 1)
+		)
+		textOf: data = (
+			| s |
+			s:: (global at: 'NSString') alloc initWithData: data encoding: 4.
+			^s isNil ifTrue: [ '' ] ifFalse: [ s ]
+		)
+		public writeFile: relative <String> contents: s <String> = (
+			(* Write s to the file relative, making the directories it is in. *)
+			
+			| full slash |
+			full:: absolute: relative.
+			slash:: lastSlashIn: full.
+			fileManager createDirectoryAtPath: (full copyFrom: 1 to: slash - 1)
+				withIntermediateDirectories: true
+				attributes: nil
+				error: nil.
+			((dataOf: s) writeToFile: full atomically: true) ifFalse: [
+					Error signal: 'Could not write ' , relative
+				]
+		)
+	) : ()
+	public class Secrets prefix: q <String> = (
+		(* The secrets under prefix, kept in the login Keychain as generic passwords of the service Newspeak, each under the account prefix , key: Keychain Access shows them there. A missing secret is nil; a Keychain failure is signalled with its status (never the secret). *)
+		
+		|
+			private prefix <String> = q.
+		|
+	) (
+		public at: key <String> ^<String | UndefinedObject> = (
+			| query out status |
+			query:: queryFor: key.
+			query setObject: (global at: 'kCFBooleanTrue')
+				forKey: (global at: 'kSecReturnData').
+			query setObject: (global at: 'kSecMatchLimitOne')
+				forKey: (global at: 'kSecMatchLimit').
+			out:: global allocate: '@' count: 1.
+			status:: (global at: 'SecItemCopyMatching') callWithArguments: {query. out. }.
+			status = itemNotFound ifTrue: [ ^nil ].
+			check: status doing: 'reading'.
+			^(global at: 'NSString') alloc initWithData: (out at: 0) encoding: utf8
+		)
+		public at: key <String> put: secret <String> = (
+			| item |
+			removeKey: key.
+			item:: queryFor: key.
+			item setObject: ((global at: 'NSData') dataWithBytes: secret
+					length: secret size)
+				forKey: (global at: 'kSecValueData').
+			check: ((global at: 'SecItemAdd') callWithArguments: {item. nil. })
+				doing: 'saving'
+		)
+		check: status <Integer> doing: what <String> = (
+			status = 0 ifFalse: [
+					Error signal: 'The Keychain failed ' , what , ' a secret (status ' , status printString , ')'
+				]
+		)
+		itemNotFound ^<Integer> = (
+			(* errSecItemNotFound. *)
+			
+			^-25300
+		)
+		queryFor: key <String> = (
+			| query |
+			query:: (global at: 'NSMutableDictionary') dictionary.
+			query setObject: (global at: 'kSecClassGenericPassword')
+				forKey: (global at: 'kSecClass').
+			query setObject: 'Newspeak' forKey: (global at: 'kSecAttrService').
+			query setObject: prefix , key forKey: (global at: 'kSecAttrAccount').
+			^query
+		)
+		public removeKey: key <String> = (
+			| status |
+			status:: (global at: 'SecItemDelete') callWithArguments: {queryFor: key. }.
+			status = itemNotFound ifTrue: [ ^self ].
+			check: status doing: 'removing'
+		)
+		utf8 ^<Integer> = (
+			(* NSUTF8StringEncoding. *)
+			
+			^4
+		)
+	) : ()
+	public class Settings prefix: q <String> = (
+		(* The settings under prefix (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1: settings are objects in the image), as Host's are on the web, where they are also written to localStorage: strings by name, a missing one nil. Natively they live in the image only, kept by saving it. *)
+		
+		|
+			private prefix <String> = q.
+		|
+	) (
+		public at: key <String> ^<String | UndefinedObject> = (
+			^settingsStore at: prefix , key ifAbsent: [ nil ]
+		)
+		public at: key <String> put: value <String> = (
+			settingsStore at: prefix , key put: value
+		)
+		public removeKey: key <String> = (
+			settingsStore removeKey: prefix , key ifAbsent: []
+		)
+	) : ()
+	public busAvailable ^<Boolean> = (
+		^false
+	)
+	public fetchAvailable ^<Boolean> = (
+		^false
+	)
+	public fetcher = (
+		(* No network natively yet: consumers then say the service is unavailable. *)
+		
+		^nil
+	)
+	fileManagerCurrentDirectory ^<String> = (
+		^(global at: 'NSFileManager') defaultManager currentDirectoryPath
+	)
+	public gitAvailable ^<Boolean> = (
+		^false
+	)
+	public gitRepositoryAt: dir <String> ^<GitRepository> = (
+		(* A git repository in dir (made by its initialize if there is none), and only it. *)
+		
+		^GitRepository at: dir
+	)
+	public performer = (
+		^nil
+	)
+	public secretsFor: prefix <String> ^<Secrets> = (
+		(* The secrets under prefix, and only those. *)
+		
+		^Secrets prefix: prefix
+	)
+	public serviceOrigin = (
+		^nil
+	)
+	public settingsFor: prefix <String> ^<Settings> = (
+		(* The settings under prefix, and only those. *)
+		
+		^Settings prefix: prefix
+	)
+	public whenReady: onKnown <[:NativeHost | Object]> = (
+		(* As Host's: here nothing is discovered, so at once. *)
+		
+		onKnown value: self
+	)
+) : ()

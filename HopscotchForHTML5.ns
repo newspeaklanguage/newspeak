@@ -181,9 +181,12 @@ support the Newspeak GUI. *)
 	lazy private history = window at: 'history'.
 	lazy JSObject = js global at: 'Object'.
 	lazy private JSString = js global at: 'String'.
+	lazy public newspeakEditing ::= nil.
+	lazy private onMac <Boolean> = ((window at: 'navigator') at: 'platform') includesSubstring: 'Mac'.
 	lazy private sequencePlanning = SequencePlanning new.
 	lazy private synchronizedInboxHandlers <Map[String, [:String | Object]]> = Map new.
 	lazy private synchronizedInboxSeen <Map[String, Map[String, Boolean]]> = (* topic -> the ids already delivered; see synchronizedInbox:post:payload: *) Map new.
+	lazy private textMeasurer = CanvasTextMeasurer new.
 	lazy public voiceController = VoiceController recognizer: (window at: #webkitSpeechRecognition)
 		transcript: transcript
 		editor: currentHopscotchWindow.
@@ -462,7 +465,7 @@ support the Newspeak GUI. *)
 	   same key must not re-fetch; changing either must. Subclasses carrying
 	   further request configuration extend this. *)
 			
-			^provider localStorageModelsKey , '|' , apiKey
+			^provider modelsSettingName , '|' , apiKey
 		)
 		public newChatSubjectFor: session <Session> ^<ChatSubject> = (
 			^ChatSubject onModel: session
@@ -945,6 +948,51 @@ support the Newspeak GUI. *)
 		)
 		updateVisualsFromSameKind: oldFragment <CanvasFragment> ^<Alien[Canvas]> = (
 			^oldFragment visual
+		)
+	) : ()
+	public class CanvasTextMeasurer new = (
+		(* Measures runs of text for TextLayout (metricsOf:font:, as a SceneTree canvas does) with a canvas's 2D context: measureText's width, and its font's ascent and descent (fontBoundingBox), so that lines are as high as the browser's would be. A Font of TextLayout names a family as CoreText does (Helvetica-Bold, Times-Italic, Menlo-Regular): its weight and slant become CSS's, and its family a CSS family with a fallback. Results are kept, past 2000 begun again. *)
+		
+		|
+			metrics ::= Map new.
+		|
+	) (
+		lazy context = (* A host object: a lazy slot, so that a restore into a new host (Eurasia) makes it again. *) (document createElement: 'canvas') getContext: '2d'.
+		public cssFontOf: f = (
+			(* The CSS font shorthand for a TextLayout font. *)
+			
+			| name family bold italic dash |
+			name:: f family.
+			dash:: name indexOf: '-' startingAt: 1.
+			family:: dash > 0 ifTrue: [ name copyFrom: 1 to: dash - 1 ] ifFalse: [ name ].
+			bold:: dash > 0 and: [ (name indexOf: 'Bold' startingAt: dash) > 0 ].
+			italic:: dash > 0 and: [
+					(name indexOf: 'Italic' startingAt: dash) > 0 or: [
+							(name indexOf: 'Oblique' startingAt: dash) > 0
+						]
+				].
+			'Times' = family ifTrue: [ family:: 'Times, serif' ].
+			'Menlo' = family ifTrue: [ family:: 'Menlo, Monaco, monospace' ].
+			'Courier' = family ifTrue: [ family:: 'Courier, monospace' ].
+			'Helvetica' = family ifTrue: [ family:: 'Helvetica, Arial, sans-serif' ].
+			^(italic ifTrue: [ 'italic ' ] ifFalse: [ '' ]) , (bold ifTrue: [ 'bold ' ]
+				ifFalse: [ '' ]) , f size printString , 'px ' , family
+		)
+		public metricsOf: s <String> font: f = (
+			| key |
+			key:: s , '|' , f family , '|' , f size printString.
+			(metrics size >= 2000 and: [ (metrics includesKey: key) not ]) ifTrue: [
+					metrics:: Map new
+				].
+			^metrics at: key
+				ifAbsentPut: [
+					| m |
+					context at: 'font' put: (cssFontOf: f).
+					m:: context measureText: s.
+					newspeakEditing textLayout sceneTree TextMetrics width: (m at: 'width')
+						ascent: (m at: 'fontBoundingBoxAscent')
+						descent: (m at: 'fontBoundingBoxDescent')
+				]
 		)
 	) : ()
 	public class ChatInputPresenter onSubject: s = Presenter onSubject: s (
@@ -1451,6 +1499,296 @@ The picker is hidden while a request is in flight, to avoid switching in the mid
 			action isNil ifFalse: [ action value: v ]
 		)
 	) : ()
+	public class CodeEditorFragment onText: t <String> = LeafFragment new (
+		(* CodeMirrorFragment's replacement (its bar's buttons, made once with its editor, act on whichever fragment the editor serves, so a reconciliation adds no host callbacks: on Eurasia they are never freed), written in Newspeak (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, step 4): what codeMirror: answers once an application has installed Newspeak editing (useNewspeakEditing:). Its protocol is CodeMirrorFragment's, as HopscotchForScenes's CodeEditorFragment has it: the first change enters its edit state and shows a bar of accept and cancel buttons over it (unless useEditControls is false); Command-Enter accepts and Escape cancels in that state, Shift-Enter evaluates in any; colorizing by ranges (resetStyles, style:from:to:, a TextStyle or CSS: TextEditing CodeStyles); text: as CodeMirror's setValue (clearing styles and line backgrounds); text:origin:; the selection and line protocol; lineBackground:at:; showMessage:; readOnly:; focus. Its editing is TextEditing's, drawn and fed by a TextEditorSurface. Its editor answers the part of the CodeMirror object's API the IDE's clients reach into (getValue, setValue:, focus, refresh, setSize:height:, and for diffs addLineClass:_:_: and markText:_:_: with CSS classes, whose background colours it reads from the page). Not yet: widgets in the text (replace:); Ampleforth's raw view, which reaches further into CodeMirror. *)
+		
+		|
+			textSlot <String> ::= t.
+			public editor <TextEditorSurface>
+			public useEditControls <Boolean> ::= true.
+			public isInEditState <Boolean> ::= false.
+			public changeResponse
+			public acceptResponse
+			public cancelResponse
+			public evaluateResponse
+			readOnlyX <Boolean> ::= false.
+			codeStyles = newspeakEditing CodeStyles new.
+			public column
+			public bar
+			public messageBox
+		|
+	) (
+		applyStyles = (
+			hasVisual ifTrue: [
+					editor model restyle.
+					editor show
+				]
+		)
+		arrange = (
+			(* The bar shown over the editor in the edit state; the message, if any, under it. *)
+			
+			(bar at: 'style') at: 'display'
+				put: ((isInEditState and: [ useEditControls ]) ifTrue: [ 'flex' ]
+					ifFalse: [ 'none' ]).
+			(messageBox at: 'style') at: 'display'
+				put: ((messageBox at: 'textContent') isEmpty ifTrue: [ 'none' ]
+					ifFalse: [ 'block' ])
+		)
+		barButton: label <String> color: c <String> action: action = (
+			| b |
+			b:: document createElement: 'span'.
+			b at: 'textContent' put: label.
+			(b at: 'style') at: 'color' put: c;
+				at: 'cursor' put: 'pointer';
+				at: 'padding' put: '0 6px';
+				at: 'font-size' put: '16px'.
+			b addEventListener: 'mousedown'
+				action: [:event |
+					event preventDefault.
+					nil
+				].
+			b addEventListener: 'click'
+				action: [:event |
+					action value.
+					nil
+				].
+			^b
+		)
+		public captureHostState = (
+			(* Before the image is saved: an edit not yet accepted lives in the editor; keep it as the text, so that the editor made after the image is restored into a new host shows it. *)
+			
+			(hasVisual and: [ isInEditState ]) ifTrue: [ textSlot:: textBeingAccepted ]
+		)
+		createVisual = (
+			column:: document createElement: 'div'.
+			bar:: document createElement: 'div'.
+			(bar at: 'style') at: 'justifyContent' put: 'flex-end'.
+			bar appendChild: (barButton: '✓'
+					color: 'green'
+					action: [ editor fragment respondToAccept ]).
+			bar appendChild: (barButton: '✕'
+					color: '#c00'
+					action: [ editor fragment respondToCancel ]).
+			messageBox:: document createElement: 'div'.
+			(messageBox at: 'style') at: 'color' put: '#c00';
+				at: 'padding' put: '2px 4px'.
+			editor:: TextEditorSurface on: self multiline: true.
+			editor model readOnly: readOnlyX.
+			editor model styler: [:s | codeStyles styledText: s base: editor model style ].
+			editor model onEvaluate: [ respondToEvaluate ].
+			editor model autoIndent: true.
+			editor model canAccept: [
+					editor fragment isInEditState and: [ editor fragment useEditControls ]
+				].
+			editor model text: textSlot.
+			editor model collapseTo: 0.
+			column appendChild: bar.
+			column appendChild: editor element.
+			column appendChild: messageBox.
+			arrange.
+			^column
+		)
+		public currentColumnNumber ^<Integer> = (
+			^editor model currentColumnNumber
+		)
+		public currentLine ^<String> = (
+			^editor model currentLine
+		)
+		public currentLineBeingAccepted ^<String> = (
+			^currentLine
+		)
+		public currentLineNumber ^<Integer> = (
+			^editor model currentLineNumber
+		)
+		public defaultAcceptResponse = (
+			textSlot:: textBeingAccepted.
+			leaveEditState
+		)
+		public defaultCancelResponse = (
+			(* As CodeMirrorFragment's: the text it had, by setValue:, which clears the styles of what was typed. *)
+			
+			setValue: textSlot.
+			leaveEditState
+		)
+		public focus = (
+			hasVisual ifTrue: [ editor focus ]
+		)
+		public hasPendingChanges ^<Boolean> = (
+			^isInEditState
+		)
+		public isKindOfCodeEditorFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfCodeEditorFragment
+		)
+		public leaveEditState = (
+			isInEditState ifFalse: [ ^self ].
+			isInEditState:: false.
+			hasVisual ifTrue: [
+					messageBox at: 'textContent' put: ''.
+					arrange
+				]
+		)
+		public lineBackground: c at: line <Integer> = (
+			(* Tint line (from 0) across the editor's width, under its text, until the text is next set. *)
+			
+			editor lineBackgrounds add: {line. c. }.
+			editor show
+		)
+		public noticeExposure = (
+			hasVisual ifTrue: [ editor show ]
+		)
+		public readOnly ^<Boolean> = (
+			^readOnlyX
+		)
+		public readOnly: b <Boolean> = (
+			readOnlyX:: b.
+			hasVisual ifTrue: [ editor model readOnly: b ]
+		)
+		public refresh = (
+			hasVisual ifTrue: [ editor show ]
+		)
+		public removeMessages = (
+			hasVisual ifTrue: [
+					messageBox at: 'textContent' put: ''.
+					arrange
+				]
+		)
+		public replaceSelectionBeingAcceptedWith: s <String> = (
+			editor model replaceSelection: s
+		)
+		public resetStyles = (
+			codeStyles reset.
+			applyStyles
+		)
+		public respondToAccept = (
+			(isInEditState and: [ useEditControls ]) ifFalse: [ ^self ].
+			nil = acceptResponse ifTrue: [ defaultAcceptResponse ]
+				ifFalse: [ acceptResponse cull: self cull: nil ]
+		)
+		public respondToCancel = (
+			(isInEditState and: [ useEditControls ]) ifFalse: [ ^self ].
+			nil = cancelResponse ifTrue: [ defaultCancelResponse ]
+				ifFalse: [ cancelResponse cull: self ]
+		)
+		public respondToChange = (
+			updateEditState.
+			nil = changeResponse ifFalse: [ changeResponse cull: self cull: nil ]
+		)
+		public respondToEvaluate = (
+			nil = evaluateResponse ifFalse: [ evaluateResponse cull: self ]
+		)
+		public selectCurrentLineBeingAccepted = (
+			editor model selectCurrentLine
+		)
+		public selectedTextBeingAccepted ^<String> = (
+			^hasVisual ifTrue: [ editor model selectedText ] ifFalse: [ '' ]
+		)
+		setValue: t <String> = (
+			(* As CodeMirror's setValue: the text, the caret at its start, and no styles or line backgrounds. *)
+			
+			codeStyles reset.
+			editor lineBackgrounds removeAll.
+			editor spanMarks removeAll.
+			editor model text: t.
+			editor model collapseTo: 0.
+			editor model shown
+		)
+		public setWidth: w height: h = (
+			(editor element at: 'style') at: 'width' put: w printString;
+				at: 'height' put: h printString
+		)
+		public showFragment: f <Fragment> = (
+			messageBox at: 'textContent' put: ''.
+			messageBox appendChild: f visual.
+			(messageBox at: 'style') at: 'display' put: 'block'
+		)
+		public showMessage: message <String> = (
+			messageBox at: 'textContent' put: message.
+			arrange
+		)
+		public style: style from: start <Integer> to: end <Integer> = (
+			(* As CodeMirrorFragment's: style is a TextStyle, CSS (as Browsing's colorizingBlockFor: gives it), or a JavaScript object whose css is the CSS. *)
+			
+			codeStyles style: (style isKindOfJSAlien ifTrue: [ style at: 'css' ]
+					ifFalse: [ style ])
+				from: start
+				to: end.
+			applyStyles
+		)
+		public styles ^<List> = (
+			^codeStyles ranges
+		)
+		public text ^<String> = (
+			^textSlot
+		)
+		public text: t <String> = (
+			textSlot:: t.
+			hasVisual ifTrue: [ setValue: t ]
+		)
+		public text: t <String> origin: origin <String> = (
+			(* Write t as a change of the range that differs only, leaving the rest, and the caret outside it, in place; it is not taken as the user's change. *)
+			
+			| old head tail |
+			textSlot:: t.
+			hasVisual ifFalse: [ ^self ].
+			old:: editor model buffer.
+			head:: 0.
+			[
+				head < old size and: [
+						head < t size and: [ (old at: head + 1) = (t at: head + 1) ]
+					]
+			] whileTrue: [ head:: head + 1 ].
+			tail:: 0.
+			[
+				tail < (old size - head) and: [
+						tail < (t size - head) and: [
+								(old at: old size - tail) = (t at: t size - tail)
+							]
+					]
+			] whileTrue: [ tail:: tail + 1 ].
+			editor model replaceFrom: head
+				to: old size - tail
+				with: (t copyFrom: head + 1 to: t size - tail)
+		)
+		public textBeingAccepted ^<String> = (
+			^hasVisual ifTrue: [ editor model buffer ] ifFalse: [ textSlot ]
+		)
+		public updateEditState = (
+			isInEditState ifTrue: [ ^self ].
+			isInEditState:: true.
+			hasVisual ifTrue: [ arrange ]
+		)
+		updateVisualsFromSameKind: oldFragment <CodeEditorFragment> = (
+			(* The old editor, edited by this fragment from now on: what was typed in it kept if it is in its edit state, else showing this fragment's text. *)
+			
+			editor:: oldFragment editor.
+			editor fragment: self.
+			editor model onEvaluate: [ respondToEvaluate ].
+			editor model styler: [:s | codeStyles styledText: s base: editor model style ].
+			column:: oldFragment column.
+			bar:: oldFragment bar.
+			messageBox:: oldFragment messageBox.
+			isInEditState:: oldFragment isInEditState.
+			editor model readOnly: readOnlyX.
+			isInEditState ifTrue: [
+					textSlot:: oldFragment textBeingAccepted.
+					codeStyles ranges: oldFragment styles.
+					editor model restyle
+				]
+				ifFalse: [
+					editor model buffer = textSlot ifTrue: [
+							editor lineBackgrounds removeAll.
+							editor model restyle
+						]
+						ifFalse: [ setValue: textSlot ]
+				].
+			arrange.
+			editor show.
+			^column
+		)
+	) : ()
 	public class CodeMirrorFragment onText: t <String> = LeafFragment new (
 		|
 			public editor <Alien[CodeMirror]>
@@ -1914,10 +2252,16 @@ acute, once it is a String. *)
 			
 			^(JSString fromCharCode: 233) size = 2
 		)
-		public style: style <Alien[JSObject]> from: start <Integer> to: end <Integer> = (
-			(* Queued, and applied with the rest of the pass; see applyStyles. *)
+		public style: style <Alien[JSObject] | String> from: start <Integer> to: end <Integer> = (
+			(* Queued, and applied with the rest of the pass; see applyStyles. style is CodeMirror's options object, or CSS (as Browsing's colorizingBlockFor: gives it, so that it makes no host objects on a host without JavaScript), its css. *)
 			
-			styles add: {start. end. style. }.
+			| options |
+			style isKindOfJSAlien ifTrue: [ options:: style ]
+				ifFalse: [
+					options:: JSObject new.
+					options at: 'css' put: style
+				].
+			styles add: {start. end. options. }.
 			scheduleStyling
 		)
 		public text: t = (
@@ -3181,7 +3525,10 @@ Constraints on methods placed here:
 			^CheckboxFragment text: text value: v action: a
 		)
 		codeMirror: t <Text | String> = (
-			^CodeMirrorFragment onText: t
+			(* The editor of code and text: CodeMirror, or, once an application has installed Newspeak editing (useNewspeakEditing:), the Newspeak one (CodeEditorFragment). *)
+			
+			^newspeakEditing isNil ifTrue: [ CodeMirrorFragment onText: t ]
+				ifFalse: [ CodeEditorFragment onText: t ]
 		)
 		collapsed: collapsed <[Fragment]> expanded: expanded <[Fragment]> ^<Fragment> = (
 			^collapsed: collapsed expanded: expanded initiallyExpanded: false
@@ -7311,6 +7658,502 @@ the cursor position based on that. But so far that hasn't worked. And we have is
 			isInEditState ifFalse: [ isInEditState:: true ]
 		)
 	) : ()
+	public class TextEditorSurface on: f multiline: m <Boolean> = (
+		(* TextEditing's editor in a page (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, step 4): its text laid out by TextLayout, measured by a CanvasTextMeasurer, and drawn as absolutely placed spans (so the browser can still find and print it), with divs for line backgrounds, the selection, the caret and an input method's underline. Its input comes through a textarea kept out of sight at the caret, which holds the focus: keydown gives the commands (as AppKit names them, with the Mac's keys: Option for words, Command for lines and the document, Command-Enter accept:, Shift-Enter evaluate:, Escape), beforeinput the text typed, composition events an input method's marked text, and copy, cut and paste events the clipboard. A press in it places the caret (two presses a word, three a line: the event's detail), a drag selects. Several lines wrap to its width, which a ResizeObserver follows. Its fragment answers respondToChange, respondToAccept and respondToCancel. *)
+		
+		|
+			public fragment ::= f.
+			public model = newspeakEditing TextEditor new.
+			public element = document createElement: 'div'.
+			content = document createElement: 'div'.
+			backgroundLayer = document createElement: 'div'.
+			selectionLayer = document createElement: 'div'.
+			textLayer = document createElement: 'div'.
+			caret = document createElement: 'div'.
+			markLine = document createElement: 'div'.
+			public input = document createElement: 'textarea'.
+			public focused <Boolean> ::= false.
+			public lineBackgrounds = List new.
+			public spanMarks = List new.
+			classColors = Map new.
+			drawnBlock
+			dragging <Boolean> ::= false.
+			composing <Boolean> ::= false.
+			resizeObserver
+		|
+		model multiline: m.
+		model style: (newspeakEditing textLayout TextStyle font: (newspeakEditing textLayout font: 'Helvetica'
+					bold: false
+					italic: false
+					size: 13)
+				color: (newspeakEditing textLayout sceneTree Color r: 0 g: 0 b: 0 a: 1)).
+		model measurer: textMeasurer.
+		model onChange: [ fragment respondToChange ].
+		model onAccept: [ fragment respondToAccept ].
+		model onCancel: [ fragment respondToCancel ].
+		model onShow: [ show ].
+		build.
+	) (
+		absolute: e = (
+			(e at: 'style') at: 'position' put: 'absolute';
+				at: 'left' put: '0';
+				at: 'top' put: '0'
+		)
+		public addLineClass: line _: where _: className = (
+			(* CodeMirror's: tint line (from 0) with the background colour the page's CSS gives className, until the text is next set (a diff's changed line). *)
+			
+			lineBackgrounds add: {line. colorOfClass: className. }.
+			show
+		)
+		build = (
+			(element at: 'style') at: 'position' put: 'relative';
+				at: 'border' put: '1px solid #999';
+				at: 'borderRadius' put: '3px';
+				at: 'padding' put: '2px 4px';
+				at: 'background' put: 'white';
+				at: 'cursor' put: 'text';
+				at: 'overflowX' put: 'auto';
+				at: 'minHeight' put: '1em'.
+			(content at: 'style') at: 'position' put: 'relative'.
+			{backgroundLayer. selectionLayer. textLayer. } do: [:layer |
+					absolute: layer.
+					content appendChild: layer
+				].
+			absolute: caret.
+			(caret at: 'style') at: 'width' put: '1px';
+				at: 'background' put: 'black';
+				at: 'display' put: 'none'.
+			content appendChild: caret.
+			absolute: markLine.
+			(markLine at: 'style') at: 'height' put: '1px';
+				at: 'background' put: 'black'.
+			content appendChild: markLine.
+			absolute: input.
+			(input at: 'style') at: 'opacity' put: '0';
+				at: 'width' put: '1px';
+				at: 'height' put: '1em';
+				at: 'padding' put: '0';
+				at: 'border' put: '0';
+				at: 'resize' put: 'none';
+				at: 'overflow' put: 'hidden';
+				at: 'pointerEvents' put: 'none'.
+			input at: 'spellcheck' put: false.
+			content appendChild: input.
+			element appendChild: content.
+			listen.
+			[
+				resizeObserver:: (window at: 'ResizeObserver') new: [:entries :observer |
+						[ show ] on: Exception do: [:e | nil ].
+						nil
+					].
+				resizeObserver observe: element
+			] on: Exception do: [:e | nil ]
+		)
+		characters: s <String> ^<Integer> = (
+			| n |
+			n:: 0.
+			1 to: s size do: [:i | 128 = ((s at: i) bitAnd: 192) ifFalse: [ n:: n + 1 ] ].
+			^n
+		)
+		colorOfClass: className <String> ^<String> = (
+			(* The background colour the page's style sheets give an element of className. *)
+			
+			^classColors at: className
+				ifAbsentPut: [
+					| d c |
+					d:: document createElement: 'div'.
+					d at: 'className' put: className.
+					(document at: 'body') appendChild: d.
+					c:: (window getComputedStyle: d) at: 'backgroundColor'.
+					d remove.
+					c
+				]
+		)
+		commandFor: event ^<String> = (
+			(* The command a key stands for, as CodeMirror's Mac key map (macDefault, with basic and emacsy) bound it in the IDE, by AppKit's names; nil for a key that types. Command is the Meta key on a Mac and Control elsewhere; on a Mac, Control gives the Emacs keys. *)
+			
+			| key shift alt cmd ctrl name |
+			key:: event at: 'key'.
+			shift:: true = (event at: 'shiftKey').
+			alt:: true = (event at: 'altKey').
+			cmd:: true = (event at: (onMac ifTrue: [ 'metaKey' ] ifFalse: [ 'ctrlKey' ])).
+			ctrl:: onMac and: [ true = (event at: 'ctrlKey') ].
+			'Enter' = key ifTrue: [
+					(cmd and: [ shift ]) ifTrue: [ ^'acceptOrEvaluate:' ].
+					cmd ifTrue: [ ^'accept:' ].
+					shift ifTrue: [ ^'evaluate:' ].
+					^'insertNewline:'
+				].
+			'Escape' = key ifTrue: [ ^'cancelOperation:' ].
+			'Tab' = key ifTrue: [
+					model multiline ifFalse: [ ^nil ].
+					^shift ifTrue: [ 'insertBacktab:' ] ifFalse: [ 'insertTab:' ]
+				].
+			'Backspace' = key ifTrue: [
+					(ctrl and: [ alt ]) ifTrue: [ ^'deleteWordForward:' ].
+					alt ifTrue: [ ^'deleteWordBackward:' ].
+					cmd ifTrue: [ ^'deleteToBeginningOfLine:' ].
+					^'deleteBackward:'
+				].
+			'Delete' = key ifTrue: [
+					alt ifTrue: [ ^'deleteWordForward:' ].
+					cmd ifTrue: [ ^'deleteToEndOfLine:' ].
+					^'deleteForward:'
+				].
+			cmd ifTrue: [
+					('a' = key or: [ 'A' = key ]) ifTrue: [ ^'selectAll:' ].
+					('z' = key or: [ 'Z' = key ]) ifTrue: [
+							^shift ifTrue: [ 'redo:' ] ifFalse: [ 'undo:' ]
+						].
+					('y' = key or: [ 'Y' = key ]) ifTrue: [ ^'redo:' ].
+					('d' = key or: [ 'D' = key ]) ifTrue: [ ^'deleteLine:' ].
+					'[' = key ifTrue: [ ^'indentLess:' ].
+					']' = key ifTrue: [ ^'indentMore:' ]
+				].
+			(ctrl and: [ cmd not ]) ifTrue: [
+					('d' = key or: [ 'D' = key ]) ifTrue: [ ^'deleteForward:' ].
+					('h' = key or: [ 'H' = key ]) ifTrue: [ ^'deleteBackward:' ].
+					('k' = key or: [ 'K' = key ]) ifTrue: [ ^'killLine:' ].
+					('t' = key or: [ 'T' = key ]) ifTrue: [ ^'transpose:' ].
+					('o' = key or: [ 'O' = key ]) ifTrue: [ ^'openLine:' ].
+					('a' = key or: [ 'A' = key ]) ifTrue: [
+							name:: 'moveToBeginningOfParagraph'
+						].
+					('e' = key or: [ 'E' = key ]) ifTrue: [ name:: 'moveToEndOfParagraph' ].
+					('f' = key or: [ 'F' = key ]) ifTrue: [ name:: 'moveRight' ].
+					('b' = key or: [ 'B' = key ]) ifTrue: [ name:: 'moveLeft' ].
+					('n' = key or: [ 'N' = key ]) ifTrue: [ name:: 'moveDown' ].
+					('p' = key or: [ 'P' = key ]) ifTrue: [ name:: 'moveUp' ].
+					('v' = key or: [ 'V' = key ]) ifTrue: [
+							^shift ifTrue: [ 'pageUp:' ] ifFalse: [ 'pageDown:' ]
+						].
+					'ArrowUp' = key ifTrue: [ name:: 'moveToBeginningOfDocument' ].
+					'ArrowDown' = key ifTrue: [ name:: 'moveToEndOfDocument' ]
+				].
+			name isNil ifTrue: [
+					'ArrowLeft' = key ifTrue: [
+							name:: cmd ifTrue: [ 'moveToBeginningOfLine' ]
+								ifFalse: [ alt ifTrue: [ 'moveWordLeft' ] ifFalse: [ 'moveLeft' ] ]
+						].
+					'ArrowRight' = key ifTrue: [
+							name:: cmd ifTrue: [ 'moveToEndOfLine' ]
+								ifFalse: [ alt ifTrue: [ 'moveWordRight' ] ifFalse: [ 'moveRight' ] ]
+						].
+					'ArrowUp' = key ifTrue: [
+							name:: cmd ifTrue: [ 'moveToBeginningOfDocument' ]
+								ifFalse: [
+									alt ifTrue: [ 'moveToBeginningOfParagraph' ] ifFalse: [ 'moveUp' ]
+								]
+						].
+					'ArrowDown' = key ifTrue: [
+							name:: cmd ifTrue: [ 'moveToEndOfDocument' ]
+								ifFalse: [
+									alt ifTrue: [ 'moveToEndOfParagraph' ] ifFalse: [ 'moveDown' ]
+								]
+						].
+					'Home' = key ifTrue: [
+							name:: cmd ifTrue: [ 'moveToBeginningOfDocument' ]
+								ifFalse: [ 'moveToBeginningOfLine' ]
+						].
+					'End' = key ifTrue: [
+							name:: cmd ifTrue: [ 'moveToEndOfDocument' ]
+								ifFalse: [ 'moveToEndOfLine' ]
+						].
+					'PageUp' = key ifTrue: [ name:: 'pageUp' ].
+					'PageDown' = key ifTrue: [ name:: 'pageDown' ]
+				].
+			name isNil ifTrue: [ ^nil ].
+			^shift ifTrue: [ name , 'AndModifySelection:' ] ifFalse: [ name , ':' ]
+		)
+		cssColor: c = (
+			^'rgba(' , (c r * 255) rounded printString , ',' , (c g * 255) rounded printString , ',' , (c b * 255) rounded printString , ',' , c a asFloat printString , ')'
+		)
+		div: r color: c in: layer = (
+			| d |
+			d:: document createElement: 'div'.
+			absolute: d.
+			(d at: 'style') at: 'left' put: (px: r x);
+				at: 'top' put: (px: r y);
+				at: 'width' put: (px: r width);
+				at: 'height' put: (px: r height);
+				at: 'background' put: c.
+			layer appendChild: d
+		)
+		public focus = (
+			input focus
+		)
+		public getValue ^<String> = (
+			^model buffer
+		)
+		listen = (
+			content addEventListener: 'mousedown'
+				action: [:event |
+					event preventDefault.
+					input focus.
+					model press: (pointOf: event)
+						clicks: (event at: 'detail')
+						extending: true = (event at: 'shiftKey').
+					dragging:: true.
+					nil
+				].
+			content addEventListener: 'mousemove'
+				action: [:event |
+					(dragging and: [ (0 = (event at: 'buttons')) not ]) ifTrue: [
+							model dragTo: (pointOf: event)
+						].
+					nil
+				].
+			content addEventListener: 'mouseup'
+				action: [:event |
+					dragging:: false.
+					nil
+				].
+			input addEventListener: 'focus'
+				action: [:event |
+					focused:: true.
+					(element at: 'style') at: 'borderColor' put: 'rgb(64,128,242)'.
+					show.
+					nil
+				].
+			input addEventListener: 'blur'
+				action: [:event |
+					focused:: false.
+					model unmark.
+					(element at: 'style') at: 'borderColor' put: '#999'.
+					show.
+					nil
+				].
+			input addEventListener: 'keydown'
+				action: [:event |
+					| command |
+					(composing or: [ true = (event at: 'isComposing') ]) ifFalse: [
+							command:: commandFor: event.
+							command isNil ifFalse: [
+									event preventDefault.
+									model command: command
+								]
+						].
+					nil
+				].
+			input addEventListener: 'beforeinput'
+				action: [:event |
+					| type |
+					type:: event at: 'inputType'.
+					'insertText' = type ifTrue: [
+							event preventDefault.
+							model insert: (event at: 'data')
+						].
+					('historyUndo' = type or: [ 'historyRedo' = type ]) ifTrue: [
+							event preventDefault.
+							model command: ('historyUndo' = type ifTrue: [ 'undo:' ]
+									ifFalse: [ 'redo:' ])
+						].
+					(composing not and: [ 'insertCompositionText' = type ]) ifFalse: [
+							('insertText' = type or: [ 'insertCompositionText' = type ]) ifFalse: [
+									event preventDefault
+								]
+						].
+					nil
+				].
+			input addEventListener: 'compositionstart'
+				action: [:event |
+					composing:: true.
+					nil
+				].
+			input addEventListener: 'compositionupdate'
+				action: [:event |
+					| data |
+					data:: event at: 'data'.
+					model mark: data selected: {characters: data. 0. }.
+					nil
+				].
+			input addEventListener: 'compositionend'
+				action: [:event |
+					composing:: false.
+					model insert: (event at: 'data').
+					input at: 'value' put: ''.
+					nil
+				].
+			input addEventListener: 'copy'
+				action: [:event |
+					event preventDefault.
+					(event at: 'clipboardData') setData: 'text/plain' with: model selectedText.
+					nil
+				].
+			input addEventListener: 'cut'
+				action: [:event |
+					event preventDefault.
+					(event at: 'clipboardData') setData: 'text/plain' with: model selectedText.
+					model replaceSelection: ''.
+					nil
+				].
+			input addEventListener: 'paste'
+				action: [:event |
+					event preventDefault.
+					model replaceSelection: ((event at: 'clipboardData') getData: 'text/plain').
+					nil
+				]
+		)
+		public markText: from _: to _: options = (
+			(* CodeMirror's, for a diff's changed characters: from and to are {line. ch} objects (ch in characters), options' className gives the background colour. Kept until the text is next set. *)
+			
+			spanMarks add: {offsetOf: from. offsetOf: to. colorOfClass: (options at: 'className'). }.
+			show
+		)
+		offsetOf: position ^<Integer> = (
+			(* The byte offset of a CodeMirror position ({line. ch}, both from 0, ch in characters). *)
+			
+			| line ch i |
+			line:: position at: 'line'.
+			ch:: position at: 'ch'.
+			i:: 0.
+			[ line > 0 and: [ i < model buffer size ] ] whileTrue: [
+					10 = (model buffer at: i + 1) ifTrue: [ line:: line - 1 ].
+					i:: i + 1
+				].
+			[
+				ch > 0 and: [
+						i < model buffer size and: [ (10 = (model buffer at: i + 1)) not ]
+					]
+			] whileTrue: [
+					i:: model next: i.
+					ch:: ch - 1
+				].
+			^i
+		)
+		pointOf: event = (
+			(* The event's point in the text's coordinates. *)
+			
+			| r |
+			r:: content getBoundingClientRect.
+			^newspeakEditing textLayout sceneTree Point x: (event at: 'clientX') - (r at: 'left')
+				y: (event at: 'clientY') - (r at: 'top')
+		)
+		px: n = (
+			^n asFloat printString , 'px'
+		)
+		public refresh = (
+			show
+		)
+		renderText = (
+			(* A span for each piece of each line, placed so that its baseline is the line's. *)
+			
+			| block |
+			block:: drawnBlock.
+			textLayer at: 'textContent' put: ''.
+			1 to: block paragraphs size
+				do: [:i |
+					| p y0 |
+					p:: block paragraphs at: i.
+					y0:: (block caretRectAt: (block starts at: i)) y.
+					p lines do: [:line |
+							line pieces do: [:piece |
+									(piece run inline isNil and: [ piece tab not ]) ifTrue: [
+											| span style |
+											style:: piece run style.
+											span:: document createElement: 'span'.
+											span at: 'textContent'
+												put: (p text string copyFrom: piece start + 1 to: piece end).
+											absolute: span.
+											(span at: 'style') at: 'left' put: (px: line x + piece x);
+												at: 'top'
+													put: (px: y0 + line baseline - style shift - (textMeasurer metricsOf: 'Xg'
+															font: style font) ascent);
+												at: 'font' put: (textMeasurer cssFontOf: style font);
+												at: 'whiteSpace' put: 'pre';
+												at: 'color' put: (cssColor: style color).
+											style background isNil ifFalse: [
+													(span at: 'style') at: 'background'
+														put: (cssColor: style background)
+												].
+											(style underline or: [ style strikethrough ]) ifTrue: [
+													(span at: 'style') at: 'textDecoration'
+														put: (style underline ifTrue: [ 'underline' ]
+															ifFalse: [ 'line-through' ])
+												].
+											textLayer appendChild: span
+										]
+								]
+						]
+				].
+			(content at: 'style') at: 'height' put: (px: block height);
+				at: 'width'
+					put: (model multiline ifTrue: [ '100%' ] ifFalse: [ px: block width ])
+		)
+		public setSize: w height: h = (
+			w isNil ifFalse: [ (element at: 'style') at: 'width' put: w printString ].
+			h isNil ifFalse: [ (element at: 'style') at: 'height' put: h printString ].
+			show
+		)
+		public setValue: t <String> = (
+			fragment text: t
+		)
+		public show = (
+			(* Show the model as it is now: its text drawn again if it was laid out again (wrapped to the width it has, if it has several lines); the line backgrounds, the selection, the caret, the composed text's underline, and the hidden input at the caret. *)
+			
+			| block start end r |
+			model multiline ifTrue: [
+					| w |
+					w:: (element at: 'clientWidth') - 8.
+					w <= 0 ifTrue: [ ^self ].
+					model width: w
+				].
+			block:: model block.
+			block == drawnBlock ifFalse: [
+					drawnBlock:: block.
+					renderText
+				].
+			backgroundLayer at: 'textContent' put: ''.
+			lineBackgrounds do: [:each |
+					| i |
+					i:: (each at: 1) + 1.
+					i <= block paragraphs size ifTrue: [
+							div: (newspeakEditing textLayout sceneTree Rect x: 0
+									y: (block caretRectAt: (block starts at: i)) y
+									width: block width
+									height: (block paragraphs at: i) height)
+								color: ((each at: 2) isKindOfString ifTrue: [ each at: 2 ]
+									ifFalse: [ cssColor: (each at: 2) ])
+								in: backgroundLayer
+						]
+				].
+			spanMarks do: [:each |
+					(block rectsFrom: ((each at: 1) min: model buffer size)
+						to: ((each at: 2) min: model buffer size)) do: [:r |
+							div: r color: (each at: 3) in: backgroundLayer
+						]
+				].
+			selectionLayer at: 'textContent' put: ''.
+			start:: model caret min: model anchor.
+			end:: model caret max: model anchor.
+			start = end ifFalse: [
+					model selectionRects do: [:each |
+							div: each color: 'rgba(179,209,255,1)' in: selectionLayer
+						]
+				].
+			r:: block caretRectAt: model caret.
+			(caret at: 'style') at: 'left' put: (px: r x);
+				at: 'top' put: (px: r y);
+				at: 'height' put: (px: r height);
+				at: 'display'
+					put: ((focused and: [ start = end ]) ifTrue: [ 'block' ]
+						ifFalse: [ 'none' ]).
+			(input at: 'style') at: 'left' put: (px: r x);
+				at: 'top' put: (px: r y).
+			model markStart isNil ifTrue: [
+					(markLine at: 'style') at: 'display' put: 'none'
+				]
+				ifFalse: [
+					| a b |
+					a:: block caretRectAt: model markStart.
+					b:: block caretRectAt: model markEnd.
+					(markLine at: 'style') at: 'display' put: 'block';
+						at: 'left' put: (px: a x);
+						at: 'top' put: (px: a y + a height - 1);
+						at: 'width' put: (px: (b x - a x max: 0))
+				]
+		)
+	) : ()
 	public class TextFieldFragment new = TextEditorFragment new (
 	) (
 		createVisual = (
@@ -8153,6 +8996,11 @@ If none of the parents of a presenter accept a request, an error is signaled by 
 				nil
 			]
 	)
+	public applicationTitle: title <String> = (
+		(* What the application is called: here, the page's title. *)
+		
+		document at: 'title' put: title
+	)
 	public awaitCoordinatedText: key <String> ifSuccess: sb <[:String | Object]> ifFailure: fb <[:String | Object]> = (
 		(* Wait for a coordinated TEXT result that some OTHER participant will
 	   produce under this key, without volunteering to produce it.
@@ -8390,6 +9238,17 @@ If none of the parents of a presenter accept a request, an error is signaled by 
 		r:: (JSString new: r) replaceAll: '&' with: '&amp;'.
 		r:: (JSString new: r) replaceAll: '<' with: '&lt;'.
 		^(JSString new: r) replaceAll: '>' with: '&gt;'
+	)
+	public installStyleRules: rules <String> named: name <String> = (
+		(* Add CSS rules to the page, once: a <style> element with name as its id, unless one is there already (so that making an application's modules again, after a snapshot is restored, adds none). *)
+		
+		| head style |
+		head:: document at: 'head'.
+		(head querySelector: '#' , name) isNil ifFalse: [ ^self ].
+		style:: document createElement: 'style'.
+		style at: 'id' put: name.
+		style at: 'textContent' put: rules.
+		head appendChild: style
 	)
 	isDeadHostObject: a <Alien> ^<Boolean> = (
 		(* Whether a is a host object from an earlier host. Only a platform with live snapshots restores into a new host, so elsewhere nothing is dead, and asking - which goes through the host object's doesNotUnderstand: - is skipped: hasVisual is asked on every render. *)
@@ -8708,9 +9567,19 @@ Ultimately, we aren't using this method because the navigation controls carry ov
 				currentHopscotchWindow:: priorWindow
 			]
 	)
+	public useNewspeakEditing: te = (
+		(* Install Newspeak editing (a TextEditing module, NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md): codeMirror: answers CodeEditorFragments from now on, in place of CodeMirror's. *)
+		
+		newspeakEditing:: te
+	)
 	public Window ^<HopscotchWindow class> = (
 		^useSurroundingNavigation ifTrue: [ HopscotchWindow ]
 			ifFalse: [ EmbeddedHopscotchWindow ]
+	)
+	public windowContainer = (
+		(* Where a window opened by itself goes (HopscotchWindow into:openSubject:): the page's body. *)
+		
+		^body
 	)
 	withFragmentScope: scope <Object> at: index <Integer> do: block <[X def]> ^<X> = (
 		(* As above, for one element of a sequence. The index, not a counter, is what

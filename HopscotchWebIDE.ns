@@ -14,6 +14,9 @@ class HopscotchWebIDE packageUsing: manifest = (
 		private MinitestUI = manifest MinitestUI.
 		private Namespacing = manifest Namespacing.
 		private NewspeakColorization = manifest NewspeakColorization.
+		private SceneTree = manifest SceneTree.
+		private TextLayout = manifest TextLayout.
+		private TextEditing = manifest TextEditing.
 		private NewspeakGrammar = manifest NewspeakGrammar.
 		private NewspeakASTs = manifest NewspeakASTs.
 		private NewspeakParsing = manifest NewspeakParsing.
@@ -198,7 +201,6 @@ class HopscotchWebIDE packageUsing: manifest = (
 	   aren't in scope of lazy-slot initializers (they run at first read,
 	   not at instance construction). *)
 			private platformHolder = p.
-			version_slot ::= maxStoredVersion.
 		|
 		populateNamespaceUsingPlatform: p.
 		deployment:: DeploymentManager usingPlatform: p ide: self.
@@ -211,14 +213,76 @@ class HopscotchWebIDE packageUsing: manifest = (
      empty placeholder namespaces and the seeding would then skip
      them. *)
 		repositories restorePersistedRepositories.
+		installNewspeakEditingIfAsked: p.
 	) (
 		lazy Date = platformHolder js global at: 'Date'.
-		lazy public drafts = (VCSIsomorphicGitBackendProvider usingPlatform: platformHolder) DraftsRepo storeNamed: 'newspeak-ide-drafts'
-			dir: '/drafts'.
+		lazy public drafts = (* The drafts repository (git behind local undo): the host's, where it has one (natively, real git: NativeHost draftsRepository), else isomorphic-git's in the browser. *) nativeDrafts isNil ifTrue: [
+				(VCSIsomorphicGitBackendProvider usingPlatform: platformHolder) DraftsRepo storeNamed: 'newspeak-ide-drafts'
+					dir: '/drafts'
+			]
+			ifFalse: [ nativeDrafts ].
+		lazy private draftsRecorder = (* What the Accept hook records in: drafts, answering Newspeak promises (the native one does; isomorphic-git's answers JavaScript ones, and is adapted). *) nativeDrafts isNil ifTrue: [
+				JSDraftsRecorder on: drafts
+			]
+			ifFalse: [ nativeDrafts ].
 		lazy public localStorage = platformHolder js localStorage.
+		lazy private nativeDrafts = (* The host's drafts repository, or nil (the web's Host has none). *) [
+			platformHolder host draftsRepository
+		] on: Exception do: [:e | nil ].
+		lazy private NewspeakPromise = platformHolder actors Promise.
 		lazy public prettyPrinter = makePrettyPrinter.
 		lazy private Promise = (* A host object: a lazy slot, so that a restore into a new host (Eurasia) looks it up again. *) platformHolder js global at: 'Promise'.
+		lazy private Resolver = platformHolder actors Resolver.
 		lazy public typechecker = makeTypechecker.
+		class JSDraftsRecorder on: repo = (
+			(* isomorphic-git's DraftsRepo as the Accept hook records in it: its JavaScript promises as Newspeak ones (Resolver, by promise:then:onError:), and the diff it stages as a Map of Lists of paths, as NativeHost's DraftsRepo answers them. *)
+			
+			|
+				private jsRepo = repo.
+			|
+		) (
+			public commit: message <String> = (
+				^eventual: (jsRepo commit: message)
+			)
+			public divergesFromHEAD: prefix <String> newFiles: files = (
+				^eventual: (jsRepo divergesFromHEAD: prefix newFiles: files)
+			)
+			eventual: jsPromise = (
+				| r |
+				r:: Resolver new.
+				promise: jsPromise
+					then: [:v |
+						r fulfill: v.
+						nil
+					]
+					onError: [:e |
+						r break: e.
+						nil
+					].
+				^r promise
+			)
+			public hasSubtree: subdir <String> = (
+				^eventual: (jsRepo hasSubtree: subdir)
+			)
+			listOf: jsArray = (
+				| list |
+				list:: List new.
+				0 to: (jsArray at: 'length') - 1 do: [:i | list add: (jsArray at: i) ].
+				^list
+			)
+			public stageSubtreeReplacements: prefixes newFiles: files = (
+				^NewspeakPromise when: (eventual: (jsRepo stageSubtreeReplacements: prefixes
+							newFiles: files))
+					fulfilled: [:jsDiff |
+						| diff |
+						diff:: Map new.
+						{'added'. 'modified'. 'removed'. } do: [:k |
+								diff at: k put: (listOf: (jsDiff at: k))
+							].
+						diff
+					]
+			)
+		) : ()
 		acceptMessageFromDiff: diff classNames: classNames <List[String]> ^<String> = (
 			(* Build a multi-line commit message:
      Subject:  'Accept: <class names joined by comma>'
@@ -301,10 +365,6 @@ class HopscotchWebIDE packageUsing: manifest = (
 						]
 				].
 			target at: platformName asSymbol put: sub
-		)
-		backup ^<Map[Symbol, String]> = (
-			^[ json decode: (localStorage getItem: #backup) ] on: Error
-				do: [:e | Map new ]
 		)
 		buildVersionOn: aPlatform <Platform> ^<String> = (
 			(* What the home page reports. Source provenance comes from BuildInfo and
@@ -456,9 +516,6 @@ class HopscotchWebIDE packageUsing: manifest = (
 			
 			^makeTypechecker
 		)
-		public incrementedVersion = (
-			^version_slot:: version_slot + 1
-		)
 		public installFromBuilders: bs <Array[ClassDeclarationBuilder]> ^<List[MixinMirror]> = (
 			(* A centralized method for installing new code from the IDE *)
 			
@@ -474,7 +531,7 @@ class HopscotchWebIDE packageUsing: manifest = (
 			
 			| routed = 
 			(* A platform module that is not the running platform's lives in its platform's Root namespace, not Root itself (PLATFORM_NAMESPACES_DESIGN_2026-11-18.md): installing it into Root would match Root's module of the same name -- the running platform's -- and replace that one. Such builders install by a recursive send into their platform's namespace; the rest go on here. *)
-			routeToPlatforms: bs from: namespace. lastBackup <Map[Symbol, String]> = backup. builders <Array[ClassDeclarationBuilder]> = (routed at: 2) collect: [:b <ClassDeclartionBuilder> |
+			routeToPlatforms: bs from: namespace. builders <Array[ClassDeclarationBuilder]> = (routed at: 2) collect: [:b <ClassDeclartionBuilder> |
 					topMostBuilderOf: b
 				]. draftPrefixes = 
 			(* Each class's place in drafts, computed before installing: 'platform/<P>/' for a platform module, else ''. *)
@@ -508,26 +565,17 @@ class HopscotchWebIDE packageUsing: manifest = (
 						]
 				].
 			
-			(* Backup the changes *)
-			builders do: [:b <ClassDeclarationBuilder> |
-					
-					(* Add each changed module to the backup *)
-					lastBackup at: b name
-						put: (browsing compilationUnitFromSource: b source forClassNamed: b name)
-				].
-			
-			(* Save new backup in local storage *)
-			localStorage setItem: #backup to: (json encode: lastBackup).
-			
-			(* Timestamp latest backup *)
-			localStorage setItem: #lastBackupTime to: incrementedVersion.
-			
 			(* Drafts hook (git-as-infinite-undo): record per-member commits in the
      hidden drafts repo. Fire-and-forget; failures are logged to the console
-     but don't fail the install. *)
-			recordAcceptForBuilders: builders
-				baselines: baselines
-				prefixes: draftPrefixes.
+     but don't fail the install, whatever they are (natively, where there is
+     no isomorphic-git yet, its JavaScript fails as a NativeFailure, not an
+     Error). *)
+			[
+				recordAcceptForBuilders: builders
+					baselines: baselines
+					prefixes: draftPrefixes
+			] on: Exception
+				do: [:e | noteSwallowed: e in: 'recording the Accept in drafts' ].
 			
 			(* AI hook: every code install funnels through here — editor accepts
      and changeset applies alike — so this is the one place to tell the
@@ -538,17 +586,14 @@ class HopscotchWebIDE packageUsing: manifest = (
 				do: [:e | noteSwallowed: e in: 'notifying AI chats of the install' ].
 			^(routed at: 1) , mixins
 		)
-		lastBackupTime ^<Integer> = (
-			| backupString <String> = [ localStorage getItem: #lastBackupTime ] on: Error
-				do: [:e | '0' ]. |
-			^Integer parse: (backupString isNil ifFalse: [ backupString ] ifTrue: [ '0' ])
-				radix: 10
-		)
-		lastSavedTime ^<Integer> = (
-			| savedString <String> = [ localStorage getItem: #lastSavedTime ] on: Error
-				do: [:e | '0' ]. |
-			^Integer parse: (savedString isNil ifFalse: [ savedString ] ifTrue: [ '0' ])
-				radix: 10
+		installNewspeakEditingIfAsked: p = (
+			(* The IDE's editors become Newspeak's (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, step 4) in place of CodeMirror, if this browser's localStorage has ns_newspeak_editor set to true (localStorage.setItem('ns_newspeak_editor', 'true'), then reload; removeItem to go back). A host without localStorage (the native one, whose Hopscotch's editor is always Newspeak's) is asked nothing. *)
+			
+			([ 'true' = (localStorage getItem: 'ns_newspeak_editor') ] on: Exception
+				do: [:e | false ]) ifFalse: [ ^self ].
+			p hopscotch useNewspeakEditing: (TextEditing usingPlatform: p
+					textLayout: (TextLayout usingPlatform: p
+						sceneTree: (SceneTree usingPlatform: p)))
 		)
 		public launch: s <Subject> = (
 			browsing launch: s inWindow: browsing IDEWindow
@@ -588,10 +633,7 @@ class HopscotchWebIDE packageUsing: manifest = (
 				ast: asts
 				namespace: namespacing Root
 		)
-		maxStoredVersion ^<Integer> = (
-			^lastSavedTime max: lastBackupTime
-		)
-		maybeCommitBaselineFor: className <String> files: baselineFiles <Map[String, String]> ^<Alien[Promise]> = (
+		maybeCommitBaselineFor: className <String> files: baselineFiles <Map[String, String]> ^<Promise> = (
 			(* Inspect drafts: if its latest tree under '<className>/' matches the
    live baseline, do nothing. Otherwise stage the baseline and commit it
    with either 'Baseline: ' (drafts had no prior <className>/) or
@@ -599,22 +641,22 @@ class HopscotchWebIDE packageUsing: manifest = (
 			
 			| prefix |
 			prefix:: className , '/'.
-			^(drafts divergesFromHEAD: prefix newFiles: baselineFiles) then: (platformHolder js once: [:diverged |
-						diverged ifFalse: [ Promise resolve: nil ]
-							ifTrue: [
-								(drafts hasSubtree: className) then: (platformHolder js once: [:hasExisting |
-											| label prefixesArr |
-											label:: hasExisting ifTrue: [ 'Resync from vfuel: ' ]
-												ifFalse: [ 'Baseline: ' ].
-											prefixesArr:: List new.
-											prefixesArr add: prefix.
-											(drafts stageSubtreeReplacements: prefixesArr asArray
-												newFiles: baselineFiles) then: (platformHolder js once: [:diff |
-														drafts commit: label , className
-													])
-										])
-							]
-					])
+			^NewspeakPromise when: (draftsRecorder divergesFromHEAD: prefix
+					newFiles: baselineFiles)
+				fulfilled: [:diverged |
+					diverged ifFalse: [ nil ]
+						ifTrue: [
+							NewspeakPromise when: (draftsRecorder hasSubtree: className)
+								fulfilled: [:hasExisting |
+									| label |
+									label:: hasExisting ifTrue: [ 'Resync from vfuel: ' ]
+										ifFalse: [ 'Baseline: ' ].
+									NewspeakPromise when: (draftsRecorder stageSubtreeReplacements: {prefix. }
+											newFiles: baselineFiles)
+										fulfilled: [:diff | draftsRecorder commit: label , className ]
+								]
+						]
+				]
 		)
 		memberKindOf: leaf <String> ^<String> = (
 			(* leaf is one of 'header', 'method.<encoded sel>', 'lazy-slot.<name>',
@@ -645,7 +687,7 @@ class HopscotchWebIDE packageUsing: manifest = (
 	   the at:put: cascade in populateNamespaceUsingPlatform: when
 	   that list changes. *)
 			
-			^{'AccessModifierTesting'. 'AccessModifierTestingConfiguration'. 'AI_IDE_Support'. 'AIAccess'. 'ActivationMirrorTesting'. 'ActivationMirrorTestingConfiguration'. 'Browsing'. 'BuildInfo'. 'BytecodeSimulatorForJS'. 'Collections'. 'CombinatorialParsing'. 'Debugging'. 'DeploymentManager'. 'DocumentHolder'. 'EurasiaDeployment'. 'Documents'. 'Emmanuel'. 'EmmanuelBlocks'. 'EmmanuelHTMLPresenters'. 'EmmanuelFromBibTeX'. 'Ampleforth'. 'EmmanuelEdit'. 'EmmanuelFromHTML'. 'EmmanuelIncremental'. 'AmpleforthEditor'. 'EmmanuelNewspeakHost'. 'AmpleforthView'. 'HopscotchWebIDE'. 'JSTesting'. 'JSTestingConfiguration'. 'JavascriptGeneration'. 'KernelTests'. 'KernelTestsConfiguration'. 'MemoryHoleTesting'. 'MemoryHoleTestingConfiguration'. 'MetadataParsing'. 'Minitest'. 'MinitestTests'. 'NewspeakBytecodeCompilation'. 'MinitestTestsConfiguration'. 'MinitestUI'. 'MirrorBuilderTesting'. 'MirrorBuilderTestingConfiguration'. 'MirrorGroups'. 'MirrorTesting'. 'MirrorTestingConfiguration'. 'MirrorTestingModel'. 'Namespacing'. 'NewspeakASTs'. 'NewspeakColorization'. 'NewspeakCompilation'. 'NewspeakGrammar'. 'NewspeakParsing'. 'NewspeakPrettyPrinter'. 'NewspeakPrettyPrinterTesting'. 'NewspeakPrettyPrinterTestingConfiguration'. 'Newspeak2V5BytecodeCompilation'. 'NewspeakTypechecker'. 'NewspeakTypecheckerTesting'. 'NewspeakTypecheckerTestingConfiguration'. 'HopscotchForCroquet'. 'JSForCroquet'. 'Repositories'. 'Streams'. 'V5BytecodeSimulation'. 'VCSCore'. 'VCSDiffing'. 'VCSIsomorphicGitBackendProvider'. 'VCSLib'. 'VCSSourceMirrors'. 'WebFiles'. 'WorkspaceHolder'. 'WorkspaceManager'. }
+			^{'AccessModifierTesting'. 'AccessModifierTestingConfiguration'. 'AI_IDE_Support'. 'AIAccess'. 'ActivationMirrorTesting'. 'ActivationMirrorTestingConfiguration'. 'Browsing'. 'BuildInfo'. 'BytecodeSimulatorForJS'. 'Collections'. 'CombinatorialParsing'. 'Debugging'. 'DeploymentManager'. 'DocumentHolder'. 'EurasiaDeployment'. 'Documents'. 'Emmanuel'. 'EmmanuelBlocks'. 'EmmanuelHTMLPresenters'. 'EmmanuelFromBibTeX'. 'Ampleforth'. 'EmmanuelEdit'. 'EmmanuelFromHTML'. 'EmmanuelIncremental'. 'AmpleforthEditor'. 'EmmanuelNewspeakHost'. 'AmpleforthView'. 'HopscotchWebIDE'. 'JSTesting'. 'JSTestingConfiguration'. 'JavascriptGeneration'. 'KernelTests'. 'KernelTestsConfiguration'. 'MemoryHoleTesting'. 'MemoryHoleTestingConfiguration'. 'MetadataParsing'. 'Minitest'. 'MinitestTests'. 'NewspeakBytecodeCompilation'. 'MinitestTestsConfiguration'. 'MinitestUI'. 'MirrorBuilderTesting'. 'MirrorBuilderTestingConfiguration'. 'MirrorGroups'. 'MirrorTesting'. 'MirrorTestingConfiguration'. 'MirrorTestingModel'. 'Namespacing'. 'NewspeakASTs'. 'NewspeakColorization'. 'NewspeakCompilation'. 'SceneTree'. 'TextLayout'. 'TextEditing'. 'NewspeakGrammar'. 'NewspeakParsing'. 'NewspeakPrettyPrinter'. 'NewspeakPrettyPrinterTesting'. 'NewspeakPrettyPrinterTestingConfiguration'. 'Newspeak2V5BytecodeCompilation'. 'NewspeakTypechecker'. 'NewspeakTypecheckerTesting'. 'NewspeakTypecheckerTestingConfiguration'. 'HopscotchForCroquet'. 'JSForCroquet'. 'Repositories'. 'Streams'. 'V5BytecodeSimulation'. 'VCSCore'. 'VCSDiffing'. 'VCSIsomorphicGitBackendProvider'. 'VCSLib'. 'VCSSourceMirrors'. 'WebFiles'. 'WorkspaceHolder'. 'WorkspaceManager'. }
 		)
 		public noteSwallowed: e <Exception> in: context <String> = (
 			(* For code that must not let a failure propagate (a typechecker glitch must
@@ -657,14 +699,11 @@ class HopscotchWebIDE packageUsing: manifest = (
 			[ ('[IDE] ' , context , ' failed: ' , e printString) out ] on: Error
 				do: [:ignored |]
 		)
-		partitionDiffPaths: jsArray marker: key into: pathsByClass <Map[String, Map[String, List[String]]]> = (
-			(* jsArray is a JS array of paths like 'Foo/method.bar.ns' or
-   'Foo/D/method.qux.ns'. Drop each path into pathsByClass[<topLevel>][key]. *)
+		partitionDiffPaths: paths <List[String]> marker: key into: pathsByClass <Map[String, Map[String, List[String]]]> = (
+			(* paths is a List of paths like 'Foo/method.bar.ns' or
+   'Foo/D/method.qux.ns' (draftsRecorder's diff). Drop each path into pathsByClass[<topLevel>][key]. *)
 			
-			0 to: (jsArray at: 'length') - 1
-				do: [:i |
-					| p |
-					p:: jsArray at: i.
+			paths do: [:p |
 					
 					(* A class's paths start with its name, or with platform/<P>/ and its name for a platform module. *)
 					pathsByClass keysAndValuesDo: [:className :block |
@@ -787,6 +826,12 @@ class HopscotchWebIDE packageUsing: manifest = (
 				at: 'MinitestUI' put: MinitestUI;
 				at: 'Namespacing' put: Namespacing;
 				at: 'NewspeakColorization' put: NewspeakColorization;
+				at: 'SceneTree' put: SceneTree;
+				at: 'TextLayout' put: TextLayout;
+				at: 'TextEditing' put: TextEditing;
+				at: 'SceneTree' put: SceneTree;
+				at: 'TextLayout' put: TextLayout;
+				at: 'TextEditing' put: TextEditing;
 				at: 'HopscotchWebIDE'
 					put: (topLevelClassOf: (p mirrors ObjectMirror reflecting: self)) reflectee;
 				at: 'CombinatorialParsing' put: CombinatorialParsing;
@@ -903,36 +948,28 @@ class HopscotchWebIDE packageUsing: manifest = (
 					classNamesInOrder add: name
 				].
 			
-			(* Start the chain with a resolved Promise rather than calling
-     drafts ensureInitialized directly: that's a protected method
-     (default access) so an external send DNUs. The public DraftsRepo
-     methods we ultimately call (hasSubtree:, divergesFromHEAD:newFiles:,
-     stageSubtreeReplacements:newFiles:) each invoke ensureInitialized
-     internally, so the init runs exactly once anyway. *)
-			chain:: Promise resolve: nil.
+			(* A chain of Newspeak promises (draftsRecorder answers them on every host), started resolved; each DraftsRepo method initializes the repository if need be. *)
+			chain:: NewspeakPromise fulfilled: nil.
 			classNamesInOrder do: [:cn |
 					| baselineFiles |
 					baselineFiles:: baselineMap at: cn ifAbsent: [ nil ].
 					(nil = baselineFiles or: [ baselineFiles isEmpty ]) ifFalse: [
-							chain:: chain then: (platformHolder js once: [:r |
-										maybeCommitBaselineFor: cn files: baselineFiles
-									])
+							chain:: NewspeakPromise when: chain
+								fulfilled: [:r | maybeCommitBaselineFor: cn files: baselineFiles ]
 						]
 				].
-			chain:: chain then: (platformHolder js once: [:r |
-						| prefixesArr |
-						prefixesArr:: List new.
-						touchedPrefixes do: [:pp | prefixesArr add: pp ].
-						(drafts stageSubtreeReplacements: prefixesArr asArray
-							newFiles: acceptFiles) then: (platformHolder js once: [:diff |
-									| msg |
-									msg:: acceptMessageFromDiff: diff classNames: touchedNames.
-									drafts commit: msg
-								])
-					]).
-			promise: chain
-				then: [:sha | nil ]
-				onError: [:err |
+			chain:: NewspeakPromise when: chain
+				fulfilled: [:r |
+					NewspeakPromise when: (draftsRecorder stageSubtreeReplacements: touchedPrefixes asArray
+							newFiles: acceptFiles)
+						fulfilled: [:diff |
+							draftsRecorder commit: (acceptMessageFromDiff: diff
+									classNames: touchedNames)
+						]
+				].
+			NewspeakPromise when: chain
+				fulfilled: [:sha | nil ]
+				broken: [:err |
 					('Drafts commit failed: ' , err printString) out.
 					nil
 				]
@@ -1114,57 +1151,6 @@ class HopscotchWebIDE packageUsing: manifest = (
 				]
 		)
 	) : ()
-	class RestoreDialog usingPlatform: p = (
-		|
-			private List = p collections List.
-			private Presenter = p hopscotch Presenter.
-			private Subject = p hopscotch Subject.
-			window = p hopscotch HopscotchWindow openSubject: (RestoreDialogSubject onModel: p).
-		|
-	) (
-		class RestoreDialogPresenter onSubject: s = Presenter onSubject: s (
-		) (
-			definition = (
-				^column: {label: 'You have backup changes that are newer than your last save. Do you want to restore these changes, or load from the last save?'. row: {button: 'Restore from backup'
-							action: [ subject restoreBackup ]. button: 'Load older saved version'
-							action: [ subject loadSaved ]. button: 'Use current version, ignoring both saved and backup versions'
-							action: [ subject useCurrent ]. }. }
-			)
-			public isKindOfRestoreDialogPresenter ^<Boolean> = (
-				^true
-			)
-			isMyKind: other <Fragment> ^<Boolean> = (
-				^other isKindOfRestoreDialogPresenter
-			)
-		) : ()
-		public class RestoreDialogSubject onModel: p = Subject onModel: p (
-		) (
-			public createPresenter = (
-				^RestoreDialogPresenter onSubject: self
-			)
-			public isKindOfRestoreDialogSubject ^<Boolean> = (
-				^true
-			)
-			isMyKind: other <Subject> ^<Boolean> = (
-				^other isKindOfRestoreDialogSubject
-			)
-			public loadSaved = (
-				window exit.
-				setupIDEWith: (loadFrom: #lastSaved usingPlatform: model) using: model
-			)
-			public restoreBackup = (
-				window exit.
-				setupIDEWith: (loadFrom: #backup usingPlatform: model) using: model
-			)
-			public title ^<String> = (
-				^'Newspeak IDE'
-			)
-			public useCurrent = (
-				window exit.
-				setupIDEWith: List new using: model
-			)
-		) : ()
-	) : ()
 	addEurasiaDeploymentTo: ns = (
 		(* Root's modules that an image may lack (nil), so they are entered only when present: the deployment module and psoup's public kernel, for deploying to Eurasia from the IDE's sources (DeploymentManager), and psoup's WebCompiler, for deploying to psoup, which carries psoup primitives and so is absent from an IDE on Eurasia. *)
 		
@@ -1172,6 +1158,15 @@ class HopscotchWebIDE packageUsing: manifest = (
 				nil = (pair at: 2) ifFalse: [ ns at: (pair at: 1) put: (pair at: 2) ]
 			].
 		^ns
+	)
+	apiKeyFor: cls ide: ide platform: platform ^<String | UndefinedObject> = (
+		(* The API key stored for the provider class cls, from the host's secrets (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1: localStorage on the web, under ns_ai_apikey_<class name>; the Keychain natively), or nil. A failure to read it is logged (never the key) and treated as no key. *)
+		
+		^[ (platform host secretsFor: 'ns_ai_apikey_') at: cls name ] on: Exception
+			do: [:e |
+				ide noteSwallowed: e in: 'reading the API key for ' , cls name.
+				nil
+			]
 	)
 	armDebuggerFor: ide platform: platform = (
 		(* Stage 3: an unhandled signal in event-driven code reconstructs the failed stack (when the deploy was compiled with shadow frames) and opens the debugger on it. Failure-tolerant: platforms without the hook API, or without mirrors, simply stay unarmed -- logged, so a broken hook on a platform that has one is visible. *)
@@ -1204,20 +1199,6 @@ class HopscotchWebIDE packageUsing: manifest = (
 					]
 			]
 	)
-	ensureLocalStorage: localStorage = (
-		(localStorage getItem: #lastBackupTime) isNil ifTrue: [
-				localStorage setItem: #lastBackupTime to: 0
-			].
-		(localStorage getItem: #backup) isNil ifTrue: [
-				localStorage setItem: #backup to: '{}'
-			].
-		(localStorage getItem: #lastSavedTime) isNil ifTrue: [
-				localStorage setItem: #lastSavedTime to: 0
-			].
-		(localStorage getItem: #lastSaved) isNil ifTrue: [
-				localStorage setItem: #lastSaved to: '{}'
-			]
-	)
 	eurasiaNamespaceIn: ns = (
 		(* Eurasia's modules, by their own names (PLATFORM_NAMESPACES_DESIGN_2026-11-18.md): Root's Eurasia namespace, whose sources deployments to Eurasia package (DeploymentManager). Absent (nil) where the image lacks them. *)
 		
@@ -1227,10 +1208,6 @@ class HopscotchWebIDE packageUsing: manifest = (
 		^ns
 	)
 	public ideUsingPlatform: p = (
-		(* The call to ensureLocalStorage: is usually redundant, except when other tools embed the IDE using
-       this method as the entry point. *)
-		
-		ensureLocalStorage: p js localStorage.
 		^HopscotchWebIDE usingPlatform: p
 	)
 	jsNamespaceIn: ns = (
@@ -1246,43 +1223,11 @@ class HopscotchWebIDE packageUsing: manifest = (
 			at: 'CroquetRuntime' put: JSCroquetRuntime;
 			yourself
 	)
-	loadFrom: lsKey <Symbol> usingPlatform: p ^<List[MixinMirror]> = (
-		[
-			| json = JSON usingPlatform: p. localStorage = p js localStorage. recoveredMap <Map[String] | Nil> = json decode: ([
-					localStorage getItem: lsKey
-				] on: Error do: [:e | nil ]). recoveredCode = recoveredMap isNil ifFalse: [
-					recoveredMap values
-				]
-				ifTrue: [ p collections List new ]. bs <List[ClassDeclarationBuilder]> = recoveredCode collect: [:s <String> |
-					p mirrors ClassDeclarationBuilder fromUnitSource: s
-				]. forbidden <Set[Symbol]> = p collections Set withAll: {#HopscotchWebIDE. #InternalKernel. }. filtered = bs reject: [:b |
-					forbidden includes: b name
-				]. mixins <List[MixinMirror]> = p mirrors installer install: filtered
-				into: (namespaceGivenPlatform: p). |
-			^mixins
-		] on: Error
-			do: [:msg |
-				msg out.
-				nil
-			].
-		^p collections List new
-	)
-	loadOrRestoreUsingPlatform: p = (
-		| localStorage <Alien[LocalStorage]> = p js localStorage. lastBackupTime = Integer parse: ([
-				localStorage getItem: #lastBackupTime
-			] on: Error do: [:e | 0 ])
-			radix: 10. lastSavedTime = Integer parse: ([
-				localStorage getItem: #lastSavedTime
-			] on: Error do: [:e | 0 ])
-			radix: 10. |
-		lastBackupTime > lastSavedTime ifTrue: [ RestoreDialog usingPlatform: p ]
-			ifFalse: [ setupIDEWith: (loadFrom: #lastSaved usingPlatform: p) using: p ]
-	)
 	public main: platform <Platform> args: args <{String}> = (
-		| ide |
-		ensureLocalStorage:: platform js localStorage.
-		(platform js global at: 'document') at: 'title' put: 'Newspeak IDE'.
-		loadOrRestoreUsingPlatform: platform
+		(* The IDE starts on the image it is in: snapshots keep an image, and the drafts repository every Accept (there is no backup in local storage, and no choice of what to start from). *)
+		
+		platform hopscotch applicationTitle: 'Newspeak IDE'.
+		setupIDEUsing: platform
 	)
 	namespaceGivenPlatform: p ^<Map[Symbol, Object]> = (
 		| platformMirror <ObjectMirror> = p mirrors ObjectMirror reflecting: p. runtimeClass <ClassMirror> = topLevelClassOf: platformMirror. ns = p collections Map new. |
@@ -1369,13 +1314,9 @@ class HopscotchWebIDE packageUsing: manifest = (
        running outside any synchronized event handler. *)
 		
 		| key url |
-		key:: [ platform js localStorage getItem: 'ns_ai_apikey_' , cls name ] on: Exception
-			do: [:e |
-				ide noteSwallowed: e in: 'reading the API key for ' , cls name.
-				nil
-			].
+		key:: apiKeyFor: cls ide: ide platform: platform.
 		key isNil ifTrue: [ key:: '' ].
-		url:: [ platform js localStorage getItem: 'ns_ai_baseurl_' , cls name ] on: Exception
+		url:: [ (platform host settingsFor: 'ns_ai_') at: 'baseurl_' , cls name ] on: Exception
 			do: [:e |
 				ide noteSwallowed: e in: 'reading the base URL for ' , cls name.
 				nil
@@ -1394,7 +1335,7 @@ class HopscotchWebIDE packageUsing: manifest = (
        picker on screen picks up the new cache. A missing key reads as nil
        without error; a storage failure is logged and treated as no key.
 
-       NB: this runs from setupIDEWith:using:, which is not a synchronized event
+       NB: this runs from setupIDEUsing:, which is not a synchronized event
        handler, and it is gated on per-client localStorage - so on the Croquet
        platform clients can reach it a different number of times, which skews
        the coordinated-fetch ordinal for the endpoints it touches. It is
@@ -1403,11 +1344,7 @@ class HopscotchWebIDE packageUsing: manifest = (
        from a synchronized trigger is what makes this path unnecessary. *)
 		
 		| key |
-		key:: [ platform js localStorage getItem: 'ns_ai_apikey_' , cls name ] on: Exception
-			do: [:e |
-				ide noteSwallowed: e in: 'reading the API key for ' , cls name.
-				nil
-			].
+		key:: apiKeyFor: cls ide: ide platform: platform.
 		(key isNil or: [ key isEmpty ]) ifTrue: [ ^self ].
 		(cls apiKey: key model: 'discovery') refreshAvailableModelsThen: [
 				ide browsing updateCurrentDisplay
@@ -1441,13 +1378,10 @@ class HopscotchWebIDE packageUsing: manifest = (
 			ide: ide
 			platform: platform
 	)
-	setupIDEWith: mixins using: platform = (
+	setupIDEUsing: platform = (
 		| ide = ideUsingPlatform: platform. namespace = ide namespacing Root. |
 		augmentNamespace: namespace withPlatform: platform local.
 		ide setupNames.
-		mixins do: [:m <MixinMirror> |
-				namespace at: m name put: m declaration applyToObject reflectee
-			].
 		ide launch: ide browsing HomeSubject new.
 		armDebuggerFor: ide platform: platform.
 		platform actors whenRestored: [ ide restoreDisplay ].

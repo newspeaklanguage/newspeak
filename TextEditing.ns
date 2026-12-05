@@ -1,0 +1,968 @@
+Newspeak3
+'Graphics'
+class TextEditing usingPlatform: platform textLayout: tl = (
+	(* Editing text, in Newspeak (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, step 2): a TextEditor holds the text, the caret and the selection, what an input method is composing, and the undo history, and carries out the editing commands as AppKit names them (insertNewline:, deleteWordBackward:, moveUpAndModifySelection: ...), the web surface mapping its keys to the same names. It lays its text out with TextLayout (its block), so it knows lines, words and where things are; a surface (a Hopscotch's) draws it and gives it its input. It knows nothing of scenes or the DOM. Offsets are byte offsets in the text, at characters' starts; the input method's ranges are in characters. *)
+	
+	|
+		private List = platform collections List.
+		private Color = tl sceneTree Color.
+		public textLayout = tl.
+	|
+) (
+	public class CodeStyles new = (
+		(* Styles given to ranges of a text, as a colorizer gives them (CodeMirrorFragment's style:from:to:): a TextStyle, or a CSS string of the declarations Browsing's colorizer uses (color by name or #rrggbb, font-weight, font-style, font-family serif / monospace / sans, text-decoration underline / line-through, background), over a base style. A code editor on any surface keeps one, and styles its text with styledText:base:. *)
+		
+		|
+			public ranges ::= List new.
+		|
+	) (
+		colorNamed: name <String> ^<Color> = (
+			| n |
+			n:: name.
+			(n startsWith: '#') ifTrue: [
+					^Color r: (hex: (n copyFrom: 2 to: 3)) / 255
+						g: (hex: (n copyFrom: 4 to: 5)) / 255
+						b: (hex: (n copyFrom: 6 to: 7)) / 255
+						a: 1
+				].
+			{{'black'. 0. 0. 0. }. {'red'. 1. 0. 0. }. {'orange'. 1. 165 / 255. 0. }. {'gray'. 128 / 255. 128 / 255. 128 / 255. }. {'grey'. 128 / 255. 128 / 255. 128 / 255. }. {'blue'. 0. 0. 1. }. {'magenta'. 1. 0. 1. }. {'green'. 0. 128 / 255. 0. }. {'purple'. 128 / 255. 0. 128 / 255. }. {'brown'. 165 / 255. 42 / 255. 42 / 255. }. {'white'. 1. 1. 1. }. {'yellow'. 1. 1. 0. }. } do: [:row |
+					(lowercase: n) = (row at: 1) ifTrue: [
+							^Color r: (row at: 2) g: (row at: 3) b: (row at: 4) a: 1
+						]
+				].
+			^Color black
+		)
+		hex: s <String> ^<Integer> = (
+			| n |
+			n:: 0.
+			1 to: s size
+				do: [:i |
+					| b |
+					b:: s at: i.
+					n:: n * 16 + (b <= 57 ifTrue: [ b - 48 ] ifFalse: [ (b bitOr: 32) - 87 ])
+				].
+			^n
+		)
+		lowercase: s <String> ^<String> = (
+			| out |
+			out:: ''.
+			1 to: s size
+				do: [:i |
+					| b |
+					b:: s at: i.
+					out:: out , (s copyFrom: i to: i).
+					(b >= 65 and: [ b <= 90 ]) ifTrue: [
+							out:: (out copyFrom: 1 to: out size - 1) , (String fromRunes: {b + 32. })
+						]
+				].
+			^out
+		)
+		public reset = (
+			ranges:: List new
+		)
+		split: s <String> on: byte <Integer> ^<List[String]> = (
+			(* The parts of s between bytes of the value given. *)
+			
+			| parts start |
+			parts:: List new.
+			start:: 1.
+			1 to: s size
+				do: [:i |
+					byte = (s at: i) ifTrue: [
+							parts add: (s copyFrom: start to: i - 1).
+							start:: i + 1
+						]
+				].
+			parts add: (s copyFrom: start to: s size).
+			^parts
+		)
+		public style: style from: start <Integer> to: end <Integer> = (
+			(* Show the text from start to end (1-origin, inclusive byte indices, as Newspeak strings are indexed) in style, over the ranges before. A style given as CSS is made a TextStyle when the text is styled, over the base it is styled in: an editor may be styled before it is shown. *)
+			
+			ranges add: {start - 1. end. style. }
+		)
+		public styledText: s <String> base: base <TextStyle> ^<StyledText> = (
+			(* s in base, with the ranges' styles over it, each over those before. *)
+			
+			| index t runStart |
+			t:: textLayout StyledText new.
+			s isEmpty ifTrue: [ ^t ].
+			index:: Array new: s size.
+			1 to: ranges size
+				do: [:k |
+					| r |
+					r:: ranges at: k.
+					((r at: 1) max: 0) + 1 to: ((r at: 2) min: s size)
+						do: [:i | index at: i put: k ]
+				].
+			runStart:: 1.
+			2 to: s size + 1
+				do: [:i |
+					(i > s size or: [ ((index at: i) = (index at: runStart)) not ]) ifTrue: [
+							t add: (s copyFrom: runStart to: i - 1)
+								style: (nil = (index at: runStart) ifTrue: [ base ]
+									ifFalse: [
+										textStyleFor: ((ranges at: (index at: runStart)) at: 3) over: base
+									]).
+							runStart:: i
+						]
+				].
+			^t
+		)
+		public textStyleFor: style over: base <TextStyle> ^<TextStyle> = (
+			(* A TextStyle as it is, or one made from a CSS string over base. *)
+			
+			| font color background underline strike bold italic family |
+			style isKindOfString ifFalse: [ ^style ].
+			color:: base color.
+			background:: nil.
+			underline:: false.
+			strike:: false.
+			bold:: false.
+			italic:: false.
+			family:: 'Helvetica'.
+			(split: style on: 59) do: [:declaration |
+					| parts property value |
+					parts:: split: declaration on: 58.
+					parts size >= 2 ifTrue: [
+							property:: lowercase: (trimmed: (parts at: 1)).
+							value:: trimmed: (parts at: 2).
+							'color' = property ifTrue: [ color:: colorNamed: value ].
+							('background' = property or: [ 'background-color' = property ]) ifTrue: [
+									background:: colorNamed: value
+								].
+							'font-weight' = property ifTrue: [ bold:: 'bold' = (lowercase: value) ].
+							'font-style' = property ifTrue: [ italic:: 'italic' = (lowercase: value) ].
+							'font-family' = property ifTrue: [
+									family:: ((lowercase: value) includesSubstring: 'mono') ifTrue: [
+											'Menlo'
+										]
+										ifFalse: [
+											(lowercase: value) = 'serif' ifTrue: [ 'Times' ]
+												ifFalse: [ 'Helvetica' ]
+										]
+								].
+							'text-decoration' = property ifTrue: [
+									underline:: (lowercase: value) includesSubstring: 'underline'.
+									strike:: (lowercase: value) includesSubstring: 'line-through'
+								]
+						]
+				].
+			font:: textLayout font: family bold: bold italic: italic size: base font size.
+			^textLayout TextStyle font: font
+				color: color
+				background: background
+				underline: underline
+				strikethrough: strike
+				shift: 0
+		)
+		trimmed: s <String> ^<String> = (
+			| a b |
+			a:: 1.
+			b:: s size.
+			[ a <= b and: [ 32 = (s at: a) ] ] whileTrue: [ a:: a + 1 ].
+			[ b >= a and: [ 32 = (s at: b) ] ] whileTrue: [ b:: b - 1 ].
+			^s copyFrom: a to: b
+		)
+	) : ()
+	public class Edit at: s <Integer> removed: r <String> inserted: i <String> caret: c <Integer> anchor: a <Integer> = (
+		(* A change to the text, as undo needs it: at start, removed was replaced by inserted; the caret and anchor were where they are given before it. kind says what made it (typing, deleting, or anything else), so that typing and deleting go on in one edit. *)
+		
+		|
+			public start <Integer> ::= s.
+			public removed <String> ::= r.
+			public inserted <String> ::= i.
+			public caretBefore <Integer> = c.
+			public anchorBefore <Integer> = a.
+			public kind <String>
+		|
+	) (
+	) : ()
+	public class TextEditor new = (
+		(* The state of an editor and its commands. A surface sets its style (or a styler, which makes styled text from the text), its measurer and width (nil for lines that do not wrap), and what to do when the text changes (onChange), is accepted (onAccept: Enter in a single line, accept: in any, Command-Enter on the Mac), evaluated (onEvaluate: evaluate:, Shift-Enter, a line break if there is no onEvaluate), accepted if it can be and else evaluated (acceptOrEvaluate:, Shift-Command-Enter, as CodeMirror's editors in the IDE took it; canAccept says whether it can), or cancelled (Escape). With autoIndent, a line break keeps the indentation of the line it breaks, as CodeMirror's newlineAndIndent did, and when it must be shown again (onShow); and the clipboard (copier, paster). Several lines (multiline) or one, where line breaks typed or pasted become spaces and Enter accepts. *)
+		
+		|
+			public buffer <String> ::= ''.
+			public caret <Integer> ::= 0.
+			public anchor <Integer> ::= 0.
+			public markStart <Integer>
+			public markEnd <Integer>
+			public multiline <Boolean> ::= true.
+			public readOnly <Boolean> ::= false.
+			public style
+			public styler <[:String | StyledText]>
+			public measurer
+			widthX <Number>
+			public onChange <[]>
+			public onAccept <[]>
+			public onCancel <[]>
+			public onEvaluate <[]>
+			public canAccept <[Boolean]>
+			public autoIndent <Boolean> ::= false.
+			public onShow <[]>
+			public copier <[:String | Object]>
+			public paster <[String]>
+			blockX
+			goalX <Number>
+			undoStack = List new.
+			redoStack = List new.
+			pressStart <Integer>
+			pressEnd <Integer>
+			pressClicks <Integer> ::= 1.
+			markOriginal <String>
+			caretAtCommand <Integer>
+			anchorAtCommand <Integer>
+		|
+	) (
+		public answer: question <String> = (
+			(* An input method's question, in characters. *)
+			
+			| start end |
+			'selectedRange' = question ifTrue: [
+					start:: characters: (caret min: anchor).
+					end:: characters: (caret max: anchor).
+					^{start. end - start. }
+				].
+			'markedRange' = question ifTrue: [
+					markStart isNil ifTrue: [ ^nil ].
+					^{characters: markStart. (characters: markEnd) - (characters: markStart). }
+				].
+			'hasMarkedText' = question ifTrue: [ ^markStart isNil not ].
+			'caretRect' = question ifTrue: [ ^block caretRectAt: caret ].
+			^nil
+		)
+		public block = (
+			(* The text laid out, made again when the text or the width has changed. *)
+			
+			blockX isNil ifTrue: [
+					blockX:: textLayout TextBlock text: styledText style: style.
+					blockX layoutWidth: widthX measuring: measurer
+				].
+			^blockX
+		)
+		breakTyping = (
+			(* What is typed or deleted next is an edit of its own. *)
+			
+			undoStack isEmpty ifFalse: [ undoStack last kind: nil ]
+		)
+		changed = (
+			blockX:: nil.
+			onChange isNil ifFalse: [ onChange value ]
+		)
+		characters: offset <Integer> ^<Integer> = (
+			(* How many characters the text has before the byte offset. *)
+			
+			| n |
+			n:: 0.
+			1 to: offset
+				do: [:i | (isContinuation: (buffer at: i)) ifFalse: [ n:: n + 1 ] ].
+			^n
+		)
+		public collapseTo: offset <Integer> = (
+			caret:: offset.
+			anchor:: offset
+		)
+		public command: selector <String> ^<Boolean> = (
+			(* An editing command, as AppKit names it (doCommandBySelector:); answers whether it was one this editor carries out. *)
+			
+			| extend name target |
+			extend:: selector endsWith: 'AndModifySelection:'.
+			name:: extend ifTrue: [ (selector copyFrom: 1 to: selector size - 19) , ':' ]
+				ifFalse: [ selector ].
+			(isVertical: name) ifFalse: [ goalX:: nil ].
+			target:: targetOf: name extending: extend.
+			target isNil ifFalse: [
+					extend ifTrue: [ caret:: target ] ifFalse: [ collapseTo: target ].
+					breakTyping.
+					^shown
+				].
+			^edit: selector
+		)
+		copySelection = (
+			| start end |
+			start:: caret min: anchor.
+			end:: caret max: anchor.
+			(start = end or: [ copier isNil ]) ifTrue: [ ^self ].
+			copier value: (buffer copyFrom: start + 1 to: end)
+		)
+		public currentColumnNumber ^<Integer> = (
+			(* The caret's column in its line, in characters, from 0. *)
+			
+			| start n |
+			start:: paragraphStartOf: caret.
+			n:: 0.
+			start + 1 to: caret
+				do: [:i | (isContinuation: (buffer at: i)) ifFalse: [ n:: n + 1 ] ].
+			^n
+		)
+		public currentLine ^<String> = (
+			(* The line (between line breaks) the caret is on. *)
+			
+			^buffer copyFrom: (paragraphStartOf: caret) + 1 to: (paragraphEndOf: caret)
+		)
+		public currentLineNumber ^<Integer> = (
+			(* The caret's line, from 0. *)
+			
+			| n |
+			n:: 0.
+			1 to: caret do: [:i | 10 = (buffer at: i) ifTrue: [ n:: n + 1 ] ].
+			^n
+		)
+		deleteTo: target <Integer> kind: kind <String> ^<Boolean> = (
+			(* Delete the selection, or, if there is none, from the caret to target. *)
+			
+			readOnly ifTrue: [ ^true ].
+			caret = anchor ifTrue: [
+					target = caret ifTrue: [ ^true ].
+					anchor:: target
+				].
+			^replaceSelectionWith: '' kind: kind
+		)
+		public dragTo: p <Point> = (
+			(* The mouse dragged to p (in the text's coordinates): the selection from where it was pressed, by the unit it was pressed by (characters, words, paragraphs). *)
+			
+			| offset |
+			offset:: block offsetAt: p.
+			offset < pressStart ifTrue: [
+					anchor:: pressEnd.
+					caret:: unitStartOf: offset
+				]
+				ifFalse: [
+					anchor:: pressStart.
+					caret:: unitEndOf: offset
+				].
+			shown
+		)
+		edit: selector <String> ^<Boolean> = (
+			(* The commands that change the text, or copy it, accept or cancel it, or select. *)
+			
+			| start end |
+			remember.
+			start:: caret min: anchor.
+			end:: caret max: anchor.
+			(selector = 'insertNewline:' or: [
+					selector = 'insertLineBreak:' or: [
+							selector = 'insertNewlineIgnoringFieldEditor:'
+						]
+				]) ifTrue: [
+					multiline ifFalse: [
+							onAccept isNil ifFalse: [ onAccept value ].
+							^true
+						].
+					^insert: (String fromRunes: {10. }) , (autoIndent ifTrue: [
+								indentationAt: caret
+							]
+							ifFalse: [ '' ])
+				].
+			'insertTab:' = selector ifTrue: [
+					multiline ifFalse: [ ^false ].
+					^insert: (String fromRunes: {9. })
+				].
+			'accept:' = selector ifTrue: [
+					onAccept isNil ifFalse: [ onAccept value ].
+					^true
+				].
+			'acceptOrEvaluate:' = selector ifTrue: [
+					(canAccept isNil or: [ canAccept value ]) ifTrue: [ ^edit: 'accept:' ].
+					^edit: 'evaluate:'
+				].
+			'deleteLine:' = selector ifTrue: [
+					readOnly ifTrue: [ ^true ].
+					anchor:: paragraphStartOf: start.
+					caret:: paragraphEndOf: end.
+					caret < buffer size ifTrue: [ caret:: caret + 1 ]
+						ifFalse: [ anchor > 0 ifTrue: [ anchor:: anchor - 1 ] ].
+					^replaceSelectionWith: '' kind: nil
+				].
+			('indentMore:' = selector or: [
+					'insertTab:' = selector and: [ multiline and: [ start < end ] ]
+				]) ifTrue: [ ^indentFrom: start to: end by: 1 ].
+			('indentLess:' = selector or: [ 'insertBacktab:' = selector ]) ifTrue: [
+					multiline ifFalse: [ ^false ].
+					^indentFrom: start to: end by: -1
+				].
+			('deleteToEndOfParagraph:' = selector or: [ 'killLine:' = selector ]) ifTrue: [
+					^deleteTo: ((paragraphEndOf: caret) = caret ifTrue: [ next: caret ]
+							ifFalse: [ paragraphEndOf: caret ])
+						kind: nil
+				].
+			'deleteToBeginningOfParagraph:' = selector ifTrue: [
+					^deleteTo: (paragraphStartOf: caret) kind: nil
+				].
+			'transpose:' = selector ifTrue: [ ^transpose ].
+			'openLine:' = selector ifTrue: [
+					| at |
+					readOnly ifTrue: [ ^true ].
+					at:: caret min: anchor.
+					insert: (String fromRunes: {10. }).
+					collapseTo: at.
+					^shown
+				].
+			'evaluate:' = selector ifTrue: [
+					onEvaluate isNil ifTrue: [ ^edit: 'insertNewline:' ].
+					onEvaluate value.
+					^true
+				].
+			'cancelOperation:' = selector ifTrue: [
+					onCancel isNil ifFalse: [ onCancel value ].
+					^true
+				].
+			'deleteBackward:' = selector ifTrue: [
+					^deleteTo: (previous: caret) kind: 'deleting'
+				].
+			'deleteForward:' = selector ifTrue: [
+					^deleteTo: (next: caret) kind: 'deletingForward'
+				].
+			'deleteWordBackward:' = selector ifTrue: [
+					^deleteTo: (wordLeftOf: caret) kind: nil
+				].
+			'deleteWordForward:' = selector ifTrue: [
+					^deleteTo: (wordRightOf: caret) kind: nil
+				].
+			'deleteToBeginningOfLine:' = selector ifTrue: [
+					^deleteTo: ((lineStartOf: caret) = caret ifTrue: [ previous: caret ]
+							ifFalse: [ lineStartOf: caret ])
+						kind: nil
+				].
+			'deleteToEndOfLine:' = selector ifTrue: [
+					^deleteTo: ((lineEndOf: caret) = caret ifTrue: [ next: caret ]
+							ifFalse: [ lineEndOf: caret ])
+						kind: nil
+				].
+			'selectAll:' = selector ifTrue: [
+					anchor:: 0.
+					caret:: buffer size.
+					^shown
+				].
+			'selectWord:' = selector ifTrue: [
+					anchor:: wordStartAt: caret.
+					caret:: wordEndAt: caret.
+					^shown
+				].
+			('selectLine:' = selector or: [ 'selectParagraph:' = selector ]) ifTrue: [
+					anchor:: paragraphStartOf: start.
+					caret:: paragraphEndOf: end.
+					caret < buffer size ifTrue: [ caret:: caret + 1 ].
+					^shown
+				].
+			'copy:' = selector ifTrue: [
+					copySelection.
+					^true
+				].
+			'cut:' = selector ifTrue: [
+					readOnly ifTrue: [ ^true ].
+					start = end ifTrue: [ ^true ].
+					copySelection.
+					^replaceSelectionWith: '' kind: nil
+				].
+			'paste:' = selector ifTrue: [
+					| pasted |
+					readOnly ifTrue: [ ^true ].
+					paster isNil ifTrue: [ ^true ].
+					pasted:: paster value.
+					pasted isNil ifTrue: [ ^true ].
+					^replaceSelectionWith: (fitting: pasted) kind: nil
+				].
+			'undo:' = selector ifTrue: [ ^undo ].
+			'redo:' = selector ifTrue: [ ^redo ].
+			^false
+		)
+		fitting: s <String> ^<String> = (
+			(* Text to put in: line breaks as newlines (a carriage return and line feed as one), or, in a single line, as spaces. *)
+			
+			| out start i |
+			out:: ''.
+			start:: 1.
+			i:: 1.
+			[ i <= s size ] whileTrue: [
+					| byte |
+					byte:: s at: i.
+					(10 = byte or: [ 13 = byte ]) ifTrue: [
+							out:: out , (s copyFrom: start to: i - 1) , (multiline ifTrue: [
+									String fromRunes: {10. }
+								]
+								ifFalse: [ ' ' ]).
+							(13 = byte and: [ i < s size and: [ 10 = (s at: i + 1) ] ]) ifTrue: [
+									i:: i + 1
+								].
+							start:: i + 1
+						].
+					i:: i + 1
+				].
+			^out , (s copyFrom: start to: s size)
+		)
+		indentationAt: offset <Integer> ^<String> = (
+			(* The tabs and spaces that begin the line offset is on, up to offset. *)
+			
+			| i |
+			i:: paragraphStartOf: offset.
+			[ i < offset and: [ 32 = (buffer at: i + 1) or: [ 9 = (buffer at: i + 1) ] ] ] whileTrue: [
+					i:: i + 1
+				].
+			^buffer copyFrom: (paragraphStartOf: offset) + 1 to: i
+		)
+		indentFrom: start <Integer> to: end <Integer> by: direction <Integer> ^<Boolean> = (
+			(* Indent the lines from start's to end's by a tab more (direction 1), or a tab (or up to four spaces) less (-1), as one edit; the selection then covers them. *)
+			
+			| first last lines out |
+			readOnly ifTrue: [ ^true ].
+			first:: paragraphStartOf: start.
+			last:: paragraphEndOf: ((end > start and: [ end = (paragraphStartOf: end) ]) ifTrue: [
+						end - 1
+					]
+					ifFalse: [ end ]).
+			lines:: buffer copyFrom: first + 1 to: last.
+			out:: ''.
+			(split: lines) do: [:line |
+					out isEmpty ifFalse: [ out:: out , (String fromRunes: {10. }) ].
+					out:: out , (direction > 0 ifTrue: [ (String fromRunes: {9. }) , line ]
+						ifFalse: [ unindented: line ])
+				].
+			anchor:: first.
+			caret:: last.
+			replaceSelectionWith: out kind: nil.
+			anchor:: first.
+			^shown
+		)
+		public insert: s <String> ^<Boolean> = (
+			(* Text typed or chosen: in place of what is being composed, if anything is, else of the selection. *)
+			
+			readOnly ifTrue: [ ^true ].
+			markStart isNil ifTrue: [ remember ].
+			markStart isNil ifFalse: [
+					replace: markStart to: markEnd with: markOriginal.
+					anchor:: markStart.
+					caret:: markStart + markOriginal size.
+					markStart:: nil
+				].
+			^replaceSelectionWith: (fitting: s) kind: 'typing'
+		)
+		isContinuation: byte <Integer> ^<Boolean> = (
+			^128 = (byte bitAnd: 192)
+		)
+		isVertical: name <String> ^<Boolean> = (
+			^'moveUp:' = name or: [
+					'moveDown:' = name or: [ 'pageUp:' = name or: [ 'pageDown:' = name ] ]
+				]
+		)
+		isWordCharacterAt: offset <Integer> ^<Boolean> = (
+			(* Letters, digits and underscores, and every character beyond ASCII. *)
+			
+			| byte |
+			byte:: buffer at: offset + 1.
+			byte >= 128 ifTrue: [ ^true ].
+			^(byte >= 48 and: [ byte <= 57 ]) or: [
+					(byte >= 65 and: [ byte <= 90 ]) or: [
+							(byte >= 97 and: [ byte <= 122 ]) or: [ 95 = byte ]
+						]
+				]
+		)
+		lineEndOf: offset <Integer> ^<Integer> = (
+			(* The end of the line (as laid out) offset is on, before its trailing spaces if it was wrapped. *)
+			
+			| i p line |
+			i:: block paragraphIndexOf: offset.
+			p:: block paragraphs at: i.
+			line:: p lines at: (p lineIndexOf: offset - (block starts at: i)).
+			^(block starts at: i) + (line == p lines last ifTrue: [ line end ]
+				ifFalse: [ line contentEnd ])
+		)
+		lineStartOf: offset <Integer> ^<Integer> = (
+			| i p |
+			i:: block paragraphIndexOf: offset.
+			p:: block paragraphs at: i.
+			^(block starts at: i) + (p lines at: (p lineIndexOf: offset - (block starts at: i))) start
+		)
+		public mark: s <String> selected: range <{Integer. Integer}> = (
+			(* An input method's text being composed: in place of what was being composed (or of the selection), with the caret where the input method puts it (range is in characters, from the composed text's start). *)
+			
+			| start |
+			readOnly ifTrue: [ ^self ].
+			markStart isNil ifTrue: [
+					remember.
+					start:: caret min: anchor.
+					markOriginal:: buffer copyFrom: start + 1 to: (caret max: anchor)
+				]
+				ifFalse: [
+					anchor:: markStart.
+					caret:: markEnd.
+					start:: markStart
+				].
+			replace: start to: (caret max: anchor) with: s.
+			markStart:: start.
+			markEnd:: start + s size.
+			collapseTo: (offsetOf: (range at: 1) from: start).
+			markStart = markEnd ifTrue: [ markStart:: nil ].
+			blockX:: nil.
+			shown
+		)
+		public next: offset <Integer> ^<Integer> = (
+			| i |
+			offset >= buffer size ifTrue: [ ^buffer size ].
+			i:: offset + 1.
+			[ i < buffer size and: [ isContinuation: (buffer at: i + 1) ] ] whileTrue: [
+					i:: i + 1
+				].
+			^i
+		)
+		offsetOf: n <Integer> from: start <Integer> ^<Integer> = (
+			(* The offset n characters after start. *)
+			
+			| i |
+			i:: start.
+			1 to: n do: [:k | i:: next: i ].
+			^i
+		)
+		public paragraphEndOf: offset <Integer> ^<Integer> = (
+			| i |
+			i:: offset.
+			[ i < buffer size and: [ (10 = (buffer at: i + 1)) not ] ] whileTrue: [
+					i:: i + 1
+				].
+			^i
+		)
+		public paragraphStartOf: offset <Integer> ^<Integer> = (
+			| i |
+			i:: offset.
+			[ i > 0 and: [ (10 = (buffer at: i)) not ] ] whileTrue: [ i:: i - 1 ].
+			^i
+		)
+		public press: p <Point> clicks: n <Integer> extending: extend <Boolean> = (
+			(* The mouse pressed at p (in the text's coordinates): the caret there; two clicks select a word, three a paragraph; with shift, the selection extends to it. *)
+			
+			| offset |
+			offset:: block offsetAt: p.
+			markStart:: nil.
+			goalX:: nil.
+			breakTyping.
+			pressClicks:: (n max: 1) min: 3.
+			extend ifTrue: [
+					caret:: offset.
+					pressStart:: anchor min: offset.
+					pressEnd:: anchor max: offset.
+					^shown
+				].
+			pressStart:: unitStartOf: offset.
+			pressEnd:: unitEndOf: offset.
+			anchor:: pressStart.
+			caret:: pressEnd.
+			shown
+		)
+		public previous: offset <Integer> ^<Integer> = (
+			| i |
+			offset <= 0 ifTrue: [ ^0 ].
+			i:: offset - 1.
+			[ i > 0 and: [ isContinuation: (buffer at: i + 1) ] ] whileTrue: [ i:: i - 1 ].
+			^i
+		)
+		pushEditAt: start <Integer> removed: removed <String> inserted: s <String> kind: kind <String> = (
+			| e |
+			
+			(* The caret and anchor as the command found them, not as it moved them to say what it replaces. *)
+			e:: Edit at: start
+				removed: removed
+				inserted: s
+				caret: (caretAtCommand isNil ifTrue: [ caret ] ifFalse: [ caretAtCommand ])
+				anchor: (anchorAtCommand isNil ifTrue: [ anchor ]
+					ifFalse: [ anchorAtCommand ]).
+			e kind: kind.
+			undoStack add: e
+		)
+		redo ^<Boolean> = (
+			| e |
+			redoStack isEmpty ifTrue: [ ^true ].
+			e:: redoStack removeLast.
+			replace: e start to: e start + e removed size with: e inserted.
+			collapseTo: e start + e inserted size.
+			undoStack add: e.
+			e kind: nil.
+			changed.
+			^shown
+		)
+		remember = (
+			(* Note the caret and anchor as a command finds them, for its undo. *)
+			
+			caretAtCommand:: caret.
+			anchorAtCommand:: anchor
+		)
+		replace: start <Integer> to: end <Integer> with: s <String> = (
+			buffer:: (buffer copyFrom: 1 to: start) , s , (buffer copyFrom: end + 1
+				to: buffer size)
+		)
+		public replaceFrom: start <Integer> to: end <Integer> with: s <String> = (
+			(* Put s in place of the text from start to end, as a program does (not told as a change), keeping the caret and anchor where they were in the text around it; one edit, for undo. *)
+			
+			| delta |
+			pushEditAt: start
+				removed: (buffer copyFrom: start + 1 to: end)
+				inserted: s
+				kind: nil.
+			delta:: s size - (end - start).
+			replace: start to: end with: s.
+			caret:: caret >= end ifTrue: [ caret + delta ]
+				ifFalse: [ caret > start ifTrue: [ start + s size ] ifFalse: [ caret ] ].
+			anchor:: anchor >= end ifTrue: [ anchor + delta ]
+				ifFalse: [ anchor > start ifTrue: [ start + s size ] ifFalse: [ anchor ] ].
+			markStart:: nil.
+			redoStack removeAll.
+			blockX:: nil.
+			shown
+		)
+		public replaceSelection: s <String> = (
+			(* Put s in place of the selection, as a command does: an edit, told as a change. *)
+			
+			readOnly ifTrue: [ ^self ].
+			remember.
+			replaceSelectionWith: (fitting: s) kind: nil
+		)
+		replaceSelectionWith: s <String> kind: kind <String> ^<Boolean> = (
+			(* Replace the selection with s, as one edit, or as part of the last if both are typing, or deleting, and the one goes on from the other. *)
+			
+			| start end removed last |
+			start:: caret min: anchor.
+			end:: caret max: anchor.
+			removed:: buffer copyFrom: start + 1 to: end.
+			last:: undoStack isEmpty ifTrue: [ nil ] ifFalse: [ undoStack last ].
+			(kind isNil not and: [ last isNil not and: [ kind = last kind ] ]) ifTrue: [
+					('typing' = kind and: [
+							removed isEmpty and: [ last start + last inserted size = start ]
+						]) ifTrue: [ last inserted: last inserted , s ]
+						ifFalse: [
+							('deleting' = kind and: [ s isEmpty and: [ end = last start ] ]) ifTrue: [
+									last removed: removed , last removed.
+									last start: start
+								]
+								ifFalse: [
+									('deletingForward' = kind and: [ s isEmpty and: [ start = last start ] ]) ifTrue: [
+											last removed: last removed , removed
+										]
+										ifFalse: [ pushEditAt: start removed: removed inserted: s kind: kind ]
+								]
+						]
+				]
+				ifFalse: [ pushEditAt: start removed: removed inserted: s kind: kind ].
+			redoStack removeAll.
+			replace: start to: end with: s.
+			collapseTo: start + s size.
+			changed.
+			^shown
+		)
+		public restyle = (
+			(* The styler would style the text differently now: lay it out again when it is next shown. *)
+			
+			blockX:: nil
+		)
+		public selectCurrentLine = (
+			anchor:: paragraphStartOf: caret.
+			caret:: paragraphEndOf: caret.
+			shown
+		)
+		public selectedText ^<String> = (
+			^buffer copyFrom: (caret min: anchor) + 1 to: (caret max: anchor)
+		)
+		public selectionRects ^<List[Rect]> = (
+			^block rectsFrom: (caret min: anchor) to: (caret max: anchor)
+		)
+		public shown ^<Boolean> = (
+			onShow isNil ifFalse: [ onShow value ].
+			^true
+		)
+		split: s <String> ^<List[String]> = (
+			| parts start |
+			parts:: List new.
+			start:: 1.
+			1 to: s size
+				do: [:i |
+					10 = (s at: i) ifTrue: [
+							parts add: (s copyFrom: start to: i - 1).
+							start:: i + 1
+						]
+				].
+			parts add: (s copyFrom: start to: s size).
+			^parts
+		)
+		styledText = (
+			| t |
+			styler isNil ifFalse: [ ^styler value: buffer ].
+			t:: textLayout StyledText new.
+			t add: buffer style: style.
+			^t
+		)
+		targetOf: name <String> extending: extend <Boolean> ^<Integer> = (
+			(* Where a move command puts the caret, or nil if name is not one. Left and right, not extending, go to the selection's start or end if there is one. *)
+			
+			| start end |
+			start:: caret min: anchor.
+			end:: caret max: anchor.
+			'moveLeft:' = name ifTrue: [
+					^(start = end or: [ extend ]) ifTrue: [ previous: caret ]
+						ifFalse: [ start ]
+				].
+			'moveBackward:' = name ifTrue: [ ^previous: caret ].
+			'moveRight:' = name ifTrue: [
+					^(start = end or: [ extend ]) ifTrue: [ next: caret ] ifFalse: [ end ]
+				].
+			'moveForward:' = name ifTrue: [ ^next: caret ].
+			('moveWordLeft:' = name or: [ 'moveWordBackward:' = name ]) ifTrue: [
+					^wordLeftOf: caret
+				].
+			('moveWordRight:' = name or: [ 'moveWordForward:' = name ]) ifTrue: [
+					^wordRightOf: caret
+				].
+			('moveToBeginningOfLine:' = name or: [ 'moveToLeftEndOfLine:' = name ]) ifTrue: [
+					^lineStartOf: caret
+				].
+			('moveToEndOfLine:' = name or: [ 'moveToRightEndOfLine:' = name ]) ifTrue: [
+					^lineEndOf: caret
+				].
+			'moveToBeginningOfParagraph:' = name ifTrue: [ ^paragraphStartOf: caret ].
+			'moveToEndOfParagraph:' = name ifTrue: [ ^paragraphEndOf: caret ].
+			'moveToBeginningOfDocument:' = name ifTrue: [ ^0 ].
+			'moveToEndOfDocument:' = name ifTrue: [ ^buffer size ].
+			('moveUp:' = name or: [ 'pageUp:' = name ]) ifTrue: [ ^vertical: -1 ].
+			('moveDown:' = name or: [ 'pageDown:' = name ]) ifTrue: [ ^vertical: 1 ].
+			^nil
+		)
+		public text: t <String> = (
+			(* A new text, the caret at its end; the undo history is forgotten. *)
+			
+			buffer:: fitting: t.
+			markStart:: nil.
+			goalX:: nil.
+			undoStack removeAll.
+			redoStack removeAll.
+			collapseTo: buffer size.
+			blockX:: nil.
+			shown
+		)
+		transpose ^<Boolean> = (
+			(* Exchange the characters before and after the caret (at a line's end, the two before it), the caret after them, as Control-T does. *)
+			
+			| a b c |
+			readOnly ifTrue: [ ^true ].
+			b:: (caret = buffer size or: [ 10 = (buffer at: caret + 1) ]) ifTrue: [
+					previous: caret
+				]
+				ifFalse: [ caret ].
+			a:: previous: b.
+			c:: next: b.
+			(a = b or: [ b = c ]) ifTrue: [ ^true ].
+			anchor:: a.
+			caret:: c.
+			replaceSelectionWith: (buffer copyFrom: b + 1 to: c) , (buffer copyFrom: a + 1
+					to: b)
+				kind: nil.
+			^shown
+		)
+		undo ^<Boolean> = (
+			| e |
+			undoStack isEmpty ifTrue: [ ^true ].
+			e:: undoStack removeLast.
+			replace: e start to: e start + e inserted size with: e removed.
+			caret:: e caretBefore.
+			anchor:: e anchorBefore.
+			redoStack add: e.
+			changed.
+			^shown
+		)
+		unindented: line <String> ^<String> = (
+			| n |
+			(line isEmpty not and: [ 9 = (line at: 1) ]) ifTrue: [
+					^line copyFrom: 2 to: line size
+				].
+			n:: 0.
+			[ n < 4 and: [ n < line size and: [ 32 = (line at: n + 1) ] ] ] whileTrue: [
+					n:: n + 1
+				].
+			^line copyFrom: n + 1 to: line size
+		)
+		unitEndOf: offset <Integer> ^<Integer> = (
+			pressClicks = 2 ifTrue: [ ^wordEndAt: offset ].
+			pressClicks = 3 ifTrue: [
+					| e |
+					e:: paragraphEndOf: offset.
+					^e < buffer size ifTrue: [ e + 1 ] ifFalse: [ e ]
+				].
+			^offset
+		)
+		unitStartOf: offset <Integer> ^<Integer> = (
+			pressClicks = 2 ifTrue: [ ^wordStartAt: offset ].
+			pressClicks = 3 ifTrue: [ ^paragraphStartOf: offset ].
+			^offset
+		)
+		public unmark = (
+			(* What was being composed is kept, as typed. *)
+			
+			markStart isNil ifTrue: [ ^self ].
+			insert: (buffer copyFrom: markStart + 1 to: markEnd)
+		)
+		vertical: direction <Integer> ^<Integer> = (
+			(* The offset on the line above (direction -1) or below (1), at the x the caret had when vertical moves began; the text's start or end past the first or last line. *)
+			
+			| target |
+			goalX isNil ifTrue: [ goalX:: (block caretRectAt: caret) x ].
+			target:: direction < 0 ifTrue: [ block offsetAbove: caret atX: goalX ]
+				ifFalse: [ block offsetBelow: caret atX: goalX ].
+			target isNil ifFalse: [ ^target ].
+			^direction < 0 ifTrue: [ 0 ] ifFalse: [ buffer size ]
+		)
+		public width ^<Number> = (
+			^widthX
+		)
+		public width: w <Number> = (
+			widthX = w ifFalse: [
+					widthX:: w.
+					blockX:: nil
+				]
+		)
+		wordEndAt: offset <Integer> ^<Integer> = (
+			(* The end of the word offset is in (or before), or the offset after a character that is not in a word. *)
+			
+			| i |
+			i:: offset.
+			(i < buffer size and: [ isWordCharacterAt: i ]) ifFalse: [
+					(i > 0 and: [ isWordCharacterAt: (previous: i) ]) ifTrue: [ ^i ].
+					^next: i
+				].
+			[ i < buffer size and: [ isWordCharacterAt: i ] ] whileTrue: [ i:: next: i ].
+			^i
+		)
+		wordLeftOf: offset <Integer> ^<Integer> = (
+			(* The start of the word before offset, past what is not in a word. *)
+			
+			| i |
+			i:: offset.
+			[ i > 0 and: [ (isWordCharacterAt: (previous: i)) not ] ] whileTrue: [
+					i:: previous: i
+				].
+			[ i > 0 and: [ isWordCharacterAt: (previous: i) ] ] whileTrue: [
+					i:: previous: i
+				].
+			^i
+		)
+		wordRightOf: offset <Integer> ^<Integer> = (
+			(* The end of the word after offset, past what is not in a word. *)
+			
+			| i |
+			i:: offset.
+			[ i < buffer size and: [ (isWordCharacterAt: i) not ] ] whileTrue: [
+					i:: next: i
+				].
+			[ i < buffer size and: [ isWordCharacterAt: i ] ] whileTrue: [ i:: next: i ].
+			^i
+		)
+		wordStartAt: offset <Integer> ^<Integer> = (
+			(* The start of the word offset is in (or after), or offset itself before a character that is not in a word. *)
+			
+			| i |
+			i:: offset.
+			(i < buffer size and: [ isWordCharacterAt: i ]) ifFalse: [
+					(i > 0 and: [ isWordCharacterAt: (previous: i) ]) ifFalse: [ ^i ]
+				].
+			[ i > 0 and: [ isWordCharacterAt: (previous: i) ] ] whileTrue: [
+					i:: previous: i
+				].
+			^i
+		)
+	) : ()
+) : ()

@@ -208,20 +208,21 @@ sec5b = sub(T(st('section', '(INTV 1)', sym('intro'), NIL), [refused(s_lx)],
               [S('section:', C('#intro')), S('endSection')]))
 tree('lib-refusal-args', W5b, doc((inline('A'), NIL, NIL, NIL), [mut(s_ta), refused(s_tf), sec5b], [s_ta]))
 
-# Displays, a figure, and a quote.
+# Displays, a figure, and a quote. A figure opens with its caption and a
+# quote with its attribution, taken as inline content.
 W6 = ("[\\verbatim: 'x := 1'. codeBlock: 'x := 1'. codeBlock: 'x := 1' language: #smalltalk. html: nil. "
-      "figure. html: '<hr>'. caption: [\\A plot\\]. label: #plot. endFigure. quote. attribution: [\\Hamlet\\]. "
+      "figureWithCaption: [\\A plot\\]. html: '<hr>'. label: #plot. endFigure. quoteWithAttribution: [\\Hamlet\\]. "
       "paragraph\\]To be.[\\endParagraph. endQuote\\]")
 def leafb(s, state): return sub(T(state, [], [s]))
 s_v, s_c1 = S('verbatim:', C("'x := 1'")), S('codeBlock:', C("'x := 1'"))
 s_c2, s_h1 = S('codeBlock:language:', C("'x := 1'"), C('#smalltalk')), S('html:', C('nil'))
-s_h2, s_cap, s_lab = S('html:', C("'<hr>'")), S('caption:', LIT(FIN('A plot'))), S('label:', C('#plot'))
-s_att = S('attribution:', LIT(FIN('Hamlet')))
+s_h2, s_cap, s_lab = S('html:', C("'<hr>'")), S('figureWithCaption:', LIT(FIN('A plot'))), S('label:', C('#plot'))
+s_att = S('quoteWithAttribution:', LIT(FIN('Hamlet')))
 fig = sub(T(st('figure', inline('A plot'), sym('plot')),
-            [leafb(s_h2, st('html', strv('<hr>'))), mut(s_cap), mut(s_lab)],
-            [S('figure'), s_cap, s_lab, S('endFigure')]))
-quote = sub(T(st('quote', inline('Hamlet')), [mut(s_att), para(run('To be.'))],
-              [S('quote'), s_att, S('endQuote')]))
+            [leafb(s_h2, st('html', strv('<hr>'))), mut(s_lab)],
+            [s_cap, s_lab, S('endFigure')]))
+quote = sub(T(st('quote', inline('Hamlet')), [para(run('To be.'))],
+              [s_att, S('endQuote')]))
 tree('lib-displays', W6, doc(DOCF, [
     leafb(s_v, st('verbatim', strv('x := 1'))),
     leafb(s_c1, st('codeBlock', strv('x := 1'), sym('newspeak'))),
@@ -229,8 +230,17 @@ tree('lib-displays', W6, doc(DOCF, [
     refused(s_h1), fig, quote]))
 roundtrip('lib-displays-roundtrip', W6,
           "[\\verbatim: 'x := 1'\\][\\codeBlock: 'x := 1'\\][\\codeBlock: 'x := 1' language: #smalltalk\\]"
-          "[\\html: nil\\][\\figure\\][\\html: '<hr>'\\][\\caption: [\\A plot\\]\\][\\label: #plot\\][\\endFigure\\]"
-          "[\\quote\\][\\attribution: [\\Hamlet\\]\\][\\paragraph\\]To be.[\\endParagraph\\][\\endQuote\\]")
+          "[\\html: nil\\][\\figureWithCaption: [\\A plot\\]\\][\\html: '<hr>'\\][\\label: #plot\\][\\endFigure\\]"
+          "[\\quoteWithAttribution: [\\Hamlet\\]\\][\\paragraph\\]To be.[\\endParagraph\\][\\endQuote\\]")
+
+# nil gives no attribution or caption. There is no quote or figure without
+# one, and no attribution: or caption: message.
+W6q = ("[\\quote. figure. quoteWithAttribution: nil. attribution: [\\X\\]. paragraph\\]x[\\endParagraph. endQuote. "
+       "figureWithCaption: nil. caption: [\\X\\]. endFigure\\]")
+s_qn, s_fn = S('quoteWithAttribution:', C('nil')), S('figureWithCaption:', C('nil'))
+tree('lib-unattributed', W6q, doc(DOCF, [dnu(S('quote')), dnu(S('figure')),
+    sub(T(st('quote', NIL), [dnu(S('attribution:', LIT(FIN('X')))), para(run('x'))], [s_qn, S('endQuote')])),
+    sub(T(st('figure', NIL, NIL), [dnu(S('caption:', LIT(FIN('X'))))], [s_fn, S('endFigure')]))]))
 
 # Amplets: a host value (the closure of the amplet's code) is a display in
 # flow content and an inline leaf in a paragraph; anything else is refused.
@@ -264,12 +274,13 @@ W8 = "[\\paragraph\\]a [\\emphasis\\]b[\\endStrong. endEmphasis. endParagraph\\]
 tree('lib-wrong-closer', W8, doc(DOCF, [para(run('a '), simple('emph', 'emphasis', 'endEmphasis', run('b'), dnu(S('endStrong'))))]))
 
 # Text directly in a table is stray; a section opens only in a document or section.
-W9 = "[\\table\\]oops[\\endTable. quote. section: #intro\\]"
+W9 = "[\\table\\]oops[\\endTable. quoteWithAttribution: nil. section: #intro\\]"
+s_q9 = S('quoteWithAttribution:', C('nil'))
 tree('lib-misplaced', W9, doc(DOCF, [simple('table', 'table', 'endTable', stray('oops')).replace('(STATE "table" eps)', '(STATE "table" (NILV NILV))'),
-                                     simple('quote', 'quote', None, dnu(S('section:', C('#intro'))), flag='UNCLOSED').replace('(STATE "quote" eps)', '(STATE "quote" (NILV))')]))
+                                     sub(T(st('quote', NIL), [dnu(S('section:', C('#intro')))], [s_q9], 'UNCLOSED'))]))
 errors('lib-misplaced-errors', W9,
-       ['(ERRORLEAF %s)' % stray('oops'), '(UNCLOSEDBLOCK %s)' % seq(S('quote')), '(ERRORLEAF (DNU %s))' % S('section:', C('#intro'))],
-       ['(ERRORLEAF %s)' % stray('oops'), '(UNCLOSEDBLOCK %s)' % seq(S('quote')), '(ERRORLEAF (DNU %s))' % S('section:', C('#intro'))])
+       ['(ERRORLEAF %s)' % stray('oops'), '(UNCLOSEDBLOCK %s)' % seq(s_q9), '(ERRORLEAF (DNU %s))' % S('section:', C('#intro'))],
+       ['(ERRORLEAF %s)' % stray('oops'), '(UNCLOSEDBLOCK %s)' % seq(s_q9), '(ERRORLEAF (DNU %s))' % S('section:', C('#intro'))])
 
 
 # ---- Editing (Section 7). Expected sources are hand-written.
@@ -426,8 +437,8 @@ s_tcap, s_tlab = S('caption:', LIT(FIN('T'))), S('label:', C('#tab'))
 tree('lib-table-caption', WR3, doc(DOCF, [sub(T(st('table', inline('T'), sym('tab')),
     [mut(s_tcap), mut(s_tlab), simple('row', 'row', 'endRow', cell(run('x')))],
     [S('table'), s_tcap, s_tlab, S('endTable')]))]))
-WR4 = ("[\\section: [\\A\\]. figure. caption: [\\F\\]. endFigure. section: [\\B\\]. label: #intro. "
-       "table. label: #tab. endTable. endSection. endSection. section: [\\C\\]. figure. label: #fig. "
+WR4 = ("[\\section: [\\A\\]. figureWithCaption: [\\F\\]. endFigure. section: [\\B\\]. label: #intro. "
+       "table. label: #tab. endTable. endSection. endSection. section: [\\C\\]. figureWithCaption: nil. label: #fig. "
        "endFigure. endSection\\]")
 targets('lib-numbering', WR4,
         target('section', [1], NIL, INTO(0)),
@@ -437,13 +448,13 @@ targets('lib-numbering', WR4,
         target('section', [2], NIL, INTO(1)),
         target('figure', [2], sym('fig'), INTO(1), INTO(0)))
 WR5 = ("[\\section: [\\A\\]. label: #intro. paragraph\\]See [\\ref: #fig\\], [\\ref: #intro\\] and "
-       "[\\ref: #nowhere\\].[\\endParagraph. figure. label: #fig. endFigure. endSection\\]")
+       "[\\ref: #nowhere\\].[\\endParagraph. figureWithCaption: nil. label: #fig. endFigure. endSection\\]")
 refs('lib-refs', WR5,
      resolved((INTO(0), INTO(1), INTO(1)), target('figure', [1], sym('fig'), INTO(0), INTO(2))),
      resolved((INTO(0), INTO(1), INTO(3)), target('section', [1], sym('intro'), INTO(0))),
      unresolved((INTO(0), INTO(1), INTO(5)), sym('nowhere')))
-WR6 = ("[\\paragraph\\][\\ref: #fig\\][\\endParagraph. figure. label: #fig. endFigure. "
-       "figure. label: #fig. endFigure\\]")
+WR6 = ("[\\paragraph\\][\\ref: #fig\\][\\endParagraph. figureWithCaption: nil. label: #fig. endFigure. "
+       "figureWithCaption: nil. label: #fig. endFigure\\]")
 refs('lib-refs-first-label', WR6,
      resolved((INTO(0), INTO(0)), target('figure', [1], sym('fig'), INTO(1))))
 
@@ -481,14 +492,14 @@ for k, v in (("#bracha07", 'bracha07'), ("#ungar87", 'ungar87'), ("'conference'"
              ("'2007'", '2007'), ("'phd'", 'phd'), ("'diploma'", 'diploma'), ("'12'", '12'), ("'Bib'", 'Bib')):
     extra_defs.append('def $const(%d) = STRV (%s)' % (CONST[k], chars(v)))
 WC1 = ("[\\article: #bracha07. author: [\\Bracha\\]. title: [\\Newspeak\\]. venueKind: 'conference'. "
-       "year: '2007'. title: [\\Again\\]. venueKind: 'diploma'. endEntry\\]")
+       "year: '2007'. title: [\\Again\\]. venueKind: 'diploma'. endArticle\\]")
 s_art = S('article:', C('#bracha07')); s_au = S('author:', LIT(FIN('Bracha'))); s_ti = S('title:', LIT(FIN('Newspeak')))
 s_vk = S('venueKind:', C("'conference'")); s_yr = S('year:', C("'2007'"))
 s_ti2 = S('title:', LIT(FIN('Again'))); s_vk2 = S('venueKind:', C("'diploma'"))
 tree('lib-entry', WC1, doc(DOCF, [sub(T(st('article', sym('bracha07'), inline('Newspeak'), NIL, strv('conference'),
         strv('2007'), NIL, NIL, NIL, NIL, inline('Bracha')),
     [mut(s_au), mut(s_ti), mut(s_vk), mut(s_yr), refused(s_ti2), refused(s_vk2)],
-    [s_art, s_au, s_ti, s_vk, s_yr, S('endEntry')]))]))
+    [s_art, s_au, s_ti, s_vk, s_yr, S('endArticle')]))]))
 WC2 = "[\\book: nil. thesis: #ungar87. degree: 'diploma'. degree: 'phd'. venue: [\\X\\]. endEntry\\]"
 s_th = S('thesis:', C('#ungar87')); s_dd = S('degree:', C("'diploma'")); s_dp = S('degree:', C("'phd'"))
 s_ven = S('venue:', LIT(FIN('X')))
@@ -516,7 +527,7 @@ def cites(name, src, bib, cs, refs):
         '(%s, %s)' % (' '.join(cs) if cs else 'eps', ' '.join(refs) if refs else 'eps'))
 WC5 = ("[\\paragraph\\][\\cite: #ungar87\\][\\cite: #bracha07\\][\\cite: #ungar87\\][\\cite: #nowhere\\]"
        "[\\endParagraph. article: #bracha07. endEntry\\]")
-WB5 = "[\\book: #ungar87. endEntry. article: #bracha07. endEntry\\]"
+WB5 = "[\\book: #ungar87. endBook. article: #bracha07. endEntry\\]"
 cites('lib-citations', WC5, WB5,
       [cited((INTO(0), INTO(0)), 1, 1, INTO(0)), cited((INTO(0), INTO(1)), 2, 0, INTO(1)),
        cited((INTO(0), INTO(2)), 1, 1, INTO(0)), uncited((INTO(0), INTO(3)), sym('nowhere'))],
@@ -544,6 +555,23 @@ cites('lib-citations-tuple', WC7, WB5,
       [cited((INTO(0), INTO(0)), 1, 1, INTO(0)), cited((INTO(0), INTO(1)), 2, 0, INTO(1)),
        cited((INTO(0), INTO(1)), 1, 1, INTO(0)), uncited((INTO(0), INTO(1)), sym('nowhere'))],
       [eref(1, INTO(0)), eref(0, INTO(1))])
+
+# Pages (eq:lib-entries): an article or a book has a page, set once, by
+# page: (one page) or fromPage:to: (a range, a tuple of two); each page is a
+# string or an integer.
+CONST.update({"12": 1050, "'xv'": 1051, "'13'": 1052})
+extra_defs.append('def $const(1050) = INTV 12')
+extra_defs.append('def $const(1051) = STRV (%s)' % chars('xv'))
+extra_defs.append('def $const(1052) = STRV (%s)' % chars('13'))
+WP1 = ("[\\article: #bracha07. page: 12. page: '13'. fromPage: 12 to: 'xv'. endArticle. "
+       "book: #ungar87. fromPage: 12 to: nil. fromPage: 12 to: 'xv'. page: '13'. endBook\\]")
+s_bk = S('book:', C('#ungar87')); s_p12 = S('page:', C('12')); s_p13 = S('page:', C("'13'"))
+s_fr = S('fromPage:to:', C('12'), C("'xv'")); s_frn = S('fromPage:to:', C('12'), C('nil'))
+tree('lib-entry-pages', WP1, doc(DOCF, [
+    sub(T(st('article', sym('bracha07'), NIL, NIL, NIL, NIL, NIL, NIL, '(INTV 12)', NIL),
+          [mut(s_p12), refused(s_p13), refused(s_fr)], [s_art, s_p12, S('endArticle')])),
+    sub(T(st('book', sym('ungar87'), NIL, NIL, NIL, '(TUPV ((INTV 12) %s))' % strv('xv'), NIL),
+          [refused(s_frn), mut(s_fr), refused(s_p13)], [s_bk, s_fr, S('endBook')]))]))
 
 rows.append('# Editing (Section 7).')
 emph_all = simple('emph', 'emphasis', 'endEmphasis', run('all'))

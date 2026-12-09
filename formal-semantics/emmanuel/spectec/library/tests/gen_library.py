@@ -457,7 +457,7 @@ CONST.update({"#tab": 1020, "#nowhere": 1021})
 extra_defs.append('def $const(1020) = STRV (%s)' % chars('tab'))
 extra_defs.append('def $const(1021) = STRV (%s)' % chars('nowhere'))
 def target(kind, nums, label, *steps):
-    return '(TARGET "%s" (%s) %s %s)' % (kind, ' '.join(str(n) for n in nums), label, path(*steps))
+    return '(TARGET "%s" (%s) %s %s)' % (kind, ' '.join(str(n) for n in nums) or 'eps', label, path(*steps))
 def targets(name, src, *ts):
     register(src); rel(name, 'LibTargets', '(HOSTSTATE 0, %s)' % chars(src), ' '.join(ts) if ts else 'eps')
 def resolved(steps, t): return '(RESOLVED %s %s)' % (path(*steps), t)
@@ -494,6 +494,17 @@ WR6 = ("[\\paragraph\\][\\ref: #fig\\][\\endParagraph. figureWithCaption: nil. l
        "figureWithCaption: nil. label: #fig. endFigure\\]")
 refs('lib-refs-first-label', WR6,
      resolved((INTO(0), INTO(0)), target('figure', [1], sym('fig'), INTO(1))))
+# A labelled amplet, flow or inline, is a target with no number; an
+# unlabelled one is not (only a label can name it). A ref to one resolves to
+# it, before it or after it.
+WR7 = ("[\\section: [\\A\\]. amplet: aClosure label: #a1. amplet: aClosure. paragraph\\]See [\\ref: #a1\\] and "
+       "[\\ref: #a2\\][\\amplet: aClosure label: #a2\\].[\\endParagraph. endSection\\]")
+t_a1 = target('amplet', [], sym('a1'), INTO(0), INTO(0))
+t_a2 = target('amplet', [], sym('a2'), INTO(0), INTO(2), INTO(4))
+targets('lib-targets-amplet', WR7, target('section', [1], NIL, INTO(0)), t_a1, t_a2)
+refs('lib-refs-amplet', WR7,
+     resolved((INTO(0), INTO(2), INTO(1)), t_a1),
+     resolved((INTO(0), INTO(2), INTO(3)), t_a2))
 
 # Templates (eq:lib-lookup, eq:lib-send, eq:lib-construct): the fixture
 # template overrides verbatim: to refuse 'forbidden' and send anything else

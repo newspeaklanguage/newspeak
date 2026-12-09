@@ -143,9 +143,23 @@ chosen by one switch, until parity is shown; then CodeMirror is removed.
 `EmmanuelScenePresenters`, a sibling of `EmmanuelHTMLPresenters`. What it
 must supply (from the survey):
 
-- the 34 `xxxPresenterOn:` factories the blocks call from
-  `presenterIn:on:`, and `errorFragment:`, `pageMaxWidth:`, `plainTextOf:`,
-  `authorsLabelOf:`, `moduleClass`, `newPresenters:`;
+- one public presenter class per block kind, each with an `onSubject:`
+  factory, which the blocks name from `presenterIn: ps on: s` (as
+  `^ps ParagraphPresenter onSubject: s`): AmpletPresenter,
+  BibliographyPresenter, BlockPresenter, BulletListPresenter, CellPresenter,
+  CitePresenter, CiteAuthorPresenter, CodeBlockPresenter, DocumentPresenter,
+  EmphasisPresenter, EntryPresenter, FigurePresenter, HeaderRowPresenter,
+  HorizontalLinePresenter, HtmlPresenter, InlineCodePresenter,
+  InlineRootPresenter, ItemPresenter, LinkPresenter, NewlinePresenter,
+  NotePresenter, NumberedListPresenter, ParagraphPresenter, QuotePresenter,
+  RefPresenter, RowPresenter, SectionPresenter, StrikethroughPresenter,
+  StrongPresenter, StyledPresenter, SubscriptPresenter,
+  SuperscriptPresenter, TablePresenter, VerbatimPresenter. (Changed by the
+  Emmanuel session, 2026-12-05, awaiting Gilad's review: the 34
+  `xxxPresenterOn:` factory methods became virtual classes, and templates
+  override the library's classes rather than `Document>>presenters`.) Also
+  `errorFragment:`, `pageMaxWidth:`, `plainTextOf:`, `authorsLabelOf:`,
+  and, on the module, `moduleClass` and `newPresenters:`;
 - a `TreeSubject`, which the editor and viewer instantiate directly;
 - an `AmpletRunner` (amplets, notes, targets, citations, transclusion,
   images, bibliographies). Most of it is not HTML. I propose moving it to a
@@ -1109,4 +1123,104 @@ reached 1.2 GB within ten seconds before.
 
 Still to do: the native debugger (Debugging.ns: CodeMirror source marking,
 JavaScript objects).
+
+### N3, fifth part: saving the image natively (2026-12-04, uncommitted)
+
+Save Image (⤓ in the toolbar) works natively, and the saved image starts
+again in a new process as it was saved: windows, presenters, histories,
+workspaces with their results.
+
+- The Eastasia VM already wrote a checkpoint to the file named by
+  `saveImage:`. The host now decides where: `host imagePathFor: name`
+  (Host, on the web: the name itself, as the page keeps images by name;
+  NativeHost: `name.eus` in the current working directory, numbered so as
+  not to replace an earlier one). Browsing's `saveImageReportingWith:`
+  saves there and reports the path. NativeRuntime `supportsLiveSnapshots`
+  is true; the toolbar's camera (an SVG image) falls back natively to the
+  IDE's save image (⤓); `newImageName` without JavaScript's Date is
+  "Newspeak IDE" (until DateTime, below).
+- Restoring: the IDE's restore action (`restoreDisplay`) asks Hopscotch to
+  `restoreWindows`. HopscotchForScenes now does: SceneTreeCoreGraphics
+  `forgetHostObjects` (fonts, lines, metrics, the view class) and
+  `prepareHost` (frameworks, a regular application: what NativeRuntime's
+  makeHopscotch did once), then each top-level window `reopen`s (a new
+  NSWindow and view on the same scene), then `afterRestore:` (NativeRuntime:
+  its test hooks, again, in the new process). NativeHost loads Security's
+  declarations again when the process changes (by its identifier).
+  `captureHostState` natively only notes scroll positions: editors keep
+  their state in Newspeak.
+- Check: `native-ide.sh restore` evaluates 3+4, saves, starts a new process
+  from the image, and requires the 7 and a picture taken from the new
+  process's own view (the boxes are in the image whether or not a window
+  shows them, so the 7 alone does not discriminate). Negative control:
+  without `reopen`, no picture (the old view is dead) and it fails.
+- native-ide.sh's `run_app` (since the crash) ended the script under
+  `set -e` when `wait` answered the killed VM's status, so the IDE checks
+  printed no verdicts: fixed (`|| true`); all of them were run again.
+
+Not yet: choosing where an image goes (a save panel would be modal; a
+field in place, as below, fits the no-modal-dialogs decision).
+
+### Decided: a DateTime module (Gilad, 2026-12-04)
+
+Newspeak provides its own DateTime module, wrapping what is platform
+specific cleanly: written in Newspeak (instants, calendar fields,
+zones as offsets, formatting) over a minimal per-platform provision (the
+current instant; the local zone's offset and name at an instant):
+JavaScript's Date on the web, NSDate and NSTimeZone natively. It replaces
+the scattered uses of JavaScript's Date (history timestamps and the
+stopgap `utcTimestamp:`, image names, the home page's build time).
+
+As built (2026-12-04, uncommitted):
+
+- **DateTime.ns** (`DateTime usingPlatform: platform`): `now`; `Instant
+  milliseconds:` / `seconds:` (whole milliseconds even from a Float:
+  Float>>rounded answers a Float on both kernels, so `rounded asInteger`),
+  `utc`, `local`, `printString` (local: 2026-12-04 19:55 PST);
+  `CivilTime` fields, `dateString`, `timeString`, `isoString` (Z or
+  ±HH:MM), `printString`; `instantFromISO:` (Z, ±HH:MM, ±HHMM, no zone =
+  UTC; T or space; nil if malformed); `clock` (public: the platform's, or
+  nil). Calendar by Hinnant's civil-from-days and days-from-civil.
+- **The provision is only a clock** (`platform clock`: `now`,
+  `zoneOffsetAt:`, `zoneNameAt:`), a nested class of each runtime's
+  Platform: WebClock (JavaScript's Date; the short zone name from
+  toLocaleTimeString) in Eurasia's WebRuntime, psoup's WebRuntime and
+  psoup's CroquetRuntime (Eurasia's CroquetRuntime inherits it);
+  NativeClock (NSDate, NSTimeZone) in NativeRuntime. No new factory
+  parameters: DateTime is not a platform member but an ordinary module the
+  IDE instantiates (`ide dateTime`, HopscotchWebIDE; registered in Root as
+  TextLayout is, and in EurasiaIDE). Under Croquet the clock is the
+  client's own: fine for showing times, not for model code.
+- **Moved onto it**: history timestamps (Browsing, AI_IDE_Support,
+  Repositories `formatTimestamp:`/`formatHistoryTimestamp:`; Browsing's
+  stopgap `utcTimestamp:` is gone), the home page's build time
+  (`buildVersionInLocalTime:`, now also natively), the saved image's name
+  (`newImageName`; NativeHost `imagePathFor:` turns `/` and `:` into `.`
+  for the file name). Left on JavaScript's Date for now: AIAccess `nowMs`
+  (phase timing; 0 natively) and DeploymentManager's build stamp
+  (`toISOString`; web deployment only); HopscotchForHTML5's own uses.
+- **Checks**: DateTimeTesting (9 tests, a fake clock answering Floats in
+  PST; expected instants computed independently): all pass on psoup;
+  without the January/February year correction 4 fail. On the psoup web
+  IDE (headless): local zone PST, `now` matching JavaScript's clock;
+  before the Float normalization `now` failed there (ArgumentError). The
+  native IDE names its image 'Newspeak IDE 2026-12-04 21.11 PST.eus', shows
+  history and the build time in local time; restore, history and secrets
+  checks pass; typechecker suite 340/340.
+
+### Modeless alert, confirm and prompt (proposal, 2026-12-04)
+
+- Where: in place, in the presenter that asked, where the user is looking
+  (as the code editor's message bar does); a notice at the top of the
+  window only when the asker is not on screen (a background save, a
+  timer). Not a top-level window of its own: it would take the focus and
+  could be lost behind others.
+- Alert: a message in place that stays until dismissed or superseded.
+- Confirm and prompt hold up only their caller: they answer a promise
+  (Newspeak's), and the caller goes on when it is settled; the event loop,
+  and every other presenter, go on meanwhile. Browsing already has a
+  modeless form of this (InteractionSubject confirm:/prompt: with accept
+  and cancel blocks, 17 uses), which navigates to a page of its own; the
+  proposal shows the question in place instead and answers a promise.
+- Many confirms become do-then-undo (decided earlier).
 

@@ -4,7 +4,8 @@
 Run from tool/:
   python3 emmanuel-corpus.py WORKDIR [DOCS]
 
-DOCS defaults to ~/newspeak/dev/web/docs. Every document there (each *.zip
+DOCS defaults to ~/newspeak/dev/web/ampleforth-html-docs (the HTML
+documents; the Emmanuel ones are in ~/newspeak/dev/web/docs). Every document there (each *.zip
 at any depth, and the documents nested in its documents/ and contents/
 folders) is converted in a
 headless Chrome by EmmanuelCorpusApp (see EmmanuelCorpusApp.ns), which is
@@ -166,7 +167,7 @@ def run(work, docs_dir):
 
 
 def main():
-    run(sys.argv[1], Path(sys.argv[2] if len(sys.argv) > 2 else Path.home() / "newspeak/dev/web/docs"))
+    run(sys.argv[1], Path(sys.argv[2] if len(sys.argv) > 2 else Path.home() / "newspeak/dev/web/ampleforth-html-docs"))
 
 
 if __name__ == "__main__":

@@ -168,13 +168,11 @@ NSEOF
 # real primordialsoup.html loader at runtime. Served from out/ and mirrored to
 # deploy targets by the deploy scripts.
 cp ./deploy-boot.js out
-# TelescreenTemplate.zip: the presentation template new decks are cloned from.
-# The tracked copy here is canonical - it was NOT, until 2026-08-26, when the
-# copy actually in use lived in the untracked sibling web/docs and the tracked
-# one had drifted a year behind it (see 07fb60d). Copying it on every build keeps
-# out/ - and so every deployment served from it - in step with the repository,
-# rather than with whatever happened to be lying in docs/.
-cp ./TelescreenTemplate.zip out
+# Documents are not staged here. out/ serves the documents in the sibling
+# web/docs (Emmanuel documents) through links (tool/link-docs.sh); copying a
+# document into out/ would write through its link into docs/. The tracked HTML
+# TelescreenTemplate.zip this step used to copy went with the HTML documents;
+# the template is docs/TelescreenTemplate.zip.
 # cp -R CodeMirror out # CodeMirror is copied during deploy
 
 # 7a. Stage self-hosted third-party JS (isomorphic-git, lightning-fs).

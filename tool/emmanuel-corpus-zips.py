@@ -4,7 +4,7 @@
 Run from tool/:
   python3 emmanuel-corpus-zips.py WORKDIR OUTDIR [DOCS]
 
-Converts every document under DOCS (default ~/newspeak/dev/web/docs) with
+Converts every document under DOCS (default ~/newspeak/dev/web/ampleforth-html-docs) with
 emmanuel-corpus.py (headless Chrome; the static server must be serving out/
 on localhost:8080), then writes, for each zip under DOCS, a zip at the same
 relative path under OUTDIR that holds the document as an Emmanuel document
@@ -195,7 +195,7 @@ def digest(data):
 def main():
     work = Path(sys.argv[1]).resolve()
     out_dir = Path(sys.argv[2]).resolve()
-    docs_dir = Path(sys.argv[3] if len(sys.argv) > 3 else Path.home() / "newspeak/dev/web/docs").resolve()
+    docs_dir = Path(sys.argv[3] if len(sys.argv) > 3 else Path.home() / "newspeak/dev/web/ampleforth-html-docs").resolve()
     if out_dir == docs_dir or docs_dir in out_dir.parents:
         raise SystemExit("OUTDIR must not be DOCS, or inside it")
     results = corpus.run(work, docs_dir)

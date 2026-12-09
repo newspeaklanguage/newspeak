@@ -5,7 +5,7 @@ Run from tool/:
   python3 emmanuel-slide-survey.py WORKDIR [DECKDIR] [--no-build]
 
 Opens each Telescreen presentation under DECKDIR (default
-~/newspeak/dev/web/docs-emmanuel/presentations), as emmanuel-corpus-zips.py
+~/newspeak/dev/web/docs/presentations), as emmanuel-corpus-zips.py
 writes them, in the IDE built with EmmanuelDeckProbeApp (out/
 EmmanuelDeckProbe.vfuel; the static server must be serving out/ on
 localhost:8080), in a headless Chrome with a 1440x900 window, and steps
@@ -57,7 +57,7 @@ def main():
     args = [a for a in sys.argv[1:] if a != "--no-build"]
     work = Path(args[0]).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    decks = Path(args[1] if len(args) > 1 else Path.home() / "newspeak/dev/web/docs-emmanuel/presentations").resolve()
+    decks = Path(args[1] if len(args) > 1 else Path.home() / "newspeak/dev/web/docs/presentations").resolve()
     if "--no-build" not in sys.argv:
         corpus.build("EmmanuelDeckProbeApp", "EmmanuelDeckProbe.vfuel", tree=("HopscotchForHTML5.ns", "Documents.ns"))
     total = over = 0

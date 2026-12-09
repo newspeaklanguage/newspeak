@@ -944,6 +944,21 @@ VS2 = "[\\paragraph\\]Hi  [\\emphasis\\]all[\\endEmphasis. endParagraph\\]"
 view1('view-space-kept', E1, INP(P0, 0, 2), KTYPE(' '), viewed(mark(VS2, ' [\\emphasis')), out=VS2)
 VS3 = "[\\paragraph\\]H  Xi [\\emphasis\\]all[\\endEmphasis. endParagraph\\]"
 view1('view-spaces-typed', E1, INP(P0, 0, 1), KTYPE('  X'), viewed(mark(VS3, 'i [')), out=VS3)
+# The no-break space typed before a space turns back into a space once text
+# is typed after it (eq:view-spaces-back); after a space it stays.
+VSR = "[\\paragraph\\]Hi X [\\emphasis\\]all[\\endEmphasis. endParagraph\\]"
+view1('view-space-reverted', VS2, INP(P0, 0, 3), KTYPE('X'), viewed(mark(VSR, ' [\\emphasis')), out=VSR)
+VSA0 = "[\\paragraph\\]H  i [\\emphasis\\]all[\\endEmphasis. endParagraph\\]"
+VSA = "[\\paragraph\\]H  Xi [\\emphasis\\]all[\\endEmphasis. endParagraph\\]"
+view1('view-space-after-space', VSA0, INP(P0, 0, 3), KTYPE('X'), viewed(mark(VSA, 'i [')), out=VSA)
+# A space typed where its run ends is a no-break space (eq:view-spaces-next):
+# at the end of an emphasis, and after the full stop that ends a paragraph.
+VRE = "[\\paragraph\\]Hi [\\emphasis\\]all [\\endEmphasis. endParagraph\\]"
+view1('view-space-run-end', E1, GAPP(path(INTO(0), INTO(1)), 1), KTYPE(' '),
+      viewed(mark(VRE, '[\\endEmphasis')), out=VRE)
+EPE = "[\\paragraph\\]Hi.[\\endParagraph\\]"
+VPE = "[\\paragraph\\]Hi. [\\endParagraph\\]"
+view1('view-space-paragraph-end', EPE, GAPP(P0, 1), KTYPE(' '), viewed(mark(VPE, '[\\endParagraph')), out=VPE)
 view1('view-style-collapsed', E1, INP(P0, 0, 1), KSTYLE('underline'), KEPT)
 view('view-style-unknown', E1, GAPP(P0, 0), INP(P0, 0, 2), KSTYLE('frobnicate'), KEPT)
 def KVSTYLE(sigma): return '(KVSTYLE %s)' % sigma

@@ -5,7 +5,7 @@ Run from tool/:
   python3 emmanuel-deck-probe.py WORKDIR DECKZIP [NAME] [--background IMAGE]
 
 DECKZIP is a Telescreen presentation as an Emmanuel document zip, as
-emmanuel-corpus-zips.py writes them (say docs-emmanuel/presentations/
+emmanuel-corpus-zips.py writes them (say docs/presentations/
 wgld-2025/WGLD_April_2025.zip); NAME defaults to its file name. The IDE is
 built with EmmanuelDeckProbeApp into out/EmmanuelDeckProbe.vfuel (the static
 server must be serving out/ on localhost:8080) and run in a headless Chrome

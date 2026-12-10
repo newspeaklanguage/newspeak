@@ -72,8 +72,20 @@ Copyright Gilad Bracha 2022-2025 *)
 	webIDE browsing addObjectViews: {DocumentPresenter. }
 		forKind: 'isKindOfDocument'.
 ) (
+	lazy public archiveReader = (* How this host reads document zips and chosen files: with the Zip module where the host gives a compression (natively), else with JSZip where there is one (the web), else with the Zip module, which then reads stored entries only. Lazy, so that it can be added to the live IDE. *) hostCompression isNil not ifTrue: [
+			ZipArchiveReader new
+		]
+		ifFalse: [
+			([ JSZip ] on: Exception do: [:e | nil ]) isNil ifTrue: [
+					ZipArchiveReader new
+				]
+				ifFalse: [ JSZipArchiveReader new ]
+		].
 	lazy deployedPageLocation <String> = (* The path and query of the page as it was opened, read the first time a document viewer asks for its page (DocumentViewerPresenter>>pageURL), before any viewer has changed the address bar: the URL the page's own document goes back to. *) ((retainedPlatform js global at: #location) at: #pathname) , ((retainedPlatform js global at: #location) at: #search).
 	lazy public emmanuel = (* The Ampleforth module: the editor and viewer of documents' Emmanuel sources, their evaluator, and the converters; made on first use from the Emmanuel modules in Root, which the IDE loads with itself. *) emmanuelModule.
+	lazy private hostCompression = (* The host's raw DEFLATE (NativeHost compression), or nil where it gives none (the web's Host). *) [
+		retainedPlatform host compression
+	] on: Exception do: [:e | nil ].
 	lazy private JSArray = retainedPlatform js global at: 'Array'.
 	lazy private JSObject = (* A host object: a lazy slot, so that a restore into a new host (Eurasia) looks it up again. *) retainedPlatform js global at: 'Object'.
 	lazy private JSPromise = retainedPlatform js global at: 'Promise'.
@@ -81,6 +93,113 @@ Copyright Gilad Bracha 2022-2025 *)
 	lazy public JSZip = retainedPlatform js global at: 'JSZip'.
 	lazy serverLoadsInFlight <Map[String, List]> = (* Document name -> the {ifSuccess. ifFailure. } pairs waiting on a load of it that has been started but has not installed yet. loadFromServerNamed:'s only other guard is `Root at: n`, which is not populated until the fetch, the unzip and the install have all completed; two overlapping loads of one document would otherwise each start a fetch. That used to be harmless, because the coordination key was the constant 'document:' , n and the second request simply joined the first's pending list. It is not harmless now: the host mints a per-request key (URL digest plus an ordinal), so a second request is a DIFFERENT resource as far as coordination is concerned, and under Croquet it elects a second initiator and fetches the bytes again. Deduplicating here is the right place regardless - it also stops us unzipping the same archive twice. *) Map new.
 	lazy private URL = retainedPlatform js global at: 'URL'.
+	lazy private zipReader = ZipArchiveReader new.
+	public class ArchiveFolder named: n <String> root: r path: p <String> = (
+		(* A document's folder for a zip, made in Newspeak and written by the Zip module (ArchiveWriter) with the host's compression: what Documents saves with where the host has a compression (natively), as WebFiles' Folder (JSZip) is on the web, with its protocol (addFolder:, getFolder:, file:contents:, addFile:contents:, addTextFile:contents:, save). A file's contents are a string, bytes, a folder (a document embedded in this one, written as its own zip), or a promise of bytes (a document's zip from the server): writing waits for them (whenBytes:ifFailure:). The folder named n is the root; its subfolders record their files in it. *)
+		
+		|
+			public name <String> = n.
+			root <ArchiveFolder> = r isNil ifTrue: [ self ] ifFalse: [ r ].
+			path <String> = p.
+			files <List> = List new.
+			folders <List[String]> = List new.
+		|
+		root addFolderPath: p.
+	) (
+		public addFile: fn <String> contents: c = (
+			root addPath: path , fn contents: c
+		)
+		public addFolder: fn <String> ^<ArchiveFolder> = (
+			^ArchiveFolder named: name root: root path: path , fn , '/'
+		)
+		public addFolderPath: folderPath <String> = (
+			(* Record a folder of the zip (the root's). *)
+			
+			(folders includes: folderPath) ifFalse: [ folders add: folderPath ]
+		)
+		public addPath: filePath <String> contents: c = (
+			(* Record a file of the zip (the root's). *)
+			
+			files add: {filePath. c. }
+		)
+		public addTextFile: fn <String> contents: c <String> = (
+			root addPath: path , fn contents: c
+		)
+		public file: fn <String> contents: c = (
+			root addPath: path , fn contents: c
+		)
+		public getFolder: fn <String> ^<ArchiveFolder> = (
+			^addFolder: fn
+		)
+		public isKindOfArchiveFolder ^<Boolean> = (
+			^true
+		)
+		resolve: i <Integer> into: out <List> ifSuccess: successBlock <[:ByteArray | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The contents of the files from the ith on, each as a string or bytes, waited for where they are a folder or a promise; then the zip. *)
+			
+			| c |
+			i > files size ifTrue: [ ^successBlock value: (writeWith: out) ].
+			c:: (files at: i) at: 2.
+			c isKindOfArchiveFolder ifTrue: [
+					^c whenBytes: [:b |
+							out add: b.
+							resolve: i + 1 into: out ifSuccess: successBlock ifFailure: failureBlock
+						]
+						ifFailure: failureBlock
+				].
+			c isKindOfPromise ifTrue: [
+					^Promise when: c
+						fulfilled: [:b |
+							out add: b.
+							resolve: i + 1 into: out ifSuccess: successBlock ifFailure: failureBlock
+						]
+						broken: [:reason |
+							failureBlock value: 'Cannot embed ' , ((files at: i) at: 1) , ': ' , reason printString
+						]
+				].
+			out add: c.
+			^resolve: i + 1 into: out ifSuccess: successBlock ifFailure: failureBlock
+		)
+		public save = (
+			(* Write the zip and save it as name.zip, where the host's save panel puts it (the host's saveBytes:suggestedName:, a promise). *)
+			
+			^whenBytes: [:b |
+					| saved |
+					saved:: [ retainedPlatform host saveBytes: b suggestedName: name , '.zip' ] on: Exception
+						do: [:e |
+							('Cannot save ' , name , '.zip: this host has no save panel (' , e printString , ')') out.
+							nil
+						].
+					saved
+				]
+				ifFailure: [:m |
+					('Cannot save ' , name , '.zip: ' , m) out.
+					nil
+				]
+		)
+		public whenBytes: successBlock <[:ByteArray | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The zip's bytes, once every file's contents are at hand. *)
+			
+			root == self ifFalse: [
+					^root whenBytes: successBlock ifFailure: failureBlock
+				].
+			^resolve: 1 into: List new ifSuccess: successBlock ifFailure: failureBlock
+		)
+		writeWith: contents <List> ^<ByteArray> = (
+			| w = ide zip ArchiveWriter new. |
+			folders do: [:f | w addFolder: f ].
+			files keysAndValuesDo: [:i :entry |
+					| c = contents at: i. |
+					c isKindOfString ifTrue: [ w add: (entry at: 1) string: c ]
+						ifFalse: [ w add: (entry at: 1) bytes: c ]
+				].
+			^w bytes
+		)
+	) : (
+		public named: n <String> = (
+			^named: n root: nil path: n , '/'
+		)
+	)
 	public class Document named: n <String> contents: s <String> = FragmentFactory new (
 		(* A Document is an Emmanuel source (contents) and the context in which its code runs: its amplets and computed arguments are evaluated in the document's scope (evaluate:, by the Evaluator of the Ampleforth module), so that they reach the standard fragment factories (FragmentFactory: the factory methods without any presenter or fragment machinery; a Document is neither a presenter nor a fragment) and the methods below: transclusion, class and object presenters, links to other documents, media. Each document has a class of its own, nested in the document holder (createDocumentSubclassNamed:body:), whose class body is saved with it; a template is such a class body, and a document made from one is a copy of it (cloneNamed:).
 
@@ -378,11 +497,12 @@ media. *)
 			(* The zip folder of the document: its source, its class body, its
 media, and what the document's own class adds to contents/. *)
 			
-			| folder = ide webFiles Folder named: name. inner = folder addFolder: 'contents'. |
+			| folder = newDocumentFolderNamed: name. inner = folder addFolder: 'contents'. |
 			folder addTextFile: name , '.ems' contents: contents.
 			folder addTextFile: name , '.class' contents: classSource.
 			mediaRegistry keysAndValuesDo: [:file :blob |
-					(folder addFolder: (mediaFolderFor: blob)) file: file contents: blob
+					(folder addFolder: (mediaFolderFor: blob named: file)) file: file
+						contents: blob
 				].
 			addContentsUsingFolder: inner.
 			^folder
@@ -490,10 +610,26 @@ bothered writing code for mortals like you to use?</p>'
 		public makeDoItButton: src <String> ^<ButtonFragment> = (
 			^button: src action: [ updateGUI: [ evaluate: src withoutNbsp ] ]
 		)
-		mediaFolderFor: blob = (
-			| type = blob at: #type. |
+		mediaFolderFor: blob named: file <String> = (
+			(* The folder of a media file: video, audio, or images. On the web by its Blob's type; where media are bytes (natively), by its name's extension. *)
+			
+			| type |
+			(hostCompression isNil not or: [ blob isKindOfString ]) ifTrue: [
+					^mediaFolderForName: file
+				].
+			type:: blob at: #type.
 			(type isNil not and: [ (type indexOf: 'video') = 1 ]) ifTrue: [ ^'video' ].
 			(type isNil not and: [ (type indexOf: 'audio') = 1 ]) ifTrue: [ ^'audio' ].
+			^'images'
+		)
+		mediaFolderForName: file <String> = (
+			| dot = file lastIndexOf: '.'. ext |
+			dot = 0 ifTrue: [ ^'images' ].
+			ext:: (file copyFrom: dot + 1 to: file size) asLowercase.
+			({'mp4'. 'mov'. 'webm'. 'm4v'. 'ogv'. } includes: ext) ifTrue: [ ^'video' ].
+			({'mp3'. 'wav'. 'm4a'. 'ogg'. 'aac'. 'flac'. } includes: ext) ifTrue: [
+					^'audio'
+				].
 			^'images'
 		)
 		mediaFromFileNamed: f <String> type: t <String> ^<MediaCreatorFragment> = (
@@ -1398,8 +1534,13 @@ not offer it: its template's stylesheet lacks it. *)
 		)
 		fetchServerZipNamed: dn <String> ^<Alien[Promise]> = (
 			(* The server's saved <dn>.zip as a promise (embedded as JSZip promise
-     content) - used to embed an eager dependency that isn't loaded in Root. *)
+     content) - used to embed an eager dependency that isn't loaded in Root. Where
+     documents are saved through the Zip module (natively), a Newspeak promise of
+     its bytes, from the host's fetcher, which ArchiveFolder waits for. *)
 			
+			hostCompression isNil ifFalse: [
+					^retainedPlatform host fetcher fetchBytes: dn , '.zip'
+				].
 			^(retainedPlatform js global fetch: dn , '.zip') then: (retainedPlatform js once: [:r |
 						r blob
 					])
@@ -1516,7 +1657,7 @@ not offer it: its template's stylesheet lacks it. *)
 									deeper addAll: ancestors.
 									deeper add: dn.
 									docs file: dn , '.zip'
-										contents: ((DocumentSubject onModel: d) createFolderWithAncestors: deeper) asBlob
+										contents: (zipContentsOf: ((DocumentSubject onModel: d) createFolderWithAncestors: deeper))
 								]
 								ifTrue: [ docs file: dn , '.zip' contents: (fetchServerZipNamed: dn) ]
 						]
@@ -1772,6 +1913,173 @@ PDF (the print dialog's destinations): a view made for printing. *)
 			^document contents
 		)
 	) : ()
+	class JSZipArchiveReader new = (
+		(* Reads document zips with JSZip, in the browser. A zip is unzipped whole and at once (expand:ifSuccess:ifFailure:) into a WebArchive, which answers what the Zip module's Archive does, so that one loader (loadArchive:named:into:ifSuccess:ifFailure:) serves every host: its texts (.ems, .class, .ns) are read as strings, its media (images/, video/, audio/) as Blobs, which is what a document's media registry holds here, and the rest as bytes (Uint8Arrays), a transcluded document's zip among them. Chosen files are the browser's Files. The continuations run in JavaScript's callbacks, so nothing there signals or returns (^): a failure goes to the failure block. *)
+		
+	) (
+		public expand: jsz ifSuccess: successBlock <[:Object | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The WebArchive of the JSZip jsz, its entries read. *)
+			
+			| names = List new. directories = List new. promises = List new. all |
+			jsz forEach: [:path :zo |
+					| name = nameOfZipObject: zo. directory = (zo at: #dir) = true. |
+					names add: name.
+					directories add: directory.
+					promises add: (directory ifTrue: [ nil ]
+							ifFalse: [ zo async: (formOfEntryNamed: name) ]).
+					nil
+				].
+			all:: JSArray new: promises size.
+			0 to: promises size - 1 do: [:i | all at: i put: (promises at: i + 1) ].
+			promise: (JSPromise all: all)
+				then: [:values |
+					| archive |
+					archive:: [
+						| a = WebArchive on: jsz reader: self. |
+						1 to: names size
+							do: [:i |
+								a add: (WebEntry named: (names at: i)
+										directory: (directories at: i)
+										value: (values at: i - 1))
+							].
+						a
+					] on: Error
+						do: [:e |
+							failureBlock value: 'Error reading a zip: ' , e printString.
+							nil
+						].
+					archive isNil ifFalse: [ successBlock value: archive ].
+					nil
+				]
+				onError: [:ex |
+					failureBlock value: 'Error reading a zip: ' , ex printString.
+					nil
+				]
+		)
+		formOfEntryNamed: name <String> ^<String> = (
+			(* How JSZip is to read the entry called name: as a string, a Blob, or a Uint8Array. *)
+			
+			((name endsWith: '.ems') or: [
+					(name endsWith: '.class') or: [ name endsWith: '.ns' ]
+				]) ifTrue: [ ^'string' ].
+			((name includesSubstring: '/images/') or: [
+					(name includesSubstring: '/video/') or: [
+							name includesSubstring: '/audio/'
+						]
+				]) ifTrue: [ ^'blob' ].
+			^'uint8array'
+		)
+		public legacyFolderOf: archive named: path <String> = (
+			(* A document's contents/ folder, for the document classes that read it themselves (loadContentsUsingFolder:), as they expect it: a JSZip folder. *)
+			
+			^archive jsz folder: path
+		)
+		public mediaOf: entry = (
+			(* A media file of a document as its media registry holds it here: a Blob. *)
+			
+			^entry value
+		)
+		nameOfZipObject: zo ^<String> = (
+			(* A JSZip entry's name: its original one, which JSZip sets only for some zips, or else its name (JSZip's own path argument is not as specified). *)
+			
+			| raw = zo at: #unsafeOriginalName. |
+			^raw isKindOfString ifTrue: [ raw ] ifFalse: [ zo at: #name ]
+		)
+		public nested: entry ifSuccess: successBlock <[:Object | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The archive that the entry, a zip held in another (a transcluded document), holds. *)
+			
+			^read: entry value ifSuccess: successBlock ifFailure: failureBlock
+		)
+		public read: bytes ifSuccess: successBlock <[:Object | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The archive of bytes: anything JSZip reads (an ArrayBuffer, a Uint8Array, a Blob or File). *)
+			
+			promise: (JSZip loadAsync: bytes)
+				then: [:jsz |
+					expand: jsz ifSuccess: successBlock ifFailure: failureBlock.
+					nil
+				]
+				onError: [:ex |
+					failureBlock value: 'Not a readable zip: ' , ex printString.
+					nil
+				]
+		)
+		public readFile: file ifSuccess: successBlock <[:Object | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* What read:ifSuccess:ifFailure: is to read for a chosen file: the browser's File itself, which JSZip reads. *)
+			
+			^successBlock value: file
+		)
+		public readTextsOf: files <List> ifSuccess: successBlock <[:List[String] | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The contents of the chosen files (the browser's Files), in order, as text. *)
+			
+			| ps = JSArray new: files size. |
+			1 to: files size do: [:i | ps at: i - 1 put: (files at: i) text ].
+			promise: (JSPromise all: ps)
+				then: [:texts |
+					| out = List new. |
+					0 to: (texts at: #length) - 1 do: [:i | out add: (texts at: i) ].
+					successBlock value: out.
+					nil
+				]
+				onError: [:ex |
+					failureBlock value: ex printString.
+					nil
+				]
+		)
+	) : ()
+	class WebArchive on: z reader: r = (
+		(* A zip unzipped by JSZip (JSZipArchiveReader), answering what the Zip module's Archive does that the loader uses (entries, entryNamed:, entryNamed:ifAbsent:, namesUnder:, isKindOfZipArchive), the reader that read it, and its JSZip, for document classes that read their contents/ folder themselves. *)
+		
+		|
+			public jsz = z.
+			public reader = r.
+			public entries = List new.
+			byName = Map new.
+		|
+	) (
+		public add: e = (
+			entries add: e.
+			byName at: e name put: e
+		)
+		public entryNamed: name <String> = (
+			^byName at: name ifAbsent: [ nil ]
+		)
+		public entryNamed: name <String> ifAbsent: absent = (
+			^byName at: name ifAbsent: absent
+		)
+		public isKindOfZipArchive ^<Boolean> = (
+			^false
+		)
+		public namesUnder: folder <String> ^<List[String]> = (
+			(* The names of the entries in folder (a name ending in /), at any depth. *)
+			
+			| out = List new. |
+			entries do: [:e |
+					(e name size > folder size and: [
+							(e name copyFrom: 1 to: folder size) = folder
+						]) ifTrue: [ out add: e name ]
+				].
+			^out
+		)
+	) : ()
+	class WebEntry named: n <String> directory: d <Boolean> value: v = (
+		(* An entry of a WebArchive: its name, whether it is a folder, and its contents as JSZip read them (JSZipArchiveReader formOfEntryNamed:): a string, a Blob, or a Uint8Array. *)
+		
+		|
+			public name <String> = n.
+			public isDirectory <Boolean> = d.
+			public value = v.
+		|
+	) (
+		public bytes = (
+			^value
+		)
+		public string ^<String> = (
+			value isKindOfString ifFalse: [
+					^Error signal: name , ' was not read as text'
+				].
+			^value
+		)
+	) : ()
 	class WebSiteDeployer forRoot: rootDoc <Document> whenReady: readyBlock <[:Object :String | Object]> = (
 		(* Builds deploy.<root>.zip: a self-contained website bundle. Walks the root
      document's lazy-transclusion and nav links, loading any doc not already in
@@ -1931,6 +2239,53 @@ PDF (the print dialog's destinations): a view made for printing. *)
 			errors isEmpty ifFalse: [ errors do: [:e | ('deploy warning: ' , e) out ] ]
 		)
 	) : ()
+	class ZipArchiveReader new = (
+		(* Reads document zips with the Zip module (ide zip), the same on every host, with the host's compression; the archive is Zip's Archive. Chosen files are the host's ChosenFiles, whose bytes the VM reads whole. Nothing here waits on the host, so each continuation runs at once. *)
+		
+	) (
+		public legacyFolderOf: archive named: path <String> = (
+			(* A document's contents/ folder, for the document classes that read it themselves (loadContentsUsingFolder:): written for JSZip's folders, of which there are none here. *)
+			
+			^nil
+		)
+		public mediaOf: entry = (
+			(* A media file of a document as its media registry holds it here: its bytes. *)
+			
+			^entry bytes
+		)
+		public nested: entry ifSuccess: successBlock <[:Object | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The archive that the entry, a zip held in another (a transcluded document), holds. *)
+			
+			| bytes |
+			bytes:: [ entry bytes ] on: Error
+				do: [:e | ^failureBlock value: e printString ].
+			^read: bytes ifSuccess: successBlock ifFailure: failureBlock
+		)
+		public read: bytes <ByteArray> ifSuccess: successBlock <[:Object | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			| archive |
+			archive:: [ ide zip Archive bytes: bytes ] on: Error
+				do: [:e | ^failureBlock value: 'Not a readable zip: ' , e printString ].
+			^successBlock value: archive
+		)
+		public readFile: file ifSuccess: successBlock <[:Object | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The bytes of a chosen file, a ChosenFile, for read:ifSuccess:ifFailure:. *)
+			
+			| bytes |
+			bytes:: [ file bytes ] on: Error
+				do: [:e |
+					^failureBlock value: 'Cannot read ' , (file at: #name) , ': ' , e printString
+				].
+			^successBlock value: bytes
+		)
+		public readTextsOf: files <List> ifSuccess: successBlock <[:List[String] | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* The contents of the chosen files, in order, as text. *)
+			
+			| texts = List new. |
+			[ 1 to: files size do: [:i | texts add: (files at: i) string ] ] on: Error
+				do: [:e | ^failureBlock value: e printString ].
+			^successBlock value: texts
+		)
+	) : ()
 	ampleforthLinkTargetOf: expr <String> ^<String | Nil> = (
 		(* The target document name of an `ampleforthLink:` amplet -- its first
 	   argument, which may be a string literal 'Doc' or a symbol #Doc -- or nil if
@@ -2088,6 +2443,26 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		
 		^(createDocumentSubclassNamed: n body: body) contents: source
 	)
+	public documentNameIn: archive matching: n <String> ^<String> = (
+		(* The name of the document in archive as the archive spells it. A document zip holds <name>/<name>.ems (or an old HTML document, <name>/<name>.html); when n is spelled differently (in case, as when a case-insensitive server serves <n>.zip), the top-level folder whose name matches n ignoring case; n if none does. *)
+		
+		| found |
+		((archive entryNamed: n , '/' , n , '.ems' ifAbsent: [ nil ]) isNil not or: [
+				(archive entryNamed: n , '/' , n , '.html' ifAbsent: [ nil ]) isNil not
+			]) ifTrue: [ ^n ].
+		archive entries do: [:e |
+				| path = e name. slash = path indexOf: '/'. |
+				(found isNil and: [ slash > 1 ]) ifTrue: [
+						| candidate = path copyFrom: 1 to: slash - 1. |
+						(candidate asLowercase = n asLowercase and: [
+								path = (candidate , '/' , candidate , '.html') or: [
+										path = (candidate , '/' , candidate , '.ems')
+									]
+							]) ifTrue: [ found:: candidate ]
+					]
+			].
+		^found isNil ifTrue: [ n ] ifFalse: [ found ]
+	)
 	public documentNameOfServerPath: n <String> ^<String> = (
 		(* The name of the document a server path names: its last part, after the
      last slash; n itself when it has none. *)
@@ -2134,18 +2509,119 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		t:: (JSString new: t) replaceAll: '>' with: '&gt;'.
 		^t
 	)
-	loadClasses: classFolder <Alien[JSZip]> into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:List[String] | Object]> = (
-		| classPromises <List[JSPromise[String]]> = List new. promiseArray <JSArray[JSPromise[String]]> |
-		classFolder forEach: [:path <String> :zo <ZipObject> |
-				classPromises add: (zo async: #string).
+	installDocumentFrom: archive named: n <String> source: source classFile: classFile into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
+		(* Make the document n of archive, from its source and class body, with its media (images/, video/, audio/) in its registry; bind it in namespace, and let its class read its contents/ folder (loadContentsUsingFolder:ifSuccess:ifFail:). *)
+		
+		| doc |
+		doc:: [
+			| registry = Map new. d |
+			{'images'. 'video'. 'audio'. } do: [:kind |
+					| prefix = n , '/' , kind , '/'. |
+					(archive namesUnder: prefix) do: [:name |
+							| e = archive entryNamed: name. |
+							e isDirectory ifFalse: [
+									registry at: (name copyFrom: prefix size + 1 to: name size)
+										put: ((readerOf: archive) mediaOf: e)
+								]
+						]
+				].
+			d:: documentNamed: n asSymbol
+				source: source string
+				classBody: (classFile isNil ifTrue: [ '()()' ] ifFalse: [ classFile string ]).
+			registry keysAndValuesDo: [:k :v | d mediaRegistry at: k put: v ].
+			namespace model at: n put: d.
+			d
+		] on: Error
+			do: [:e |
+				failureBlock value: 'Error making document ' , n , ': ' , e messageText printString.
 				nil
 			].
-		promiseArray:: JSArray new: classPromises size.
-		0 to: classPromises size - 1
-			do: [:i <Integer> | promiseArray at: i put: (classPromises at: i + 1) ].
-		namespace compilePromises: promiseArray
+		doc isNil ifFalse: [
+				loadContentsOf: doc
+					named: n
+					from: ((readerOf: archive) legacyFolderOf: archive named: n , '/contents/')
+					ifSuccess: successBlock
+					ifFailure: failureBlock
+			]
+	)
+	public loadArchive: archive named: n <String> into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
+		(* Load the document whose folder in archive is n, on any host: its classes (classes/) and the documents it transcludes (documents/) into namespace, then the document itself, whose source is NAME/NAME.ems and whose class body is NAME/NAME.class, with its media; bound in namespace. The archive is the Zip module's or, on the web, JSZip's unzipped (archiveReader). A folder with a NAME/NAME.html instead is an HTML document, which is not loaded: it must be converted first. The continuations may run in JavaScript's callbacks, so they signal nothing and contain no ^. *)
+		
+		| source = archive entryNamed: n , '/' , n , '.ems' ifAbsent: [ nil ]. classFile = archive entryNamed: n , '/' , n , '.class'
+			ifAbsent: [ nil ]. |
+		source isNil ifTrue: [
+				^failureBlock value: ((archive entryNamed: n , '/' , n , '.html'
+						ifAbsent: [ nil ]) isNil ifTrue: [
+							'Error loading document: the zip has no ' , n , '/' , n , '.ems (check the spelling and case of the document name)'
+						]
+						ifFalse: [
+							n , ' is an HTML document, which can no longer be loaded: it must be converted to Emmanuel first'
+						])
+			].
+		loadClassesIn: archive
+			under: n , '/classes/'
+			into: namespace
+			ifSuccess: [
+				loadDocumentsIn: archive
+					under: n , '/documents/'
+					into: namespace
+					ifSuccess: [
+						installDocumentFrom: archive
+							named: n
+							source: source
+							classFile: classFile
+							into: namespace
+							ifSuccess: successBlock
+							ifFailure: failureBlock
+					]
+					ifFailure: [:ex |
+						failureBlock value: 'Error loading transcluded documents folder: ' , (messageOf: ex)
+					]
+			]
+			ifFailure: [:ex |
+				failureBlock value: 'Error loading class folder: ' , (messageOf: ex)
+			]
+	)
+	loadClassesIn: archive under: prefix <String> into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
+		(* Compile the class sources in archive's folder prefix into namespace. *)
+		
+		| sources = List new. |
+		[
+			(archive namesUnder: prefix) do: [:name |
+					| e = archive entryNamed: name. |
+					(e isDirectory or: [ name endsWith: '.DS_Store' ]) ifFalse: [
+							sources add: e string
+						]
+				]
+		] on: Error do: [:e | ^failureBlock value: e printString ].
+		namespace compileSources: sources
 			ifSuccess: successBlock
 			ifFailure: failureBlock
+	)
+	loadContentsOf: doc named: n <String> from: folder ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
+		(* Let doc's class read its contents/ folder (loadContentsUsingFolder:ifSuccess:ifFail:), which it may finish later. A failure there, an error included, goes to failureBlock; the continuations run outside the handler (once this has returned, as they are called), so that what they do is not taken for its failure. Where the host has no JSZip folders (natively), folder is nil, which a class that reads its folder (an old Telescreen deck) cannot use: its failure says so. *)
+		
+		| returned ::= false. outcome |
+		[
+			doc loadContentsUsingFolder: folder
+				ifSuccess: [
+					returned ifTrue: [ successBlock value ] ifFalse: [ outcome:: #loaded ]
+				]
+				ifFail: [:m |
+					returned ifTrue: [ failureBlock value: m ] ifFalse: [ outcome:: m ]
+				]
+		] on: Error
+			do: [:e |
+				outcome:: 'Error loading the contents of ' , n , ': ' , e messageText printString , (folder isNil ifTrue: [
+						' (its class reads its contents/ folder as a JSZip folder, which this host has none of)'
+					]
+					ifFalse: [ '' ]).
+				nil
+			].
+		returned:: true.
+		outcome isNil ifTrue: [ ^self ].
+		outcome = #loaded ifTrue: [ ^successBlock value ].
+		^failureBlock value: outcome
 	)
 	loadDocNumber: i <Integer> from: zipArray <JSArray[JSzip]> names: names into: namespace ifSuccess: successBlock ifFailure: failureBlock = (
 		| doc <JSZip> = i >= (zipArray at: #length) ifFalse: [ zipArray at: i ]
@@ -2168,71 +2644,54 @@ PDF (the print dialog's destinations): a view made for printing. *)
 			]
 	)
 	public loadDocument: jsz <JSZip> named: n <String> into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
-		(* Load the document whose folder in the zip jsz is n: its classes and the documents it transcludes into namespace, then the document itself, whose source is NAME/NAME.ems and whose class body is NAME/NAME.class, with its media into its registry; bound in namespace. A folder with an NAME/NAME.html instead is an HTML document, which is not loaded: it must be converted (EmmanuelDeckProbeApp converts them). *)
+		(* Load the document whose folder in the JSZip jsz is n (the web's callers, which have read the zip with JSZip already): unzipped whole, then loaded as any archive is (loadArchive:named:into:ifSuccess:ifFailure:). *)
 		
-		| source <JSZipObject> = jsz file: n , '/' , n , '.ems'. classFile <JSZipObject> = jsz file: n , '/' , n , '.class'. registry <Map[String, Blob]> = Map new. maps = {mediaMapFor: (jsz folder: n , '/images')
-			withinFolderNamed: n , '/images/'. mediaMapFor: (jsz folder: n , '/video')
-			withinFolderNamed: n , '/video/'. mediaMapFor: (jsz folder: n , '/audio')
-			withinFolderNamed: n , '/audio/'. }. names = List new. promises = List new. all <JSArray> |
-		source isNil ifTrue: [
-				^failureBlock value: ((jsz file: n , '/' , n , '.html') isNil ifTrue: [
-							'Error loading document: the zip has no ' , n , '/' , n , '.ems (check the spelling and case of the document name)'
-						]
-						ifFalse: [
-							n , ' is an HTML document, which can no longer be loaded: it must be converted to Emmanuel first'
-						])
-			].
-		maps do: [:map |
-				map keysAndValuesDo: [:k :v |
-						names add: k.
-						promises add: v
-					]
-			].
-		promises add: (source async: #string).
-		classFile isNil ifFalse: [ promises add: (classFile async: #string) ].
-		all:: JSArray new: promises size.
-		0 to: promises size - 1 do: [:i | all at: i put: (promises at: i + 1) ].
-		loadClasses: (jsz folder: n , '/classes')
-			into: namespace
-			ifSuccess: [
-				loadTranscluded: (jsz folder: n , '/documents')
+		JSZipArchiveReader new expand: jsz
+			ifSuccess: [:archive |
+				loadArchive: archive
+					named: n
 					into: namespace
-					ifSuccess: [
-						promise: (JSPromise all: all)
-							then: [:results |
-								| doc |
-								[
-									1 to: names size
-										do: [:i | registry at: (names at: i) put: (results at: i - 1) ].
-									doc:: documentNamed: n asSymbol
-										source: (results at: names size)
-										classBody: (classFile isNil ifTrue: [ '()()' ]
-											ifFalse: [ results at: names size + 1 ]).
-									registry keysAndValuesDo: [:k :v | doc mediaRegistry at: k put: v ].
-									namespace model at: n put: doc.
-									doc loadContentsUsingFolder: (jsz folder: n , '/contents')
-										ifSuccess: successBlock
-										ifFail: failureBlock
-								] on: Error
-									do: [:e |
-										failureBlock value: 'Error making document ' , n , ': ' , e messageText printString
-									].
-								nil
-							]
-							onError: [:ex |
-								failureBlock value: 'Error loading document ' , n , ': ' , ex printString.
-								nil
-							].
-						nil
+					ifSuccess: successBlock
+					ifFailure: failureBlock
+			]
+			ifFailure: failureBlock
+	)
+	public loadDocumentFile: file into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
+		(* Load the document zip that the user chose, file (the browser's File, or natively a ChosenFile): the document is named by the file, up to its first period, spelled as the zip spells it. *)
+		
+		| fileName = file at: #name. dn = (fileName indexOf: '.') > 1 ifTrue: [
+				fileName copyFrom: 1 to: (fileName indexOf: '.') - 1
+			]
+			ifFalse: [ fileName ]. |
+		archiveReader readFile: file
+			ifSuccess: [:bytes |
+				archiveReader read: bytes
+					ifSuccess: [:archive |
+						loadArchive: archive
+							named: (documentNameIn: archive matching: dn)
+							into: namespace
+							ifSuccess: successBlock
+							ifFailure: failureBlock
 					]
-					ifFailure: [:ex |
-						failureBlock value: 'Error loading transcluded documents folder: ' , ex printString
-					].
-				nil
+					ifFailure: failureBlock
 			]
-			ifFailure: [:ex |
-				failureBlock value: 'Error loading class folder: ' , ex printString
-			]
+			ifFailure: failureBlock
+	)
+	loadDocumentsIn: archive under: prefix <String> into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
+		(* Load the documents whose zips are in archive's folder prefix (the documents a document transcludes), one after another. *)
+		
+		| names = List new. |
+		(archive namesUnder: prefix) do: [:name |
+				((name endsWith: '.zip') and: [
+						(name indexOf: '/' startingAt: prefix size + 1) = 0
+					]) ifTrue: [ names add: name ]
+			].
+		loadNested: names
+			at: 1
+			from: archive
+			into: namespace
+			ifSuccess: successBlock
+			ifFailure: failureBlock
 	)
 	public loadFromServerNamed: n <String> ifSuccess: sb <[:Document | Object]> ifFailure: fb <[:String | Object]> = (
 		(* Load the document named n into the Root namespace and report the live
@@ -2250,9 +2709,9 @@ PDF (the print dialog's destinations): a view made for printing. *)
      applications above it.
 
      All document knowledge (the <n>.zip URL, unzipping, installing into Root)
-     stays here. n may be a path on the server (dir/sub/Name): it is fetched as
+     stays here; the zip is read by this host's archiveReader. n may be a path on the server (dir/sub/Name): it is fetched as
      <n>.zip, and the document is its last part, Name (documentNameOfServerPath:). The name used inside the zip is resolved from the zip itself
-     (see zipDocumentNameIn:matching:), since n may differ from it in case.
+     (see documentNameIn:matching:), since n may differ from it in case.
      Every failure path goes to fb. Nothing is signalled inside the
      JSZip then: callback - that corrupts the alien bridge - so errors there are
      routed to fb instead. The continuations are stored callbacks, so they
@@ -2281,25 +2740,46 @@ PDF (the print dialog's destinations): a view made for printing. *)
 			].
 		Promise when: (fetcher fetchBytes: n , '.zip')
 			fulfilled: [:bytes |
-				promise: (JSZip loadAsync: bytes)
-					then: [:jsz |
-						| dn <String> = zipDocumentNameIn: jsz matching: local. |
-						loadDocument: jsz
+				archiveReader read: bytes
+					ifSuccess: [:archive |
+						| dn <String> = documentNameIn: archive matching: local. |
+						loadArchive: archive
 							named: dn
 							into: ns
 							ifSuccess: [
 								(Root at: dn) serverFolder: (serverFolderOfPath: n).
 								settleServerLoadOf: n success: (Root at: dn)
 							]
-							ifFailure: [:errs | settleServerLoadOf: n failure: errs printString ].
-						nil
+							ifFailure: [:errs | settleServerLoadOf: n failure: errs printString ]
 					]
-					onError: [:ex |
-						settleServerLoadOf: n failure: ex printString.
-						nil
-					]
+					ifFailure: [:msg | settleServerLoadOf: n failure: msg ]
 			]
 			broken: [:reason | settleServerLoadOf: n failure: reason ]
+	)
+	loadNested: names <List[String]> at: i <Integer> from: archive into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
+		| name dn |
+		i > names size ifTrue: [ ^successBlock value ].
+		name:: names at: i.
+		dn:: name copyFrom: (name lastIndexOf: '/') + 1 to: name size - 4.
+		(readerOf: archive) nested: (archive entryNamed: name)
+			ifSuccess: [:inner |
+				loadArchive: inner
+					named: (documentNameIn: inner matching: dn)
+					into: namespace
+					ifSuccess: [
+						loadNested: names
+							at: i + 1
+							from: archive
+							into: namespace
+							ifSuccess: successBlock
+							ifFailure: failureBlock
+					]
+					ifFailure: [:ex |
+						('Failed to load transcluded document ' , dn) out.
+						failureBlock value: ex
+					]
+			]
+			ifFailure: failureBlock
 	)
 	public loadTranscluded: documentFolder <JSZip> into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:List[String] | Object]> = (
 		| documentPromises <List[JSPromise[Blob]]> = List new. documentNames = List new. blobArray <JSArray[JSPromise[Blob]]> documentArray <JSArray[JSPromise[JSZip]]> |
@@ -2343,20 +2823,6 @@ PDF (the print dialog's destinations): a view made for printing. *)
 				nil
 			]
 	)
-	mediaMapFor: folder <JSZip> withinFolderNamed: n <String> ^<Map[String, JSPromise[JSBlob]]> = (
-		| map <Map[String, JSPromise[JSBlob]]> = Map new. |
-		folder forEach: [:path <String> :zo <JSZipObject> |
-				| resourceName <String> = 
-				(* The path argument is not working as specified, so we rely on an undocumented feature - the #unsafeOriginalName field on the zip-entry object [zo].
-         This is obviously undesirable, but so far we don't have a better solution. *)
-				(zo at: #unsafeOriginalName) copyFrom: n size + 1
-					to: (zo at: #unsafeOriginalName) size. |
-				
-				(* Create blob from resource and store in a map keyed by resource name *)
-				map at: resourceName put: (zo async: #blob)
-			].
-		^map
-	)
 	mediaStaticFormOf: expr <String> in: doc <Document> ^<String | Nil> = (
 		(* The static form of a media amplet, mediaFromFileNamed: 'f' type: 't' (and its width: variant): an img, video, or audio element showing the file f of doc's media, which the deployed site holds beside the page (WebSiteDeployer addToBundle:); nil if expr is not such an amplet or names no media of doc's. *)
 		
@@ -2382,6 +2848,11 @@ PDF (the print dialog's destinations): a view made for printing. *)
 			].
 		^'<img style="max-width: 100%;" alt="' , (htmlEscape: file) , '" src="' , src , '">'
 	)
+	messageOf: ex ^<String> = (
+		(* What a failure reports, as text: a string as it is, anything else printed. *)
+		
+		^ex isKindOfString ifTrue: [ ex ] ifFalse: [ ex printString ]
+	)
 	navBarStaticHtml: items <List> collectingInto: children <List[String]> ^<String> = (
 		| html <String> ::= '<nav>'. |
 		items do: [:item |
@@ -2396,6 +2867,12 @@ PDF (the print dialog's destinations): a view made for printing. *)
 					ifFalse: [ '' ]) , '>' , label , '</a> '
 			].
 		^html , '</nav>'
+	)
+	newDocumentFolderNamed: n <String> = (
+		(* A document's folder for its zip: the Zip module's (ArchiveFolder) where the host has a compression (natively), else WebFiles' (JSZip). *)
+		
+		hostCompression isNil ifTrue: [ ^ide webFiles Folder named: n ].
+		^ArchiveFolder named: n
 	)
 	newspeakCodeBlockFrom: sourceBlock <[String]> ^<String> = (
 		(* Static form of a live code widget (class or method presenter): the
@@ -2433,6 +2910,18 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		
 		| reactions = retainedPlatform js once: fulfilled or: broken. |
 		^jsPromise then: reactions first onError: reactions last
+	)
+	readerOf: archive = (
+		(* The reader that read archive, which knows how to read what is in it: the Zip module's archives are read by a ZipArchiveReader, and the web's unzipped ones answer their own. *)
+		
+		^archive isKindOfZipArchive ifTrue: [ zipReader ] ifFalse: [ archive reader ]
+	)
+	public readTextsOf: files <List> ifSuccess: successBlock <[:List[String] | Object]> ifFailure: failureBlock <[:String | Object]> = (
+		(* The contents of the files the user chose (the browser's Files, or natively ChosenFiles), in order, as text: for Compile File(s). *)
+		
+		^archiveReader readTextsOf: files
+			ifSuccess: successBlock
+			ifFailure: failureBlock
 	)
 	public serverFolderOfPath: n <String> ^<String> = (
 		(* The folder of a server path, up to and with its last slash ('' for
@@ -2551,34 +3040,10 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		s isNil ifTrue: [ ^'' ].
 		^s at: #textContent
 	)
-	zipDocumentNameIn: jsz <JSZip> matching: n <String> ^<String> = (
-		(* Answer the document name as it is actually spelled inside the zip. A document
-     zip holds <name>/<name>.html (or, an Emmanuel document, <name>/<name>.ems);
-     when n is spelled differently (e.g. letter case, as happens when a
-     case-insensitive server serves <n>.zip), find the top-level folder whose name
-     matches n ignoring case. Falls back to n if nothing matches. *)
+	zipContentsOf: folder = (
+		(* What a folder is as a file of another folder (a document embedded in one): on the web, a promise of its Blob, which JSZip waits for; natively the folder itself, which ArchiveFolder writes as its own zip. *)
 		
-		| found |
-		((jsz file: n , '/' , n , '.html') isNil not or: [
-				(jsz file: n , '/' , n , '.ems') isNil not
-			]) ifTrue: [ ^n ].
-		jsz forEach: [:p <String> :zo <ZipObject> |
-				| raw = 
-				(* The path argument is not working as specified (see buildMap:for:withinDocumentNamed:), so read the entry's own name: its original one, which JSZip sets only for some zips, or else its name. *)
-				zo at: #unsafeOriginalName. path <String> = raw isKindOfString ifTrue: [
-						raw
-					]
-					ifFalse: [ zo at: #name ]. slash = path indexOf: '/'. |
-				(found isNil and: [ slash > 1 ]) ifTrue: [
-						| candidate = path copyFrom: 1 to: slash - 1. |
-						(candidate asLowercase = n asLowercase and: [
-								path = (candidate , '/' , candidate , '.html') or: [
-										path = (candidate , '/' , candidate , '.ems')
-									]
-							]) ifTrue: [ found:: candidate ]
-					].
-				nil
-			].
-		^found isNil ifTrue: [ n ] ifFalse: [ found ]
+		folder isKindOfArchiveFolder ifTrue: [ ^folder ].
+		^folder asBlob
 	)
 ) : ()

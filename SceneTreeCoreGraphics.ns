@@ -1,10 +1,11 @@
 Newspeak3
 'Graphics'
 class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
-	(* The scene tree on the Mac (EASTASIA_SCENE_TREE_DESIGN_2026-12-02.md, step 2), through Eastasia's FFI: CGCanvas draws onto a CoreGraphics context, text by CoreText, and SceneView is an NSView, a class defined from Newspeak, that shows a scene. Its coordinates are the scene's: the view is flipped (origin top left, y down), and text is drawn under a flipped text matrix so that it stands upright. Core Foundation objects made for a drawing (colours, lines, attributed strings) are released after it; fonts are kept, one for each family and size. *)
+	(* The scene tree on the Mac (EASTASIA_SCENE_TREE_DESIGN_2026-12-02.md, step 2), through Eastasia's FFI: CGCanvas draws onto a CoreGraphics context, text by CoreText, and SceneView is an NSView, a class defined from Newspeak, that shows a scene. Its coordinates are the scene's: the view is flipped (origin top left, y down), and text is drawn under a flipped text matrix so that it stands upright. Core Foundation objects made for a drawing (colours, lines, attributed strings) are released after it; fonts are kept, one for each family and size. Bitmaps are made from image files (bitmapFromFile:) or images' bytes (bitmapFromBytes:), decoded by AppKit, and drawn by CGContextDrawImage. *)
 	
 	|
 		private global = platform js global.
+		private js = platform js.
 		private List = platform collections List.
 		private tree = aTree.
 		private Map = platform collections Map.
@@ -12,9 +13,13 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		private viewClass
 	|
 ) (
+	lazy private bitmaps ::= Map new.
+	lazy private bytesWritten ::= 0.
+	lazy private decoded ::= Map new.
 	lazy private fonts = Map new.
 	lazy private lines ::= Map new.
 	lazy private textMetrics ::= Map new.
+	lazy private timing = (* Whether to print slow events and drawing (timed:do:): when the environment variable NEWSPEAK_TIMING is set. *) ((global at: 'NSProcessInfo') processInfo environment objectForKey: 'NEWSPEAK_TIMING') isNil not.
 	public class CGCanvas context: c = (
 		(* The canvas protocol (SceneTree) on the CoreGraphics context c, a pointer Alien. *)
 		
@@ -33,6 +38,20 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		public concat: t = (
 			fn: 'CGContextConcatCTM'
 				with: {context. (global at: 'CGAffineTransform') newWithArguments: {t a asFloat. t b asFloat. t c asFloat. t d asFloat. t tx asFloat. t ty asFloat. }. }
+		)
+		public drawBitmap: b in: r = (
+			(* The bitmap's CGImage (cgImageOf:) drawn into r, nothing if its file is gone: upright, since the view is flipped and CGContextDrawImage draws with y up, and smoothly when scaled. *)
+			
+			| cg = cgImageOf: b. |
+			cg isNil ifTrue: [ ^self ].
+			fn: 'CGContextSaveGState' with: {context. }.
+			fn: 'CGContextTranslateCTM'
+				with: {context. r x asFloat. (r y + r height) asFloat. }.
+			fn: 'CGContextScaleCTM' with: {context. 1.0 asFloat. -1.0 asFloat. }.
+			fn: 'CGContextSetInterpolationQuality' with: {context. 3. }.
+			fn: 'CGContextDrawImage'
+				with: {context. cgRect: (tree Rect x: 0 y: 0 width: r width height: r height). cg. }.
+			fn: 'CGContextRestoreGState' with: {context. }
 		)
 		public drawText: s font: f color: color at: p = (
 			(* The line is kept (cachedLineFor:font:color:); the flipped text matrix, which is not part of the graphics state, is set once for the canvas. *)
@@ -131,6 +150,28 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 				]
 		)
 	) : ()
+	bitmapFrom: source = (
+		| d |
+		(bitmaps includesKey: source) ifTrue: [ ^bitmaps at: source ].
+		d:: decodedAt: source.
+		^bitmaps at: source
+			put: (d isNil ifTrue: [ nil ]
+				ifFalse: [
+					tree Bitmap width: (fn: 'CGImageGetWidth' with: {d at: 2. })
+						height: (fn: 'CGImageGetHeight' with: {d at: 2. })
+						handle: source
+				])
+	)
+	public bitmapFromBytes: bytes <ByteArray> = (
+		(* The image whose encoded bytes (a PNG's, a JPEG's: what an image file holds) are bytes, as a SceneTree Bitmap whose handle is bytes; nil when they are not an image. As bitmapFromFile: does, it is decoded once in a process and decoded again after a restore; the bytes are in the image, so nothing on disk need outlive the decoding. *)
+		
+		^bitmapFrom: bytes
+	)
+	public bitmapFromFile: path <String> = (
+		(* The image in the file at path (any format ImageIO reads: PNG, JPEG, GIF, ...), as a SceneTree Bitmap whose handle is the path; nil when the file is missing or not an image. A file is decoded once, and its bitmap shared (bitmaps), as a page's background is by every page of a site: a decoded image is large. The decoded image is a host object, of this process: it is kept apart (decoded), forgotten when the image is restored into a new process, and decoded again when the bitmap is next drawn (cgImageOf:). *)
+		
+		^bitmapFrom: path
+	)
 	cachedLineFor: s <String> font: f color: color = (
 		(* The CoreText line of s in f and color, made once and kept (lines), since making one is most of what drawing a text costs; past 2000 lines the cache is released and begun again. *)
 		
@@ -142,6 +183,12 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 			].
 		^lines at: key
 			ifAbsentPut: [ (CGCanvas context: nil) lineFor: s font: f color: color ]
+	)
+	public cgImageOf: b = (
+		(* The CGImage of the bitmap b, decoded from its handle (a file's path, or the encoded bytes) once in this process; nil when the file is gone. *)
+		
+		| d = decodedAt: b handle. |
+		^d isNil ifTrue: [ nil ] ifFalse: [ d at: 2 ]
 	)
 	cgRect: r = (
 		^(global at: 'CGRect') newWithArguments: {r x asFloat. r y asFloat. r width asFloat. r height asFloat. }
@@ -196,6 +243,22 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 				fn: 'CTFontCreateWithName'
 					with: {global call: 'rawSend'
 						withArguments: {global at: 'NSString'. 'stringWithString:'. f family. }. f size asFloat. nil. }
+			]
+	)
+	decodedAt: source = (
+		(* {its NSImage. its CGImage} for source, an image file's path or an image's encoded bytes, decoded once in this process, the NSImage kept so that the CGImage it owns lives as long; nil when it is missing or not an image. Bytes reach AppKit through a temporary file, read whole into an NSData and then removed, since the FFI has no bulk copy from a ByteArray yet. *)
+		
+		^decoded at: source
+			ifAbsentPut: [
+				| ns cg |
+				ns:: source isKindOfString ifTrue: [
+						(global at: 'NSImage') alloc initWithContentsOfFile: source
+					]
+					ifFalse: [ imageFromBytes: source ].
+				ns isNil ifFalse: [
+						cg:: ns CGImageForProposedRect: nil context: nil hints: nil
+					].
+				cg isNil ifTrue: [ nil ] ifFalse: [ {ns. cg. } ]
 			]
 	)
 	defineTextInputOf: class = (
@@ -274,10 +337,13 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 					implementation: [:view :event |
 						| p handled |
 						p:: view convertPoint: event locationInWindow fromView: nil.
-						handled:: (dispatcherOf: view) mouse: kind
-							at: (tree Point x: (p at: 'x') y: (p at: 'y'))
-							modifiers: event modifierFlags
-							clicks: event clickCount.
+						timed: kind
+							do: [
+								handled:: (dispatcherOf: view) mouse: kind
+									at: (tree Point x: (p at: 'x') y: (p at: 'y'))
+									modifiers: event modifierFlags
+									clicks: event clickCount
+							].
 						nil
 					]
 			].
@@ -286,24 +352,34 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 				| p scale handled |
 				p:: view convertPoint: event locationInWindow fromView: nil.
 				scale:: event hasPreciseScrollingDeltas ifTrue: [ 1 ] ifFalse: [ 10 ].
-				handled:: (dispatcherOf: view) wheelX: event scrollingDeltaX * scale
-					y: event scrollingDeltaY * scale
-					at: (tree Point x: (p at: 'x') y: (p at: 'y'))
-					modifiers: event modifierFlags.
+				timed: 'wheel'
+					do: [
+						handled:: (dispatcherOf: view) wheelX: event scrollingDeltaX * scale
+							y: event scrollingDeltaY * scale
+							at: (tree Point x: (p at: 'x') y: (p at: 'y'))
+							modifiers: event modifierFlags
+					].
 				nil
 			].
 		class addMethod: 'keyDown:'
 			implementation: [:view :event |
-				| dispatcher command |
+				| dispatcher command events |
 				dispatcher:: dispatcherOf: view.
-				dispatcher wantsText ifTrue: [
-						command:: commandForShortcut: event.
-						command isNil ifTrue: [
-								view interpretKeyEvents: ((global at: 'NSArray') arrayWithObject: event)
+				timed: 'key'
+					do: [
+						dispatcher wantsText ifTrue: [
+								command:: commandForShortcut: event.
+								command isNil ifTrue: [
+										events:: (global at: 'NSArray') arrayWithObject: event.
+										view interpretKeyEvents: events.
+										keep: events
+									]
+									ifFalse: [ dispatcher command: command ]
 							]
-							ifFalse: [ dispatcher command: command ]
-					]
-					ifFalse: [ dispatcher key: event characters modifiers: event modifierFlags ].
+							ifFalse: [
+								dispatcher key: event characters modifiers: event modifierFlags
+							]
+					].
 				nil
 			].
 		defineTextInputOf: class.
@@ -312,8 +388,11 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 				| scene |
 				scene:: sceneOf: view.
 				scene isNil ifFalse: [
-						scene renderOn: (CGCanvas context: (global at: 'NSGraphicsContext') currentContext CGContext)
-							within: (rectFrom: dirty)
+						timed: 'draw'
+							do: [
+								scene renderOn: (CGCanvas context: (global at: 'NSGraphicsContext') currentContext CGContext)
+									within: (rectFrom: dirty)
+							]
 					].
 				nil
 			].
@@ -335,12 +414,38 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		^(global at: name) callWithArguments: args
 	)
 	public forgetHostObjects = (
-		(* After the image is restored into a new process, the host objects made in the old one are gone: forget the fonts, lines and metrics cached from them, and the view class (EastasiaSceneView), which is defined again when a view is next made. *)
+		(* After the image is restored into a new process, the host objects made in the old one are gone: forget the fonts, lines, metrics and decoded images cached from them (bitmaps, which name their files, are kept, and decoded again when drawn), and the view class (EastasiaSceneView), which is defined again when a view is next made. *)
 		
 		fonts removeAll.
+		decoded:: Map new.
 		lines:: Map new.
 		textMetrics:: Map new.
 		viewClass:: nil
+	)
+	public forgetView: view = (
+		(* view is no longer shown (its window closed): let go of it, its scene and its dispatcher, which would otherwise be kept for good. *)
+		
+		| entry |
+		entry:: entryOf: view.
+		entry isNil ifFalse: [ views remove: entry ]
+	)
+	imageFromBytes: bytes <ByteArray> = (
+		| path data |
+		bytesWritten:: bytesWritten + 1.
+		path:: ((global at: 'NSTemporaryDirectory') callWithArguments: {}) , 'newspeak-image-' , (global at: 'NSProcessInfo') processInfo processIdentifier printString , '-' , bytesWritten printString.
+		js writeBytes: bytes toFile: path.
+		data:: (global at: 'NSData') dataWithContentsOfFile: path.
+		(global at: 'NSFileManager') defaultManager removeItemAtPath: path error: nil.
+		data isNil ifTrue: [ ^nil ].
+		^(global at: 'NSImage') alloc initWithData: data
+	)
+	public keep: object = (
+		(* Nothing: sent with an object made for a host call that can call back into Newspeak (interpretKeyEvents:, whose input system sends insertText: and the rest), after the call, so that a local holds the object until the call has returned. An argument is not on Newspeak's stack while the call runs, so a full collection in a callback would find no Alien for the object, and Eastasia would release it while the host still used it (the key-typing crash of 2026-12-09: objc_msgSend on a freed NSArray in interpretKeyEvents:). *)
+		
+		^object
+	)
+	now = (
+		^(global at: 'NSDate') timeIntervalSinceReferenceDate
 	)
 	public prepareHost = (
 		(* What drawing natively needs in a process, once: CoreGraphics' and CoreText's declarations loaded, and the application a regular one (in the Dock, able to come to the front). When the platform makes Hopscotch, and again after the image is restored into a new process. *)
@@ -369,6 +474,16 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		| entry |
 		entry:: entryOf: view.
 		^entry isNil ifTrue: [ nil ] ifFalse: [ entry at: 2 ]
+	)
+	timed: label <String> do: action = (
+		(* Run action; when the environment variable NEWSPEAK_TIMING is set, print how long it took if that was 15 ms or more, for finding what makes the GUI slow. *)
+		
+		| start ms |
+		timing ifFalse: [ ^action value ].
+		start:: now.
+		action value.
+		ms:: (now - start * 1000) rounded asInteger.
+		ms >= 15 ifTrue: [ ('[timing] ' , label , ' ' , ms printString , ' ms') out ]
 	)
 	public viewShowing: scene frame: r = (
 		(* A new SceneView of frame r showing scene. *)

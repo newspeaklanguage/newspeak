@@ -1,7 +1,7 @@
 Newspeak3
 'Eurasia'
 class NativeHost usingPlatform: p = (
-	(* Host services on the native host (Eastasia), as Host is on the web (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1, N3; services topic by topic). Secrets are kept in the macOS Keychain and settings in the image, attenuated as Host's are: a consumer is handed those under its own prefix. The web's other services are not given natively yet, and say so rather than fail: no fetcher or performer (the network, N3 later), no git (real git repositories, later), no bus. *)
+	(* Host services on the native host (Eastasia), as Host is on the web (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1, N3; services topic by topic). Compression (raw DEFLATE, for zip archives) is Foundation's. Secrets are kept in the macOS Keychain and settings in the image, attenuated as Host's are: a consumer is handed those under its own prefix. The web's other services are not given natively yet, and say so rather than fail: no network: the fetcher reads from local folders instead (FolderFetcher), and there is no performer (the network, N3 later), no git (real git repositories, later), no bus. *)
 	
 	|
 		private js = p js.
@@ -9,11 +9,61 @@ class NativeHost usingPlatform: p = (
 		private List = p collections List.
 		private securityProcess (* The process in which Security's declarations were loaded (security). *)
 		private Promise = p actors Promise.
+		private Resolver = p actors Resolver.
 	|
 ) (
+	lazy public compression = (* Raw DEFLATE, for the Zip module (Zip usingPlatform:compression:). *) Compression new.
 	lazy public draftsRepository = (* The IDE's drafts repository: a real git repository in newspeak-ide-drafts in the current working directory (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1: the drafts repository defaults to the current working directory; a directory of its own there, so that a repository the user works in is never written to). *) DraftsRepo on: (gitRepositoryAt: fileManagerCurrentDirectory , '/newspeak-ide-drafts').
+	lazy public fetcher = (* What a document reads from its server, read instead from local folders until there is a network natively (FolderFetcher). *) FolderFetcher new.
 	lazy private global = (* A host object: lazy, so that it is looked up at run time, not at genesis. *) js global.
 	lazy private settingsStore = (* Every consumer's settings, by full name (prefix , key): objects in the image, kept by saving it; there is no other store natively. *) Map new.
+	public class Compression new = (
+		(* Raw DEFLATE (RFC 1951), as zip archives hold it, by Foundation: NSData's compressedDataUsingAlgorithm:error: and decompressedDataUsingAlgorithm:error: with NSDataCompressionAlgorithmZlib (3), which is raw DEFLATE. The bytes cross to Foundation and back through temporary files, written and read whole by the VM (JS writeBytes:toFile:, readBytesOfFile:), since the FFI has no bulk copy between a ByteArray and the host's memory yet; with one, they will cross directly. *)
+		
+		|
+			made ::= 0.
+		|
+	) (
+		public deflate: bytes <ByteArray> ^<ByteArray> = (
+			(* bytes, compressed. *)
+			
+			^through: bytes compressing: true
+		)
+		public inflate: bytes <ByteArray> size: n <Integer> ^<ByteArray> = (
+			(* The n bytes that the compressed bytes stand for. *)
+			
+			n = 0 ifTrue: [ ^ByteArray new: 0 ].
+			^through: bytes compressing: false
+		)
+		temporaryPath ^<String> = (
+			made:: made + 1.
+			^((global at: 'NSTemporaryDirectory') callWithArguments: {}) , 'newspeak-deflate-' , (global at: 'NSProcessInfo') processInfo processIdentifier printString , '-' , made printString
+		)
+		through: bytes <ByteArray> compressing: compressing <Boolean> ^<ByteArray> = (
+			| in out data result answer manager |
+			in:: temporaryPath.
+			out:: temporaryPath.
+			manager:: (global at: 'NSFileManager') defaultManager.
+			js writeBytes: bytes toFile: in.
+			data:: (global at: 'NSData') dataWithContentsOfFile: in.
+			result:: data isNil ifTrue: [ nil ]
+				ifFalse: [
+					compressing ifTrue: [ data compressedDataUsingAlgorithm: 3 error: nil ]
+						ifFalse: [ data decompressedDataUsingAlgorithm: 3 error: nil ]
+				].
+			manager removeItemAtPath: in error: nil.
+			result isNil ifTrue: [
+					^Error signal: (compressing ifTrue: [
+								'Foundation could not compress the data'
+							]
+							ifFalse: [ 'Damaged compressed data: Foundation could not decompress it' ])
+				].
+			result writeToFile: out atomically: false.
+			answer:: js readBytesOfFile: out.
+			manager removeItemAtPath: out error: nil.
+			^answer
+		)
+	) : ()
 	public class DraftsRepo on: repository <GitRepository> = (
 		(* The IDE's drafts repository (git behind local undo: each Accept a commit) in a real git repository, with the part of VCSIsomorphicGitBackendProvider's DraftsRepo protocol that records Accepts (divergesFromHEAD:newFiles:, hasSubtree:, stageSubtreeReplacements:newFiles:, commit:), answering Newspeak promises where that answers JavaScript ones. Its working tree is kept equal to HEAD (what is staged is committed), so it compares with the working tree rather than reading HEAD's blobs. And the part Browsing's history views read (cachedHistoryOf:, cachedMemberSourceAt:in:, historyOf:, memberSourceAt:in:, isReadyForHistory, invalidateHistoryCache, name), answering at once. Not yet: history (the whole log), readBlobAt:in:, snapshotAt:, recordSnapshot:, which nothing in the IDE uses on drafts. *)
 		
@@ -187,6 +237,86 @@ class NativeHost usingPlatform: p = (
 					s copyFrom: 1 to: s size - 1
 				]
 				ifFalse: [ s ]
+		)
+	) : ()
+	public class FolderFetcher new = (
+		(* The web's fetcher, natively, without a network: a name relative to the server (Documents loads a transcluded document as Name.zip, or dir/sub/Name.zip) is read from local folders instead, the first that holds it of directories: the folder the environment variable NEWSPEAK_DOCUMENTS names, if it is set (scripts/native-ide.sh sets it to the web/docs folder beside the newspeak checkout), then the current directory. Only names within those folders are read: an absolute path, a URL, or a name with a .. in it is refused, as the web's fetcher reads only from its own origin. The answers are promises, as the web's are; what cannot be read breaks them with a message saying why. *)
+		
+		|
+			public directories ::= defaultDirectories.
+		|
+	) (
+		defaultDirectories ^<List[String]> = (
+			| dirs = List new. named |
+			named:: (global at: 'NSProcessInfo') processInfo environment objectForKey: 'NEWSPEAK_DOCUMENTS'.
+			named isNil ifFalse: [ dirs add: named ].
+			dirs add: fileManagerCurrentDirectory.
+			^dirs
+		)
+		directoriesString ^<String> = (
+			| result |
+			result:: ''.
+			directories do: [:d |
+					result:: result isEmpty ifTrue: [ d ] ifFalse: [ result , ', ' , d ]
+				].
+			^result
+		)
+		public fetchBytes: name <String> ^<Promise[ByteArray]> = (
+			(* The bytes of the file named name, in the first of directories that holds it. *)
+			
+			| path |
+			(isLocalName: name) ifFalse: [
+					^Promise broken: 'There is no network natively yet, so ' , name , ' cannot be fetched'
+				].
+			path:: pathOf: name.
+			path isNil ifTrue: [
+					^Promise broken: 'No ' , name , ' in ' , directoriesString
+				].
+			^[ Promise fulfilled: (js readBytesOfFile: path) ] on: Error
+				do: [:e |
+					Promise broken: 'Could not read ' , path , ': ' , (e messageText isNil ifTrue: [
+								e printString
+							]
+							ifFalse: [ e messageText ])
+				]
+		)
+		public fetchBytes: name <String> headers: hdrs ^<Promise[ByteArray]> = (
+			(* As fetchBytes:; there are no headers to send to a folder. *)
+			
+			^fetchBytes: name
+		)
+		public fetchText: name <String> ^<Promise[String]> = (
+			(* The file named name, as UTF-8 text. *)
+			
+			^Promise when: (fetchBytes: name)
+				fulfilled: [:b | b copyStringFrom: 1 to: b size ]
+		)
+		public fetchText: name <String> headers: hdrs ^<Promise[String]> = (
+			^fetchText: name
+		)
+		public fetchText: name <String> headers: hdrs body: body ^<Promise[String]> = (
+			(* A POST, which only a network can answer. *)
+			
+			^Promise broken: 'There is no network natively yet, so ' , name , ' cannot be posted to'
+		)
+		isLocalName: name <String> ^<Boolean> = (
+			name isEmpty ifTrue: [ ^false ].
+			(name at: 1) = 47 ifTrue: [ ^false ].
+			(name includesSubstring: '://') ifTrue: [ ^false ].
+			(name = '..' or: [
+					(name startsWith: '../') or: [
+							(name endsWith: '/..') or: [ name includesSubstring: '/../' ]
+						]
+				]) ifTrue: [ ^false ].
+			^true
+		)
+		pathOf: name <String> ^<String | UndefinedObject> = (
+			| manager = (global at: 'NSFileManager') defaultManager. |
+			directories do: [:d |
+					| path = d , '/' , name. |
+					(manager fileExistsAtPath: path) ifTrue: [ ^path ]
+				].
+			^nil
 		)
 	) : ()
 	public class GitRepository at: dir <String> = (
@@ -404,11 +534,6 @@ class NativeHost usingPlatform: p = (
 	public fetchAvailable ^<Boolean> = (
 		^false
 	)
-	public fetcher = (
-		(* No network natively yet: consumers then say the service is unavailable. *)
-		
-		^nil
-	)
 	fileManagerCurrentDirectory ^<String> = (
 		^(global at: 'NSFileManager') defaultManager currentDirectoryPath
 	)
@@ -449,6 +574,45 @@ class NativeHost usingPlatform: p = (
 	)
 	public performer = (
 		^nil
+	)
+	public saveBytes: bytes <ByteArray> suggestedName: name <String> ^<Promise[String]> = (
+		(* Save bytes to a file the user names in the system's Save dialog (NSSavePanel), name suggested: attached as a sheet to the key window (else the main one, else the frontmost), so that only that window waits for it (no modal dialogs: Gilad, 2026-12-04), or, with no window, a dialog of its own that blocks nothing. Answers a promise of the file's path, fulfilled once the file is written (whole, by the VM), broken with 'canceled' if the dialog is dismissed, or with what went wrong if the file cannot be written. The completion handler is an expat the host holds: it is released when it has run. *)
+		
+		| resolver panel window handler application |
+		resolver:: Resolver new.
+		panel:: (global at: 'NSSavePanel') savePanel.
+		panel setNameFieldStringValue: name.
+		handler:: [:response |
+			js releaseExpat: handler.
+			response = 1 ifTrue: [
+					| path |
+					path:: panel URL path.
+					[
+						js writeBytes: bytes toFile: path.
+						resolver fulfill: path
+					] on: Error
+						do: [:e |
+							resolver break: (e messageText isNil ifTrue: [ e printString ]
+									ifFalse: [ e messageText ])
+						]
+				]
+				ifFalse: [ resolver break: 'canceled' ].
+			nil
+		].
+		application:: (global at: 'NSApplication') sharedApplication.
+		window:: application keyWindow.
+		window isNil ifTrue: [ window:: application mainWindow ].
+		(window isNil and: [ application orderedWindows count > 0 ]) ifTrue: [
+				window:: application orderedWindows objectAtIndex: 0
+			].
+		window isNil ifTrue: [
+				panel beginWithCompletionHandler: (global block: handler signature: 'vq')
+			]
+			ifFalse: [
+				panel beginSheetModalForWindow: window
+					completionHandler: (global block: handler signature: 'vq')
+			].
+		^resolver promise
 	)
 	public secretsFor: prefix <String> ^<Secrets> = (
 		(* The secrets under prefix, and only those. *)

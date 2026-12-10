@@ -2128,6 +2128,15 @@ permanently cold.
   does not implement 183). Controls: without the activation check the
   probe answers wrongly; without forwarding the VM aborts. Not checked:
   a reclassification of an object that compiled code is running on.
+- **As built, 2026-12-09: `vm allClasses` (native 184).** As in the
+  contract (8d861e8): the classes, not metaclasses, that the roots
+  strongly reach, of every actor, in the order they were made, with no
+  collection; `mixinApplicationsOf:` and `subclassesOf:` answer from
+  the same walk (`reachable_classes`). The atomic installer asks once
+  per install, so every program change uses it.
+  `scripts/classchange.sh` runs Eurasia's `EurasiaClassChangeProbe.ns`
+  as `reclassify.sh` runs its probe. Control: with half the classes
+  withheld the probe fails.
 
 ## 8. Actors and processors
 

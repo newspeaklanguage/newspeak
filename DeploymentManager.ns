@@ -47,10 +47,10 @@ This set may be extended or restricted via the UI. *)
 		(* The V5 bytecode-emission stack for dual emission in deploys. Plain extraction: every image carrying this module also packages the bytecode modules (the JS platform's RuntimeWithMirrors imports them, and packaging is demand-driven by imports), so the absence-tolerance that once guarded these lookups is gone with the packaging gap that motivated it. *)
 		private BytecodeIntermediates = webIDE namespacing manifest IntermediatesForPrimordialSoup.
 		private BytecodeCompilation = webIDE namespacing manifest Newspeak2V5BytecodeCompilation mixinApply: (webIDE namespacing manifest NewspeakBytecodeCompilation mixinApply: webIDE namespacing manifest NewspeakCompilation).
-		private Snapshotter = p operatingSystem = 'emscripten' ifTrue: [
+		private Snapshotter = (p vmName startsWith: 'Primordial Soup') ifTrue: [
 				p victoryFuel Snapshotter
 			].
-		private Serializer = p operatingSystem = 'emscripten' ifTrue: [
+		private Serializer = (p vmName startsWith: 'Primordial Soup') ifTrue: [
 				p victoryFuel Serializer
 			].
 		public Runtime = webIDE namespacing manifest JS Runtime.
@@ -65,7 +65,6 @@ This set may be extended or restricted via the UI. *)
 		
 		(* counter for generating config names *)
 		jsPackagerSlot <JSPackager>
-		webFiles = webIDE webFiles.
 	|
 	createDefaultConfigurations.
 ) (
@@ -550,16 +549,21 @@ The file names for these three, as well as for resources files, are given as a l
 			|
 		) (
 			public save = (
-				| folder <Folder> = 
-				(* Create a zip folder *)
-				ide webFiles Folder named: name , '_js_app'. |
-				folder addTextFile: name , '.html' contents: page.
-				folder addTextFile: name , '.js' contents: script.
-				folder addTextFile: name , '.sources.js' contents: sources.
+				(* Zip the deployment, a folder name_js_app of its files, with the host's zip writer, and save it as name_js_app.zip with the host's saveBytes:suggestedName:, as every host saves. Answers a promise of where it went, broken as that is (with 'needs confirmation' where no click allows a save now). *)
+				
+				| platform = ide platformForDeployment. host = platform host. dir = name , '_js_app/'. writer = host zip writer. |
+				writer addFolder: dir.
+				writer add: dir , name , '.html' string: page.
+				writer add: dir , name , '.js' string: script.
+				writer add: dir , name , '.sources.js' string: sources.
 				croquetSupport isNil ifFalse: [
-						folder addTextFile: name , '.croquet.js' contents: croquetSupport
+						writer add: dir , name , '.croquet.js' string: croquetSupport
 					].
-				^folder save
+				^platform actors Promise when: writer bytes
+					fulfilled: [:bytes |
+						host saveBytes: bytes suggestedName: name , '_js_app.zip'
+					]
+					broken: [:why | platform actors Promise broken: why ]
 			)
 		) : ()
 		class ManifestForJS usingNamespace: ns = (
@@ -2734,7 +2738,8 @@ describing the deployment (see class JSDeployment). #name is the base name for t
 		)
 		public serializeClass: c <Class> = (
 			| bytes = Snapshotter new serialize: c. |
-			webFiles downloadFileName: c name , '.vfuel' fromBytes: bytes
+			^ide platformForDeployment host saveBytes: bytes
+				suggestedName: c name , '.vfuel'
 		)
 	) : (
 		public packageApplicationConfiguration: appDef <Class> withRuntimeConfiguration: runtimeClass <Class> usingNamespace: ns ^<ByteArray> = (
@@ -2851,7 +2856,8 @@ describing the deployment (see class JSDeployment). #name is the base name for t
 		(* Deploy the application class c as a vfuel file with runtime runtimeClass. *)
 		
 		| bytes = victoryFuelBytesFor: c withRuntime: runtimeClass. |
-		webFiles downloadFileName: c name , '.vfuel' fromBytes: bytes
+		^ide platformForDeployment host saveBytes: bytes
+			suggestedName: c name , '.vfuel'
 	)
 	deploy: c <Class> asWebPageWithRuntime: runtimeClass <Class> = (
 		^(jsPackagerForPlatform: cachedPlatform) packageApplicationConfiguration: c
@@ -2866,7 +2872,7 @@ describing the deployment (see class JSDeployment). #name is the base name for t
 		dc base = #Eurasia ifTrue: [ ^deploy: c toEurasiaOn: dc ]
 	)
 	deploy: c <Class> toEurasiaOn: dc <DeploymentConfiguration> = (
-		(* Deploy the application class c to Eurasia (EURASIA_BUILD_AND_DEPLOY_DESIGN_2026-11-21.md, sections 4.1 to 4.3): EurasiaDeployment describes it (its modules, found from its manifest sends, and the platform dc asks for), and its genesis image is made from the IDE's live classes, with no parsing or compilation (liveGenesisImageOf:in:). The page runs genesis on it and zips a bundle: the image, the VM it was made for, a page and what the platform needs (Mirrors>>deliverImage:named:, with a JSON request). Only a page that runs Eurasia can take the image, so far the Eurasia IDE's. The answer is the page's delivery, a JS promise (window.eurasiaDelivery) of the zipped bundle, which is not yet saved: the zip takes longer than a click's activation, so the caller asks the user, and the delivery's save, from that click, saves it (Browsing's deployToEurasiaWithMirrors:). *)
+		(* Deploy the application class c to Eurasia (EURASIA_BUILD_AND_DEPLOY_DESIGN_2026-11-21.md, sections 4.1 to 4.3): EurasiaDeployment describes it (its modules, found from its manifest sends, and the platform dc asks for), and its genesis image is made from the IDE's live classes, with no parsing or compilation (liveGenesisImageOf:in:). The page runs genesis on it and zips a bundle: the image, the VM it was made for, a page and what the platform needs (Mirrors>>deliverImage:named:, with a JSON request). Only a page that runs Eurasia can take the image, so far the Eurasia IDE's. The answer is the page's delivery, a JS promise (window.eurasiaDelivery) of the zipped bundle, which is not yet saved: the delivery holds its bytes (a Uint8Array), which the caller saves with the host's saveBytes:suggestedName: (deployToEurasia:withMirrors:whenReady:ifFailed:, Browsing's deployToEurasiaWithMirrors:). *)
 		
 		| deployment sources builder app bytes request |
 		ide supportsLiveSnapshots ifFalse: [
@@ -2887,12 +2893,13 @@ describing the deployment (see class JSDeployment). #name is the base name for t
 		(* Deploy the class appClass as a serialized Newspeak object. This  code will serialize any object, but the expectation is that it is a class following the conventions of a Newspeak app. *)
 		
 		| app = appClass packageUsing: ide namespacing manifest. bytes = Serializer new serialize: app. |
-		^ide webFiles downloadFileName: appClass name , '.nso' fromBytes: bytes
+		^ide platformForDeployment host saveBytes: bytes
+			suggestedName: appClass name , '.nso'
 	)
 	public deploysToPsoup ^<Boolean> = (
-		(* Whether this IDE can deploy to psoup (VictoryFuel, NSO): only one running on psoup, which has the snapshotter. *)
+		(* Whether this IDE can deploy to psoup (VictoryFuel, NSO): only one running on Primordial Soup (its vmName, with or without Croquet), whose VM VictoryFuel's snapshotter needs. *)
 		
-		^(nil = Snapshotter) not
+		^ide platformForDeployment vmName startsWith: 'Primordial Soup'
 	)
 	public deployToEurasia: c <Class> withMirrors: withMirrors <Boolean> = (
 		(* Deploy the application class c to Eurasia from the IDE's sources, as a Hopscotch application, with mirrors if withMirrors; the answer is the page's delivery of the bundle, not yet saved (deploy:toEurasiaOn:). *)
@@ -2902,6 +2909,20 @@ describing the deployment (see class JSDeployment). #name is the base name for t
 		config hasHopscotch: true.
 		config hasMirrors: withMirrors.
 		^deploy: c on: config
+	)
+	public deployToEurasia: c <Class> withMirrors: withMirrors <Boolean> whenReady: ready <[:String :String :Object | Object]> ifFailed: failed <[:String | Object]> = (
+		(* Deploy the application class c to Eurasia (deployToEurasia:withMirrors:), and when the page's bundle is ready, run ready with its file name, its size and its bytes (host bytes, for the host's saveBytes:suggestedName:), else failed with why. *)
+		
+		| delivery |
+		delivery:: [ deployToEurasia: c withMirrors: withMirrors ] on: Error
+			do: [:e | ^failed value: e messageText ].
+		delivery then: (hostJS once: [:d |
+					(d at: 'ok') ifTrue: [
+							ready value: (d at: 'file') value: (d at: 'size') value: (d at: 'bytes')
+						]
+						ifFalse: [ failed value: (d at: 'message') ].
+					nil
+				])
 	)
 	eurasiaPlatformFor: dc <DeploymentConfiguration> in: builder = (
 		(* The platform definition a Eurasia configuration asks for: Eurasia's base platform, with mirrors and with Hopscotch as dc says. *)

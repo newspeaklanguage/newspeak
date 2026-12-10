@@ -578,6 +578,47 @@ result. The VM's Arrays keep their elements in memory of their own
 objects, for the JavaScript host as much as this one, and not the FFI's
 to change. `NSStringFromRect` is mostly Foundation formatting the string.
 
+### 10.6.1 Bytes in bulk, as built (2026-12-10)
+
+A pointer's `at:` and `at:put:` move one element a host operation, which
+a megabyte of image or archive cannot afford. Bytes now cross whole, on
+the contract's own mechanism (native 185 and `HostValue::Bytes`, which
+Eurasia added for the web host): a ByteArray passed to the host crosses
+as a copy of its bytes, and bytes the host answers arrive as a new
+ByteArray. Both directions copy; nothing shares memory with the heap,
+which moves. On the Mac:
+
+- `pointer putBytes: aByteArray at: offset` copies the ByteArray into
+  memory, and `pointer bytesFrom: offset count: n` answers a new
+  ByteArray of what is there. The offset and the count are in bytes,
+  whatever the pointee, a `void` pointer included. As in C, nothing
+  checks that the memory reaches that far; a null pointer and a negative
+  count are refused.
+- Where an object is needed, a ByteArray arrives as a new `NSData` with
+  a copy of its bytes (as a String arrives as an `NSString`), kept for
+  the call.
+- `anNSData asByteArray` (native 185, `HostOp::Bytes`) answers its
+  bytes. Any other object, and a pointer, which does not know how many
+  bytes it reaches, refuse.
+- A ByteArray where a pointer parameter is expected is refused still: a
+  temporary buffer for the call would silently lose what the callee
+  wrote into it. Put the bytes in memory from `allocate:count:` and pass
+  that.
+
+The web host answers bytes only to `asByteArray`, since its typed arrays
+are often live views; a native host may answer them for a call whose
+answer is bytes by nature, as `bytesFrom:count:` is.
+
+`scripts/bytes.sh` runs `EastasiaBulkBytesProbeApp.ns`, interpreted,
+compiled and under collector stress: a megabyte into memory and back,
+with the bytes on either side of it untouched; an `NSData` made from a
+ByteArray and read back; Foundation's raw DEFLATE both ways
+(`compressedDataUsingAlgorithm:error:`); zlib's `crc32`, declared with
+`function:library:signature:`, reading the memory; and a file written
+and read by the VM's `writeBytes:toFile:` and `readFile:` (natives 91
+and 92, which work on Eastasia). A build whose `bytesFrom:count:`
+copies one byte too few fails two of its checks.
+
 ### 10.7 The steps
 
 1. **Objective-C calls, headless.** `MacHost` with the reference table,

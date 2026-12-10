@@ -1458,3 +1458,31 @@ Gilad, 2026-12-10: until the network is native, NativeHost reads from a folder w
   - SceneTreeCoreGraphics `imageFromBytes:` hands the ByteArray straight to `NSImage initWithData:`.
   - The zip probe and the Emmanuel probe pass, pictures from bytes included, and their negative controls fail.
   - The whole docs folder (272 archives, 54 MB) now reads in 662 ms; with temporary files, 269 archives took 924 ms.
+
+### Documents shown natively in the IDE (2026-12-10, uncommitted)
+
+Agreed with the Emmanuel session (Gilad: "coordinate with the Emmanuel session"). The host test is the platform's `operatingSystem`, as Gilad asked. It answers 'macOS' natively, 'web' on Eurasia in the browser, and 'emscripten' on psoup in the browser; Documents `isWebHost` accepts the last two.
+
+- **Emmanuel's side.**
+  - `Documents emmanuelModule` builds Ampleforth with `presenters: #EmmanuelScenePresenters` and `liveEditor: #AmpleforthScene` when not `isWebHost`.
+  - Ampleforth's `EmmanuelEditorSubject createPresenter` asks `editors editorPresenterOn: self ifNone: [...]`.
+  - DocumentPresenter's native toolbar has no formatting tools.
+- **Ours: `AmpleforthScene`** is a new module with AmpleforthEditor's factory. It answers:
+  - `blocks` and `presenters`;
+  - `Session source:evaluator:`, with `tree`;
+  - `viewOn:evaluator:`, the native view; `editorOn:evaluator:` answers the same;
+  - `editorPresenterOn:ifNone:`, its `EditorPresenter`. That is the source in the native code editor beside `document viewerFragment`, top-aligned. Accept goes through `sourceFromRawView:from:`, and the presenter follows `contentsChanged`; older generations are retired, as in Ampleforth.
+- **Ours: elsewhere.**
+  - HopscotchWebIDE registers AmpleforthScene and EmmanuelScenePresenters.
+  - HopscotchForScenes FragmentFactory has `mediaFromFileNamed:type:registry:[width:]`: an image comes from the media registry's bytes, w a CSS length in pixels.
+- **Checked in the native IDE:**
+  - About opens with its picture at 321 points;
+  - a source change made through the document after it opened shows in both panes;
+  - ExpressionProblem shows its live class presenter, and A shows B transcluded twice;
+  - nothing raised.
+  - Before either side was in, opening a document failed (`Box at:`).
+- **Not yet:**
+  - documents' backdrops;
+  - centring pictures inside `align:`;
+  - pale site-navigation links on white;
+  - editing in the view itself (AmpleforthEditor's live editor).

@@ -314,6 +314,15 @@ The four open questions of the first draft are settled:
    `sw.js` precached `/dropdownImage.png` (the file is `dropDownImage.png`), so
    `cache.addAll` had been caching nothing; fixed. Checked in headless Chrome:
    registered, 64 files precached, the IDE runs offline.
+   **Swapped 2026-12-09:** Eurasia is the default on all three sites.
+   `DEFAULT_RUNTIME` in `deploy-boot.js` is `'eurasia'` (`?psoup` boots psoup,
+   whose runtime the sites keep), and `webIDE/index.html` (in the site's
+   repository) goes to `webIDE/eurasia.html?jit` unless `?psoup` is given. Before
+   the swap: all 106 pages of the three sites checked live on Eurasia; pages
+   compile at the 100th activation and a class install walks the heap once
+   (newspeak `d9921a24`, eurasia `0a28c72`), bringing ordinary pages to about
+   0.8 s cold (0.4-0.6 s warm; psoup 0.3 s); Gilad checked Safari (iOS included)
+   and Firefox.
 2. **No smaller viewer for now.** A viewer without sources is interesting as
    an option, but documents could not be edited in it, so it would be a third
    variant beside the IDE and today's viewer. Skipped.

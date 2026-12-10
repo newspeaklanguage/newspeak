@@ -106,7 +106,15 @@
           return r.arrayBuffer();
         }).then(function (b) { return new Uint8Array(b); });
       }
-      var jit = here.searchParams.has('interpret') ? 0 : 1;
+      // A method is compiled at its 100th activation: a page's start-up
+      // runs most of its code a few times, and compiling all of that costs
+      // more than interpreting it (at 1, a page took up to five times as
+      // long to go live). Not higher: a loop's iterations are not counted,
+      // so a method that is called rarely but loops a lot would stay
+      // interpreted (at 1000, some benchmarks ran 7x slower). ?jit=n
+      // compiles at the nth instead; ?interpret never does.
+      var jit = here.searchParams.has('interpret') ? 0
+        : Number(here.searchParams.get('jit') || 100);
       // Saved images (eurasia's images.mjs): Save Image keeps the running
       // image in the browser, and the page offers the saved ones, or a fresh
       // start on its own document, the next time it loads; ?image=<name>

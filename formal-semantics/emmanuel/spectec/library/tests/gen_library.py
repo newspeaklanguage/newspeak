@@ -545,14 +545,14 @@ s_art = S('article:', C('#bracha07')); s_au = S('author:', LIT(FIN('Bracha'))); 
 s_vk = S('venueKind:', C("'conference'")); s_yr = S('year:', C("'2007'"))
 s_ti2 = S('title:', LIT(FIN('Again'))); s_vk2 = S('venueKind:', C("'diploma'"))
 tree('lib-entry', WC1, doc(DOCF, [sub(T(st('article', sym('bracha07'), inline('Newspeak'), NIL, strv('conference'),
-        strv('2007'), NIL, NIL, NIL, NIL, inline('Bracha')),
+        strv('2007'), NIL, NIL, NIL, NIL, NIL, NIL, inline('Bracha')),
     [mut(s_au), mut(s_ti), mut(s_vk), mut(s_yr), refused(s_ti2), refused(s_vk2)],
     [s_art, s_au, s_ti, s_vk, s_yr, S('endArticle')]))]))
 WC2 = "[\\book: nil. thesis: #ungar87. degree: 'diploma'. degree: 'phd'. venue: [\\X\\]. endEntry\\]"
 s_th = S('thesis:', C('#ungar87')); s_dd = S('degree:', C("'diploma'")); s_dp = S('degree:', C("'phd'"))
 s_ven = S('venue:', LIT(FIN('X')))
 tree('lib-entry-refusals', WC2, doc(DOCF, [refused(S('book:', C('nil'))),
-    sub(T(st('thesis', sym('ungar87'), NIL, NIL, strv('phd'), NIL, NIL),
+    sub(T(st('thesis', sym('ungar87'), NIL, NIL, strv('phd'), NIL, NIL, NIL),
           [refused(s_dd), mut(s_dp), dnu(s_ven)], [s_th, s_dp, S('endEntry')]))]))
 WC3 = ("[\\paragraph\\]See [\\cite: #bracha07\\], [\\cite: #bracha07 page: '12'\\] and "
        "[\\citeAuthor: #ungar87\\].[\\endParagraph. bibliography: 'Bib'\\]")
@@ -616,10 +616,26 @@ WP1 = ("[\\article: #bracha07. page: 12. page: '13'. fromPage: 12 to: 'xv'. endA
 s_bk = S('book:', C('#ungar87')); s_p12 = S('page:', C('12')); s_p13 = S('page:', C("'13'"))
 s_fr = S('fromPage:to:', C('12'), C("'xv'")); s_frn = S('fromPage:to:', C('12'), C('nil'))
 tree('lib-entry-pages', WP1, doc(DOCF, [
-    sub(T(st('article', sym('bracha07'), NIL, NIL, NIL, NIL, NIL, NIL, '(INTV 12)', NIL),
+    sub(T(st('article', sym('bracha07'), NIL, NIL, NIL, NIL, NIL, NIL, '(INTV 12)', NIL, NIL, NIL),
           [mut(s_p12), refused(s_p13), refused(s_fr)], [s_art, s_p12, S('endArticle')])),
-    sub(T(st('book', sym('ungar87'), NIL, NIL, NIL, '(TUPV ((INTV 12) %s))' % strv('xv'), NIL),
+    sub(T(st('book', sym('ungar87'), NIL, NIL, NIL, '(TUPV ((INTV 12) %s))' % strv('xv'), NIL, NIL, NIL),
           [refused(s_frn), mut(s_fr), refused(s_p13)], [s_bk, s_fr, S('endBook')]))]))
+
+# Notes and editors (eq:lib-entries): an entry's note is inline content, set
+# once; an article's or a book's editor: adds an editor, as author: adds an
+# author, to the tuple of its editors; a thesis has no editors.
+WE1 = ("[\\book: #ungar87. editor: [\\Ungar\\]. note: [\\Reprinted\\]. editor: [\\Smith\\]. "
+       "note: [\\Again\\]. endBook. thesis: #bracha07. note: [\\Reprinted\\]. editor: [\\Ungar\\]. endThesis\\]")
+s_ed1 = S('editor:', LIT(FIN('Ungar'))); s_ed2 = S('editor:', LIT(FIN('Smith')))
+s_nt = S('note:', LIT(FIN('Reprinted'))); s_nt2 = S('note:', LIT(FIN('Again')))
+s_th2 = S('thesis:', C('#bracha07'))
+tree('lib-entry-notes-editors', WE1, doc(DOCF, [
+    sub(T(st('book', sym('ungar87'), NIL, NIL, NIL, NIL, NIL, inline('Reprinted'),
+             '(TUPV (%s %s))' % (inline('Ungar'), inline('Smith'))),
+          [mut(s_ed1), mut(s_nt), mut(s_ed2), refused(s_nt2)],
+          [s_bk, s_ed1, s_nt, s_ed2, S('endBook')])),
+    sub(T(st('thesis', sym('bracha07'), NIL, NIL, NIL, NIL, NIL, inline('Reprinted')),
+          [mut(s_nt), dnu(s_ed1)], [s_th2, s_nt, S('endThesis')]))]))
 
 rows.append('# Editing (Section 7).')
 emph_all = simple('emph', 'emphasis', 'endEmphasis', run('all'))

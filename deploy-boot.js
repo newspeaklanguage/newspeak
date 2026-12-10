@@ -27,8 +27,9 @@
 // subdirectory that loads ../deploy-boot.js finds the runtime beside it;
 // psoup's, as before, relative to the page.
 (function () {
-  // psoup while Eurasia is offered beside it; 'eurasia' once the sites swap.
-  var DEFAULT_RUNTIME = 'psoup';
+  // Eurasia since the sites swapped (2026-12-09); ?psoup still boots psoup,
+  // whose runtime the sites keep beside Eurasia's.
+  var DEFAULT_RUNTIME = 'eurasia';
 
   var script = document.currentScript;
   var base = new URL('.', script ? script.src : window.location.href);

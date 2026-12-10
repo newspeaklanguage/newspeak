@@ -1453,4 +1453,8 @@ Gilad, 2026-12-10: until the network is native, NativeHost reads from a folder w
   - `..`, absolute and URL names are refused, and `A.zip` is read.
   - Negative control: with `NEWSPEAK_DOCUMENTS` pointed at an empty folder, the loads fail.
 - **Not a gap, by design (the Emmanuel session, 2026-12-10):** `transclude:` needs its document in Root even to render, and loading a document loads its documents/ first. A document that isn't loaded is transcluded lazily with `transcludeFromServer:`, which the folder fetcher serves through `loadFromServerNamed:`. The web behaves the same.
-- **Later:** Eastasia's bulk ByteArray FFI (`putBytes:at:`, `bytesFrom:count:`, ByteArray → NSData, NSData `asByteArray`), uncommitted on 2026-12-10, lets Compression and image decoding drop their temporary files.
+- **Done the same day:** with Eastasia's bulk bytes committed (eastasia 8449a76, newspeak e9ea5257), neither path uses temporary files any more.
+  - NativeHost Compression passes the ByteArray to `NSData dataWithData:` and answers the result's `asByteArray`.
+  - SceneTreeCoreGraphics `imageFromBytes:` hands the ByteArray straight to `NSImage initWithData:`.
+  - The zip probe and the Emmanuel probe pass, pictures from bytes included, and their negative controls fail.
+  - The whole docs folder (272 archives, 54 MB) now reads in 662 ms; with temporary files, 269 archives took 924 ms.

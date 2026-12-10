@@ -33,10 +33,12 @@ The recomputation of fragments is ensured as in HopscotchForHTML5: this module k
 	lazy public aiColors = AIColors new.
 	lazy public ducts ::= nil.
 	lazy private FragmentWithFactories = FragmentFactory mixinApply: Fragment.
+	lazy public imageDirectories ::= (* Where the files of HopscotchForHTML5's images (ImageResource) are looked for, in order: the directory the environment variable NEWSPEAK_IMAGES names, if it is set (scripts/native-ide.sh sets it to the newspeak checkout, which holds them), then the current directory. An application may set its own. *) defaultImageDirectories.
 	lazy public images = Images new.
 	lazy private menuTarget = makeMenuTarget.
 	lazy public pasteboard ::= host isNil ifTrue: [ nil ]
 		ifFalse: [ (global at: 'NSPasteboard') generalPasteboard ].
+	lazy private pendingRelayouts = (* The outermost boxes to be laid out again when the pass under way is over (relayoutAfterPass:). *) List new.
 	lazy private sequencePlanning = SequencePlanning new.
 	lazy private synchronizedInboxHandlers <Map[String, [:String | Object]]> = Map new.
 	lazy private synchronizedInboxSeen <Map[String, Map[String, Boolean]]> = (* topic -> the ids already delivered; see synchronizedInbox:post:payload: *) Map new.
@@ -266,6 +268,45 @@ The recomputation of fragments is ensured as in HopscotchForHTML5: this module k
 			^box
 		)
 	) : ()
+	public class ChosenFile path: p <String> = (
+		(* A file chosen in the Open dialog (FileChooserFragment): its path, its name (the path's last part), and what it holds, read whole by the VM (bytes, string). For code written for the browser's File objects, at: #name answers its name and text answers a promise of its contents, as theirs do. *)
+		
+		|
+			public path <String> = p.
+		|
+	) (
+		public at: key = (
+			(key = #name or: [ key = 'name' ]) ifTrue: [ ^name ].
+			^nil
+		)
+		public bytes ^<ByteArray> = (
+			^platformHolder js readBytesOfFile: path
+		)
+		public isKindOfChosenFile ^<Boolean> = (
+			^true
+		)
+		public name ^<String> = (
+			| slash |
+			slash:: path lastIndexOf: '/'.
+			^path copyFrom: slash + 1 to: path size
+		)
+		public readBytes = (
+			(* A promise of bytes: the call every host can answer (a browser File's bytes come only asynchronously), for code that is to run on both. *)
+			
+			^platformHolder actors Promise fulfilled: bytes
+		)
+		public string ^<String> = (
+			(* Its contents, as UTF-8 text. *)
+			
+			| b = bytes. |
+			^b copyStringFrom: 1 to: b size
+		)
+		public text = (
+			(* A promise of string, as a browser File's text() answers. *)
+			
+			^platformHolder actors Promise fulfilled: string
+		)
+	) : ()
 	public class CodeEditorFragment onText: t <String> = LeafFragment new (
 		(* HopscotchForHTML5's CodeMirrorFragment, the IDE's editor of code and text, with its protocol (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md section 2), over the fork's own editing (TextEditorView, of several lines, wrapped). The first change puts it in its edit state, which shows a bar of accept and cancel buttons over it (unless useEditControls is false); Command-Enter accepts and Escape cancels in that state, and Shift-Enter evaluates in any. Clients colorize it by ranges (resetStyles, then style:from:to: with 1-origin, inclusive byte indices, as Newspeak strings are indexed), a style being a TextLayout TextStyle or a CSS string of the declarations Browsing's colorizer uses (color, font-weight, font-style, font-family, text-decoration, background); line backgrounds (lineBackground:at:) are for diffs. Setting its text (text:, or a reconciliation while it is not in its edit state) clears the styles and line backgrounds, as CodeMirror's setValue cleared its marks. A message bar under it shows errors (showMessage:). Not yet: widgets in the text (replace:, insert:atLine:andColumn:). *)
 		
@@ -280,15 +321,24 @@ The recomputation of fragments is ensured as in HopscotchForHTML5: this module k
 			public evaluateResponse <[CodeEditorFragment]>
 			public readOnlyX <Boolean> ::= false.
 			codeStyles = editing CodeStyles new.
+			stylesPending <Boolean> ::= false.
 			public column <Box>
 			public bar <Box>
 			public messageBox <Box>
 		|
 	) (
 		applyStyles = (
-			hasVisual ifTrue: [
-					editor model restyle.
-					editor show
+			(* The styles as they now are: the text is restyled at once (it is laid out again when next asked for, so what reads it sees them), and shown once, after the turn that changed them. A colorizer styles a text range by range (resetStyles, then style:from:to: for each token); showing it after each range made a keystroke in code, or opening it, cost a layout and a drawing for every token. *)
+			
+			hasVisual ifFalse: [ ^self ].
+			editor model restyle.
+			stylesPending ifTrue: [ ^self ].
+			stylesPending:: true.
+			platformHolder actors Timer after: 0
+				do: [
+					stylesPending:: false.
+					hasVisual ifTrue: [ editor show ].
+					nil
 				]
 		)
 		arrange = (
@@ -375,7 +425,7 @@ The recomputation of fragments is ensured as in HopscotchForHTML5: this module k
 			(* Tint line (from 0) across the editor's width, under its text, until the text is next set. *)
 			
 			editor lineBackgrounds add: {line. c. }.
-			editor show
+			applyStyles
 		)
 		makeBar = (
 			(* The accept (✓) and cancel (✕) buttons, at the right. *)
@@ -584,19 +634,57 @@ The recomputation of fragments is ensured as in HopscotchForHTML5: this module k
 		)
 	) : ()
 	public class FileChooserFragment allowMultiples: b <Boolean> = LeafFragment new (
-		(* HopscotchForHTML5's file chooser (an input element of type file), not native yet: a note saying so. Natively it will be an open panel. *)
+		(* HopscotchForHTML5's file chooser, natively: the system's Open dialog (NSOpenPanel), attached as a sheet to the current window, so that only that window waits for it (no modal dialogs: Gilad, 2026-12-04; a sheet, 2026-12-09), or, with no window, a dialog of its own that blocks nothing. The files chosen come to the block given as ChosenFiles (chooseSingleFile:, chooseFileList:); if the dialog is dismissed, the cancel block runs. As HopscotchForHTML5's, it is made only to choose with (FileChooserFragment new): what it shows is empty. *)
 		
 		|
 			public allowMultiples <Boolean> = b.
 		|
 	) (
+		public chooseFileList: blk <[:List[ChosenFile] | Object]> = (
+			^chooseFileList: blk ifCanceled: [ nil ]
+		)
+		public chooseFileList: blk <[:List[ChosenFile] | Object]> ifCanceled: cancelBlk <[Object]> = (
+			(* Show the Open dialog; on Open, blk with the files chosen, else cancelBlk. The completion handler is an expat the host holds: it is released when it has run. *)
+			
+			| panel window handler |
+			host isNil ifTrue: [ ^cancelBlk value ].
+			panel:: (global at: 'NSOpenPanel') openPanel.
+			panel setCanChooseFiles: true.
+			panel setCanChooseDirectories: false.
+			panel setAllowsMultipleSelection: allowMultiples.
+			handler:: [:response |
+				| urls files |
+				platformHolder js releaseExpat: handler.
+				response = 1 ifTrue: [
+						urls:: panel URLs.
+						files:: List new.
+						0 to: urls count - 1
+							do: [:i | files add: (ChosenFile path: (urls objectAtIndex: i) path) ].
+						blk value: files
+					]
+					ifFalse: [ cancelBlk value ].
+				nil
+			].
+			window:: (currentHopscotchWindow isNil not and: [
+					currentHopscotchWindow isKindOfHopscotchWindow
+				]) ifTrue: [ currentHopscotchWindow nativeWindow ]
+				ifFalse: [ (global at: 'NSApplication') sharedApplication keyWindow ].
+			window isNil ifTrue: [
+					panel beginWithCompletionHandler: (global block: handler signature: 'vq')
+				]
+				ifFalse: [
+					panel beginSheetModalForWindow: window
+						completionHandler: (global block: handler signature: 'vq')
+				]
+		)
+		public chooseSingleFile: blk <[:ChosenFile | Object]> = (
+			^chooseSingleFile: blk ifCanceled: [ nil ]
+		)
+		public chooseSingleFile: blk <[:ChosenFile | Object]> ifCanceled: cancelBlk <[Object]> = (
+			^chooseFileList: [:files | blk value: files first ] ifCanceled: cancelBlk
+		)
 		createVisual = (
-			| box |
-			box:: layout Box new.
-			box text: 'Choosing files is not native yet.'
-				font: defaultFont
-				color: (tree Color gray: 0.4 asFloat).
-			^box
+			^layout Box new
 		)
 		public isKindOfFileChooserFragment ^<Boolean> = (
 			^true
@@ -607,7 +695,11 @@ The recomputation of fragments is ensured as in HopscotchForHTML5: this module k
 		updateVisualsFromSameKind: oldFragment <Fragment> = (
 			^oldFragment visual
 		)
-	) : ()
+	) : (
+		public new = (
+			^self allowMultiples: false
+		)
+	)
 	public class Fragment new = (
 		(* The root of the hierarchy for logical UI tree nodes.
 
@@ -822,15 +914,28 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^holder: contentSource
 		)
 		dropDownMenu: menu <[Menu]> = (
-			(* HopscotchForHTML5's drop-down menu: here a narrow button (⋮) whose press pops the menu up, natively, at the button. *)
+			(* HopscotchForHTML5's drop-down menu: a button showing its drop-down image whose press pops the menu up, natively, at the button. *)
 			
 			^dropDownMenu: menu alignment: #right
 		)
 		dropDownMenu: menu <[Menu]> alignment: side <Symbol> = (
-			^dropDownMenuButton: '⋮' menu: menu
+			(* HopscotchForHTML5's shows its drop-down image; a narrow button (⋮) when that image's file is not found. *)
+			
+			images dropDownImage bitmap isNil ifTrue: [
+					^dropDownMenuButton: '⋮' menu: menu
+				].
+			^dropDownMenu: menu image: images dropDownImage
 		)
 		dropDownMenu: menu <[Menu]> image: img = (
-			^dropDownMenuButton: (glyphFor: img) menu: menu
+			| b |
+			(bitmapOf: img) isNil ifTrue: [
+					^dropDownMenuButton: (glyphFor: img) menu: menu
+				].
+			b:: PictureButtonFragment bitmap: (bitmapOf: img)
+				action: [ openMenu: menu value forShell: b shell inVisual: b visual ]
+				size: styleButtonSize.
+			b name: (glyphFor: img).
+			^b
 		)
 		dropDownMenuButton: glyph <String> menu: menu <[Menu]> = (
 			| b |
@@ -850,6 +955,11 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		)
 		expanded: expanded <[Fragment]> collapsed: collapsed <[Fragment]> = (
 			^collapsed: collapsed expanded: expanded initiallyExpanded: true
+		)
+		fileChooser = (
+			(* HopscotchForHTML5's: a chooser of one file (the system's Open dialog, as a sheet). *)
+			
+			^FileChooserFragment new
 		)
 		filler = (
 			^BlankFragment new expansibility: 1;
@@ -879,17 +989,22 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^HTMLFragment html: h
 		)
 		image: image = (
-			(* One of HopscotchForHTML5's images: its glyph, until images are drawn natively. *)
+			(* A picture of image: a SceneTree Bitmap (bitmapFromFile:), an image's encoded bytes (a ByteArray), or one of HopscotchForHTML5's images (an ImageResource) whose file is found; else the image's glyph. *)
 			
-			^label: (glyphFor: image)
+			(bitmapOf: image) isNil ifTrue: [ ^label: (glyphFor: image) ].
+			^PictureFragment bitmap: (bitmapOf: image)
 		)
 		imageButton: image action: block <[Object]> = (
 			^imageButton: image action: block size: styleButtonSize
 		)
 		imageButton: image action: block <[Object]> size: s <Number> = (
-			(* HopscotchForHTML5's button showing an image: here a narrow button showing the image's glyph (glyphFor:), until images are drawn natively. *)
+			(* HopscotchForHTML5's button showing an image: the image fit into a square of side s; a narrow button showing its glyph (glyphFor:) when its file is not found. *)
 			
-			^(button: (glyphFor: image) action: block) narrow
+			(bitmapOf: image) isNil ifTrue: [
+					^(button: (glyphFor: image) action: block) narrow
+				].
+			^(PictureButtonFragment bitmap: (bitmapOf: image) action: block size: s) name: (glyphFor: image);
+				yourself
 		)
 		initially: initialContent <Fragment> deferred: contentSource <[Fragment]> = (
 			^holder: contentSource
@@ -929,7 +1044,11 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^HyperlinkFragment label: label action: block
 		)
 		linkImage: image action: block = (
-			^link: (glyphFor: image) action: block
+			(bitmapOf: image) isNil ifTrue: [ ^link: (glyphFor: image) action: block ].
+			^(PictureButtonFragment bitmap: (bitmapOf: image)
+				action: block
+				size: styleButtonSize) name: (glyphFor: image);
+				yourself
 		)
 		mediumBlank = (
 			^blank: 10
@@ -939,6 +1058,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			
 			^labelsAndActions
 		)
+		multipleFileChooser = (
+			^FileChooserFragment allowMultiples: true
+		)
 		nothing = (
 			^BlankFragment new
 		)
@@ -947,6 +1069,11 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		)
 		radioButton: text <String> value: v <Boolean> group: g <String> action: a <[:Boolean | Object]> = (
 			^RadioButtonFragment text: text value: v group: g action: a
+		)
+		richText: pieces = (
+			(* Styled text, read-only, wrapped: RichTextFragment says what its pieces are. *)
+			
+			^RichTextFragment pieces: pieces
 		)
 		row: definitions = (
 			^RowComposer definitions: definitions
@@ -968,6 +1095,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		textField: initialText onAccept: blk = (
 			^TextEditorFragment new text: initialText;
 				acceptResponse: blk
+		)
+		webTransclusionFragmentTranscluding: name <String> content: c <Fragment> lazily: lz <Boolean> titled: t <String> ^<Fragment> = (
+			^WebTransclusionFragment transcluding: name content: c lazily: lz titled: t
 		)
 		wrappingRow: definitions = (
 			(* A row that runs onto further lines in HopscotchForHTML5: a plain row here, until rows wrap natively. *)
@@ -1151,7 +1281,7 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		windowList add: self.
 	) (
 		class ToolbarPresenter new = Presenter onSubject: nil (
-			(* The window's toolbar (HopscotchForHTML5's, as the embedded window has it): the past and future menus beside back and forward, then history, home, refresh, and splitting side by side and stacked. Its buttons are narrow, labelled with glyphs where HopscotchForHTML5's show images, so that it fits a tile. *)
+			(* The window's toolbar (HopscotchForHTML5's, as the embedded window has it): the past and future menus beside back and forward, then history, home, refresh, and splitting side by side and stacked. Its buttons show HopscotchForHTML5's images, a little smaller, so that it fits a tile; glyphs where an image's file is not found, and for splitting, which has none. *)
 			
 		) (
 			definition = (
@@ -1188,12 +1318,26 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			tool: glyph <String> action: block = (
 				^(button: glyph action: block) narrow
 			)
+			tool: image <ImageResource> or: glyph <String> action: block = (
+				(* A tool showing image, as HopscotchForHTML5's toolbar does, a little smaller so that it fits a tile; its glyph when the image's file is not found. *)
+				
+				image bitmap isNil ifTrue: [ ^tool: glyph action: block ].
+				^(PictureButtonFragment bitmap: image bitmap action: block size: 24) name: glyph;
+					yourself
+			)
 			toolbarItems = (
-				^{tool: '▾' action: [ selectFromPast ]. tool: '◀' action: [ goBack ]. tool: '▶'
-					action: [ goForward ]. tool: '▾' action: [ selectFromFuture ]. filler. tool: '☰'
-					action: [ showHistory ]. tool: '⌂' action: [ goHome ]. tool: '↻'
-					action: [ refresh ]. tool: '◫' action: [ split: #sideBySide ]. tool: '⊟'
-					action: [ split: #stacked ]. }
+				^{tool: images dropDownImage or: '▾' action: [ selectFromPast ]. tool: images backImage
+					or: '◀'
+					action: [ goBack ]. tool: images forwardImage
+					or: '▶'
+					action: [ goForward ]. tool: images dropDownImage
+					or: '▾'
+					action: [ selectFromFuture ]. filler. tool: images historyImage
+					or: '☰'
+					action: [ showHistory ]. tool: images homeImage
+					or: '⌂'
+					action: [ goHome ]. tool: images refreshImage or: '↻' action: [ refresh ]. tool: '◫'
+					action: [ split: #sideBySide ]. tool: '⊟' action: [ split: #stacked ]. }
 			)
 		) : ()
 		atHome ^<Boolean> = (
@@ -1410,6 +1554,8 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 				ifFalse: [ c ].
 			public nativeWindow
 			public view
+			resizeObserver
+			resizeAction
 		|
 		open.
 		toolbarPresenter:: ToolbarPresenter new.
@@ -1418,7 +1564,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		enterSubject: s.
 	) (
 		boxLabelled: text <String> in: box = (
-			box text = text ifTrue: [ ^box ].
+			(* The first box under box, in drawing order, whose text is text, or that is named text (a picture button, by its glyph). *)
+			
+			(box text = text or: [ box name = text ]) ifTrue: [ ^box ].
 			box children do: [:child |
 					| found |
 					found:: boxLabelled: text in: child.
@@ -1436,10 +1584,20 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^nil
 		)
 		public close = (
-			(* Close the window: it is no longer one of the module's windows. *)
+			(* Close the window: it is no longer one of the module's windows, and nothing outside it keeps what it showed: its resize observer is removed and the host lets go of its action (an expat, which the host would keep, and all it reaches, for good), and the host forgets its view. *)
 			
 			exit.
-			nativeWindow isNil ifFalse: [ nativeWindow close ]
+			nativeWindow isNil ifTrue: [ ^self ].
+			resizeObserver isNil ifFalse: [
+					(global at: 'NSNotificationCenter') defaultCenter removeObserver: resizeObserver
+				].
+			resizeAction isNil ifFalse: [ platformHolder js releaseExpat: resizeAction ].
+			resizeObserver:: nil.
+			resizeAction:: nil.
+			host forgetView: view.
+			nativeWindow close.
+			nativeWindow:: nil.
+			view:: nil
 		)
 		public command: selector <String> = (
 			(* For tests: an editing command (as AppKit names it) to the focused node. *)
@@ -1476,14 +1634,14 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			nativeWindow makeFirstResponder: view.
 			dispatcher:: host dispatcherOf: view.
 			dispatcher beforePress: [:event | (shellUnder: event target) makeCurrent ].
-			(global at: 'NSNotificationCenter') defaultCenter addObserverForName: 'NSViewFrameDidChangeNotification'
+			resizeAction:: [:note |
+				resized.
+				nil
+			].
+			resizeObserver:: (global at: 'NSNotificationCenter') defaultCenter addObserverForName: 'NSViewFrameDidChangeNotification'
 				object: view
 				queue: nil
-				usingBlock: (global block: [:note |
-						resized.
-						nil
-					]
-					signature: 'v@').
+				usingBlock: (global block: resizeAction signature: 'v@').
 			nativeWindow orderFrontRegardless
 		)
 		public pressLabel: text <String> ^<Boolean> = (
@@ -1530,6 +1688,35 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			extent:: tree Point x: (size at: 'width') y: (size at: 'height').
 			layoutContent
 		)
+		public sendKeys: text <String> = (
+			(* For tests: each character of text (ASCII; ~ stands for Return) as a real key down event given to the view's keyDown: (a window that is not key, as a test's is not, drops what sendEvent: gives it), so that it goes the way a typed key goes from there: the input system (interpretKeyEvents:), and its insertText: back to the focused node; focusing first, as typeText: does, if nothing has the focus. *)
+			
+			| box |
+			nativeWindow isNil ifTrue: [ ^self ].
+			dispatcher focus isNil ifTrue: [
+					box:: boxTakingText: content.
+					box isNil ifTrue: [ ^self ].
+					dispatcher focus: box node
+				].
+			1 to: text size
+				do: [:i |
+					| c event return |
+					c:: text copyFrom: i to: i.
+					return:: c = '~'.
+					return ifTrue: [ c:: String fromRunes: {13. } ].
+					event:: (global at: 'NSEvent') keyEventWithType: 10
+						location: ((global at: 'CGPoint') newWithArguments: {0. 0. })
+						modifierFlags: 0
+						timestamp: 0.0 asFloat
+						windowNumber: nativeWindow windowNumber
+						context: nil
+						characters: c
+						charactersIgnoringModifiers: c
+						isARepeat: false
+						keyCode: (return ifTrue: [ 36 ] ifFalse: [ 0 ]).
+					view keyDown: event
+				]
+		)
 		public showsLabel: text <String> ^<Boolean> = (
 			(* For tests: whether some box of the window has text as its text. *)
 			
@@ -1545,6 +1732,14 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 					dispatcher focus: box node
 				].
 			dispatcher text: text
+		)
+		public wheel: dy <Number> = (
+			(* For tests: a scroll wheel event in the middle of the window, moving its content by dy points (negative scrolls down, towards the end), through the window's dispatcher. *)
+			
+			dispatcher wheelX: 0
+				y: dy
+				at: (tree Point x: extent x / 2 y: extent y / 2)
+				modifiers: 0
 		)
 		public writePictureTo: path <String> = (
 			(* Write what the window shows, as a PNG file at path (for tests: what a person would see, taken from the view itself, needing no permission to record the screen). *)
@@ -1613,8 +1808,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 								]
 						]
 				].
-			^((out replaceAll: '&lt;' with: '<') replaceAll: '&gt;' with: '>') replaceAll: '&amp;'
+			^replace: '&amp;'
 				with: '&'
+				in: (replace: '&gt;' with: '>' in: (replace: '&lt;' with: '<' in: out))
 		)
 		updateVisualsFromSameKind: oldFragment <HTMLFragment> = (
 			html = oldFragment html ifTrue: [ ^oldFragment visual ].
@@ -1654,12 +1850,13 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		)
 	) : ()
 	public class ImageResource named: n <String> = (
-		(* An image the application names by its file (as HopscotchForHTML5's are, for the page to load): here not yet drawn, only named (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md section 5.1, N2). *)
+		(* An image the application names by its file (as HopscotchForHTML5's are, for the page to load): drawn natively from the first file of that name in the module's imageDirectories (its bitmap, nil when none is found). *)
 		
 		|
 			public name <String> = n.
 		|
 	) (
+		lazy public bitmap = outer HopscotchForScenes bitmapForImageNamed: name.
 		public isKindOfImageResource ^<Boolean> = (
 			^true
 		)
@@ -2046,7 +2243,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			public past <List>
 			public future <List>
 			nextId ::= 1.
-			ids <Map[Presenter, Integer]> = Map new.
+			ids <Map[Presenter, Integer]> ::= Map new.
 		|
 		erase.
 	) (
@@ -2060,15 +2257,19 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			^anObject
 		)
 		public erase = (
+			(* Forget every visit, and the ids of the presenters visited: kept, they would keep those presenters, and all they show, alive (HopscotchForHTML5's keeps its ids, which the browser's history names; here nothing names them but the EventHistory, which is erased too). *)
+			
 			currentVisitSlot:: nil.
 			allVisits:: List new.
+			ids:: Map new.
 			erasePast.
 			eraseFuture
 		)
 		public eraseEntry: anObject = (
 			allVisits remove: anObject ifAbsent: [].
 			past remove: anObject ifAbsent: [].
-			future remove: anObject ifAbsent: []
+			future remove: anObject ifAbsent: [].
+			ids removeKey: anObject ifAbsent: []
 		)
 		eraseFuture = (
 			future:: List new
@@ -2193,10 +2394,13 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		)
 	) : ()
 	class PaddedFrameComposer content: c offsets: o = Composer new (
+		(* Its content, inset by offsets {left. top. right. bottom}, on color, if set, and on backdrop, a SceneTree Bitmap, if set, drawn at its top left at its size. *)
+		
 		|
 			public content = c.
 			offsets = o.
 			public color
+			public backdrop
 		|
 	) (
 		public childrenDo: aBlock = (
@@ -2211,6 +2415,10 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 				padRight: (offsets at: 3);
 				padBottom: (offsets at: 4).
 			color isNil ifFalse: [ box fill: (sceneColorOf: color) ].
+			backdrop isNil ifFalse: [
+					box underlay add: (tree Picture bitmap: backdrop
+							rect: (tree Rect x: 0 y: 0 width: backdrop width height: backdrop height))
+				].
 			content parent: self.
 			box add: content visual.
 			^box
@@ -2225,6 +2433,118 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			content parent: self.
 			content updateVisualsFrom: oldFragment content.
 			^oldFragment visual
+		)
+	) : ()
+	class PictureButtonFragment bitmap: b action: a size: s = ButtonFragment label: ''
+		action: a (
+		(* A button shown as its bitmap, fit into a square of side size, its proportions kept, centred, as HopscotchForHTML5's ImageButtonFragment shows an image (object-fit: contain): no frame, a grey behind it while it is pressed; a click runs its action. Its name, the glyph that stands for its image (glyphFor:), names its box, so that what finds a button by its label (pressLabel:) finds it. *)
+		
+		|
+			public bitmap = b.
+			side = s.
+			public name <String> ::= ''.
+		|
+	) (
+		createVisual = (
+			| box scale w h |
+			box:: layout Box new.
+			box fixedWidth: side.
+			box fixedHeight: side.
+			box name: name.
+			box radius: 4.
+			box fill: idleFill.
+			scale:: (bitmap width = 0 or: [ bitmap height = 0 ]) ifTrue: [ 0 ]
+				ifFalse: [ side / bitmap width min: side / bitmap height ].
+			w:: bitmap width * scale.
+			h:: bitmap height * scale.
+			box underlay add: (tree Picture bitmap: bitmap
+					rect: (tree Rect x: side - w / 2 y: side - h / 2 width: w height: h)).
+			install: box.
+			^box
+		)
+		idleFill = (
+			^tree Color r: 0 g: 0 b: 0 a: 0
+		)
+		public isKindOfPictureButtonFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfPictureButtonFragment
+		)
+		updateVisualsFromSameKind: oldFragment <PictureButtonFragment> = (
+			^visual
+		)
+	) : ()
+	public class PictureFragment bitmap: b = LeafFragment new (
+		(* A bitmap, shown at its size in pixels as points, or at width (points) with its height in proportion, or at a height (height:) with its width in proportion, as HopscotchForHTML5's images are given a height; narrower when the box it is given is narrower, in proportion too, never wider. It stands at the left of a wider box. *)
+		
+		|
+			public bitmap = b.
+			public width ::= nil.
+			heightWanted
+			picture
+		|
+	) (
+		createVisual = (
+			| box size |
+			size:: naturalSize.
+			box:: layout Box new.
+			box shrink: 1.
+			box fixedWidth: size x.
+			box fixedHeight: size y.
+			picture:: tree Picture bitmap: bitmap
+				rect: (tree Rect x: 0 y: 0 width: size x height: size y).
+			box underlay add: picture.
+			box layoutHook: [:bx :r |
+					| w h |
+					w:: r width min: size x.
+					h:: size x = 0 ifTrue: [ 0 ] ifFalse: [ size y * w / size x ].
+					picture rect: (tree Rect x: 0 y: 0 width: w height: h).
+					h = bx fixedHeight ifFalse: [
+							bx fixedHeight: h.
+							relayoutAfterPass: bx
+						]
+				].
+			^box
+		)
+		public height: h <Number> = (
+			(* Shown h high, its width in proportion. Answers the fragment, as a cascade's last message. *)
+			
+			heightWanted:: h
+		)
+		public isKindOfPictureFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfPictureFragment
+		)
+		naturalSize = (
+			(* Its size before its box narrows it: the bitmap's, or width wide, in proportion. *)
+			
+			(width isNil not and: [ bitmap width > 0 ]) ifTrue: [
+					^tree Point x: width y: bitmap height * width / bitmap width
+				].
+			(heightWanted isNil not and: [ bitmap height > 0 ]) ifTrue: [
+					^tree Point x: bitmap width * heightWanted / bitmap height y: heightWanted
+				].
+			^tree Point x: bitmap width y: bitmap height
+		)
+		relayoutFrom: bx = (
+			(* Lay out again from the outermost box: the picture's new height moves what is under it. *)
+			
+			| top |
+			top:: bx.
+			[ top parent isNil ] whileFalse: [ top:: top parent ].
+			top relayout
+		)
+		public shownRect = (
+			(* Where in its box the bitmap is drawn, once it is laid out; nil before. *)
+			
+			picture isNil ifTrue: [ ^nil ].
+			^picture rect
+		)
+		updateVisualsFromSameKind: oldFragment <PictureFragment> = (
+			^visual
 		)
 	) : ()
 	public class Presenter onSubject: aSubject <Subject> = FragmentWithFactories new (
@@ -2403,6 +2723,131 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		)
 		isMyKind: f <Fragment> ^<Boolean> = (
 			^f isKindOfRadioButtonFragment
+		)
+	) : ()
+	public class RichTextFragment pieces: ps = LeafFragment new (
+		(* Styled text, read-only, wrapped to the width it is given (HTML's inline formatting, as a paragraph of a document shows it): a TextLayout Paragraph of its pieces. A piece is {string. style} (a TextLayout TextStyle), {string. style. action}, whose action a click on its text runs, or a fragment, shown inline as one character of the text, standing on the baseline. Lines are aligned by align: (left, center, right). *)
+		
+		|
+			public pieces = ps.
+			public align <String> ::= 'left'.
+			paragraph
+			actions ::= List new.
+			inlineFragments ::= List new.
+			textGroup ::= tree Group new.
+			inlineGroup ::= tree Group new.
+			measurer
+		|
+	) (
+		actionAt: offset <Integer> = (
+			actions do: [:each |
+					(offset >= (each at: 1) and: [ offset < (each at: 2) ]) ifTrue: [
+							^each at: 3
+						]
+				].
+			^nil
+		)
+		createVisual = (
+			| box |
+			box:: layout Box new.
+			box shrink: 1.
+			box measureHook: [:b :m |
+					measurer:: m.
+					paragraph isNil ifTrue: [ paragraph:: paragraphMeasuring: m ].
+					paragraph wrapWidth isNil ifTrue: [
+							paragraph layoutWidth: nil.
+							paragraph layoutWidth: (paragraph width min: 480)
+						].
+					b fixedWidth: paragraph wrapWidth.
+					b fixedHeight: paragraph height
+				].
+			box layoutHook: [:b :r |
+					paragraph isNil ifFalse: [
+							paragraph wrapWidth = r width ifFalse: [
+									paragraph layoutWidth: r width.
+									paragraph height = b fixedHeight ifFalse: [
+											b fixedHeight: paragraph height.
+											relayoutAfterPass: b
+										]
+								].
+							draw: b
+						]
+				].
+			box underlay add: textGroup.
+			box overlay add: inlineGroup.
+			box node on: 'mouseUp'
+				do: [:event |
+					| action |
+					paragraph isNil ifFalse: [
+							action:: actionAt: (paragraph offsetAt: event local).
+							action isNil ifTrue: [ event pass ] ifFalse: [ action value ]
+						]
+				].
+			^box
+		)
+		draw: box = (
+			(* The text's nodes, and each inline fragment's box laid out where the paragraph places it. *)
+			
+			| g |
+			g:: tree Group new.
+			paragraph addNodesTo: g at: (tree Point x: 0 y: 0).
+			box underlay remove: textGroup.
+			box underlay add: g.
+			textGroup:: g.
+			(paragraph inlinesAt: (tree Point x: 0 y: 0)) do: [:place |
+					| f |
+					f:: (place at: 1) object.
+					f visual placeIn: (place at: 2) measuring: measurer
+				]
+		)
+		public isKindOfRichTextFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfRichTextFragment
+		)
+		paragraphMeasuring: m = (
+			(* The paragraph of the pieces: their text and styles, an action's range noted, a fragment measured and made an inline object, its box put in the inline group. *)
+			
+			| text tl p |
+			tl:: editing textLayout.
+			text:: tl StyledText new.
+			pieces do: [:piece |
+					piece isKindOfFragment ifTrue: [
+							| v extent |
+							piece parent: self.
+							v:: piece visual.
+							v parent: visual.
+							inlineGroup add: v node.
+							inlineFragments add: piece.
+							extent:: v preferredIn: m.
+							text addInline: (tl Inline object: piece width: extent x height: extent y)
+								style: defaultTextStyle
+						]
+						ifFalse: [
+							| start |
+							start:: text string size.
+							text add: (piece at: 1) style: (piece at: 2).
+							piece size > 2 ifTrue: [
+									actions add: {start. text string size. piece at: 3. }
+								]
+						]
+				].
+			p:: tl Paragraph text: text style: defaultTextStyle.
+			p measurer: m.
+			p align: align.
+			^p
+		)
+		relayoutFrom: b = (
+			(* Lay out again from the outermost box: the text's new height moves what is under it. *)
+			
+			| top |
+			top:: b.
+			[ top parent isNil ] whileFalse: [ top:: top parent ].
+			top relayout
+		)
+		updateVisualsFromSameKind: oldFragment <RichTextFragment> = (
+			^visual
 		)
 	) : ()
 	class RowComposer definitions: fs <List[Fragment]> = SequenceComposer definitions: fs (
@@ -2636,7 +3081,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		(* A line of text, in the module's default font unless set; bold sets a bold face. *)
 		
 		|
-			textX ::= t.
+			textX ::= t isKindOfString ifTrue: [ t ] ifFalse: [ t printString ].
 			public font ::= defaultFont.
 			public color
 		|
@@ -2684,7 +3129,8 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			^textX
 		)
 		public text: newText = (
-			textX:: newText.
+			textX:: newText isKindOfString ifTrue: [ newText ]
+				ifFalse: [ newText printString ].
 			hasVisual ifTrue: [ show ]
 		)
 		updateVisualsFromSameKind: oldFragment <Fragment> = (
@@ -2884,7 +3330,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 						model width: r width.
 						model block height = b fixedHeight ifFalse: [
 								b fixedHeight: model block height.
-								layout afterLayout: [ relayoutAll ]
+								relayoutAfterPass: box
 							]
 					].
 				draw
@@ -3453,6 +3899,22 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			^v
 		)
 	) : ()
+	class WebTransclusionFragment transcluding: cn <String> content: liveContent <Fragment> lazily: lz <Boolean> titled: ttl <String> = HolderComposer withContent: liveContent (
+		(* HopscotchForHTML5's deploy-aware transclusion, natively: it shows its content (a toggle for a lazy transclusion, the document itself for an eager one) and carries what Documents asks of it when it saves or deploys a document: the transcluded document's name, whether it is lazy, and its title. Documents builds every transclusion through webTransclusionFragmentTranscluding:content:lazily:titled:. *)
+		
+		|
+			public transcludedDocName <String> = cn.
+			public lazyTransclusion <Boolean> = lz.
+			public transclusionTitle <String> = ttl.
+		|
+	) (
+		public isKindOfWebTransclusionFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfWebTransclusionFragment
+		)
+	) : ()
 	public afterRestore: action <[]> = (
 		afterRestoreAction:: action
 	)
@@ -3461,6 +3923,45 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		
 		host isNil ifTrue: [ ^self ].
 		(global at: 'NSProcessInfo') processInfo setProcessName: title
+	)
+	public bitmapFor: source = (
+		(* A SceneTree Bitmap of source: an image file's path (a String), or an image's encoded bytes (a ByteArray, as a document's media are); nil when there is none, or no host to decode it. *)
+		
+		source isNil ifTrue: [ ^nil ].
+		source isKindOfString ifTrue: [ ^bitmapFromFile: source ].
+		^bitmapFromBytes: source
+	)
+	public bitmapForImageNamed: name <String> = (
+		(* The bitmap of the image file named name in the first of imageDirectories that has it; nil when none does, or there is no host. *)
+		
+		| manager |
+		host isNil ifTrue: [ ^nil ].
+		manager:: (global at: 'NSFileManager') defaultManager.
+		imageDirectories do: [:dir |
+				| path = dir , '/' , name. |
+				(manager fileExistsAtPath: path) ifTrue: [ ^host bitmapFromFile: path ]
+			].
+		^nil
+	)
+	public bitmapFromBytes: bytes <ByteArray> = (
+		(* The image whose encoded bytes are bytes, as a SceneTree Bitmap; nil when they are not one, or there is no host to decode them. *)
+		
+		host isNil ifTrue: [ ^nil ].
+		^host bitmapFromBytes: bytes
+	)
+	public bitmapFromFile: path <String> = (
+		(* The image in the file at path as a SceneTree Bitmap, for image:; nil when there is none, or no host to decode it. *)
+		
+		host isNil ifTrue: [ ^nil ].
+		^host bitmapFromFile: path
+	)
+	bitmapOf: image = (
+		(* The bitmap image is, that an ImageResource draws, or that an image's encoded bytes (a ByteArray, as a document's media are) decode to; nil for a glyph's sake. *)
+		
+		image isKindOfBitmap ifTrue: [ ^image ].
+		image isKindOfByteArray ifTrue: [ ^bitmapFromBytes: image ].
+		image isKindOfImageResource ifTrue: [ ^image bitmap ].
+		^nil
 	)
 	public captureHostState = (
 		(* Before the image is saved (Actors>>saveImage:), as HopscotchForHTML5's: fragments that keep state only in host objects would copy it into their own slots. Natively none does (an editor's text, selection and undo live in its TextEditor), so the windows only note how far they are scrolled. *)
@@ -3529,6 +4030,19 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		pasteboard clearContents.
 		pasteboard setString: s forType: 'public.utf8-plain-text'
 	)
+	defaultImageDirectories = (
+		| dirs = List new. named |
+		host isNil ifTrue: [ ^dirs ].
+		named:: (global at: 'NSProcessInfo') processInfo environment objectForKey: 'NEWSPEAK_IMAGES'.
+		named isNil ifFalse: [ dirs add: named ].
+		dirs add: (global at: 'NSFileManager') defaultManager currentDirectoryPath.
+		^dirs
+	)
+	public defaultTextStyle = (
+		(* The style of text unless it says otherwise: the default font, black. *)
+		
+		^editing textLayout TextStyle font: defaultFont color: tree Color black
+	)
 	defaultWindowExtent ^<Point> = (
 		(* The extent of a window opened without one. *)
 		
@@ -3596,16 +4110,49 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		^menu
 	)
 	public openMenu: aMenu forShell: shell inVisual: box = (
-		(* Pop aMenu up under box, in the native window that shows it (a tile's window is in another's); the run loop tracks it, and the chosen item's action runs from it. *)
+		(* Pop aMenu up under box, in the native window that shows it (a tile's window is in another's); the run loop tracks it, and the chosen item's action runs from it. The menu is held until the pop-up returns (SceneTreeCoreGraphics keep:): a full collection in the action would otherwise release it under AppKit. *)
 		
-		| origin window |
+		| origin window menu |
 		host isNil ifTrue: [ ^self ].
 		window:: topWindowOf: box.
 		window isNil ifTrue: [ ^self ].
 		origin:: box viewOrigin.
-		(nativeMenuFor: aMenu) popUpMenuPositioningItem: nil
+		menu:: nativeMenuFor: aMenu.
+		menu popUpMenuPositioningItem: nil
 			atLocation: ((global at: 'CGPoint') newWithArguments: {origin x. origin y + box frame height. })
-			inView: window view
+			inView: window view.
+		host keep: menu
+	)
+	relayoutAfterPass: box = (
+		(* Lay out again, once the layout pass under way is over, the whole tree box is in: what a pass found must change (a wrapped text's height, known only once its width is) moves what is around it. Asked by any number of boxes in one pass, the tree is laid out again once, not once for each: a bibliography of 1500 entries, each a paragraph whose height its width settles, made 1500 layouts of the whole document. *)
+		
+		| top |
+		top:: box.
+		[ top parent isNil ] whileFalse: [ top:: top parent ].
+		(pendingRelayouts includes: top) ifTrue: [ ^self ].
+		pendingRelayouts add: top.
+		layout afterLayout: [
+				pendingRelayouts remove: top.
+				top relayout
+			]
+	)
+	replace: old <String> with: new <String> in: s <String> ^<String> = (
+		(* s with each occurrence of old replaced by new, left to right. *)
+		
+		| out ::= ''. i ::= 1. |
+		[ i <= s size ] whileTrue: [
+				(i + old size - 1 <= s size and: [
+						(s copyFrom: i to: i + old size - 1) = old
+					]) ifTrue: [
+						out:: out , new.
+						i:: i + old size
+					]
+					ifFalse: [
+						out:: out , (s copyFrom: i to: i).
+						i:: i + 1
+					]
+			].
+		^out
 	)
 	public restoreWindows ^<Boolean> = (
 		(* After the image is restored into a new process (Actors>>whenRestored:, as the IDE's restoreDisplay asks), as HopscotchForHTML5's: the host objects made in the old process are gone (windows, views, the view class, cached fonts and lines, loaded frameworks). The host is prepared again and its caches forgotten, and each top-level window opens again on its scene, as it was, with its presenter and history. Answers whether there was a window to restore. *)
@@ -3630,6 +4177,11 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		c isKindOfSceneColor ifTrue: [ ^c ].
 		c isKindOfGradient ifTrue: [ ^sceneColorOf: c topColor ].
 		^tree Color r: c red / 255 g: c green / 255 b: c blue / 255 a: c alpha
+	)
+	public sceneTree = (
+		(* The scene tree it draws with: its colours, fonts and geometry, for libraries that style what they show. *)
+		
+		^tree
 	)
 	shellUnder: node = (
 		(* The innermost window whose root box holds node: a tile's window rather than the window whose page holds the tiles. *)
@@ -3675,6 +4227,11 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		seen at: id put: true.
 		handler:: synchronizedInboxHandlers at: topic ifAbsent: [ nil ].
 		handler isNil ifFalse: [ handler value: text ]
+	)
+	public textLayout = (
+		(* The TextLayout its text is laid out by: its styles and fonts, for rich text (richText:). *)
+		
+		^editing textLayout
 	)
 	topWindowOf: box = (
 		(* The native window that shows box: the one whose root box is box's outermost. *)

@@ -1,0 +1,329 @@
+Newspeak3
+'Newspeak'
+class Zip usingPlatform: p compression: c = (
+	(* Zip archives, read and written in Newspeak, the same on every host (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, files: Gilad's decision of 2026-12-09, the zip format in Newspeak and compression from the host). An Archive reads one from its bytes (a ByteArray): its central directory gives its entries, each of which answers its bytes when asked, decompressed and checked against its CRC-32. An ArchiveWriter makes one. Compression is the host's: c answers inflate: bytes size: n, the n bytes raw DEFLATE data (RFC 1951) decompresses to, and deflate: bytes, raw DEFLATE data of bytes; with c nil, entries are stored, and a deflated one cannot be read. Zip64 (archives or entries past 4 GB) is not read or written. Names are UTF-8, as Newspeak's strings are. *)
+	
+	|
+		private List = p collections List.
+		private Map = p collections Map.
+		private compression = c.
+	|
+) (
+	lazy private crcTable = makeCrcTable.
+	public class Archive bytes: b <ByteArray> = (
+		(* A zip archive read from its bytes: its entries (from its central directory), in the order the directory lists them. *)
+		
+		|
+			public bytes <ByteArray> = b.
+			public entries <List[Entry]> = List new.
+			byName <Map[String, Entry]> = Map new.
+		|
+		read.
+	) (
+		public archiveOf: b <ByteArray> ^<Archive> = (
+			(* Another archive, read from b, with this one's compression: for an archive held in this one. *)
+			
+			^Archive bytes: b
+		)
+		endOfCentralDirectory ^<Integer> = (
+			(* Where the end of central directory record starts (1-origin), found from the end: it is followed only by a comment of at most 65535 bytes. *)
+			
+			| i last |
+			last:: bytes size - 21 max: 1.
+			i:: last.
+			[ i >= 1 and: [ i >= (last - 65535) ] ] whileTrue: [
+					(uint32At: i in: bytes) = 16r06054B50 ifTrue: [ ^i ].
+					i:: i - 1
+				].
+			^Error signal: 'Not a zip archive: no end of central directory'
+		)
+		public entryNamed: name <String> ^<Entry> = (
+			(* The entry called name (a path, its folders separated by /), or nil. *)
+			
+			^byName at: name ifAbsent: [ nil ]
+		)
+		public entryNamed: name <String> ifAbsent: absent = (
+			^byName at: name ifAbsent: absent
+		)
+		public isKindOfZipArchive ^<Boolean> = (
+			^true
+		)
+		public namesUnder: folder <String> ^<List[String]> = (
+			(* The names of the entries in folder (a name ending in /, or '' for the archive's top), at any depth. *)
+			
+			| out = List new. |
+			entries do: [:e |
+					(e name size > folder size and: [
+							(e name copyFrom: 1 to: folder size) = folder
+						]) ifTrue: [ out add: e name ]
+				].
+			^out
+		)
+		read = (
+			| eocd count at |
+			eocd:: endOfCentralDirectory.
+			count:: uint16At: eocd + 10 in: bytes.
+			at:: (uint32At: eocd + 16 in: bytes) + 1.
+			((uint32At: eocd + 16 in: bytes) = 16rFFFFFFFF or: [ count = 16rFFFF ]) ifTrue: [
+					^Error signal: 'Zip64 archives are not read'
+				].
+			1 to: count
+				do: [:k |
+					| e nameLength extraLength commentLength |
+					(uint32At: at in: bytes) = 16r02014B50 ifFalse: [
+							^Error signal: 'A broken zip archive: bad central directory'
+						].
+					nameLength:: uint16At: at + 28 in: bytes.
+					extraLength:: uint16At: at + 30 in: bytes.
+					commentLength:: uint16At: at + 32 in: bytes.
+					e:: Entry in: self
+						name: (bytes copyStringFrom: at + 46 to: at + 45 + nameLength)
+						method: (uint16At: at + 10 in: bytes)
+						crc: (uint32At: at + 16 in: bytes)
+						compressedSize: (uint32At: at + 20 in: bytes)
+						size: (uint32At: at + 24 in: bytes)
+						header: (uint32At: at + 42 in: bytes) + 1.
+					entries add: e.
+					byName at: e name put: e.
+					at:: at + 46 + nameLength + extraLength + commentLength
+				]
+		)
+	) : ()
+	public class ArchiveWriter new = (
+		(* Makes a zip archive: add entries, then ask for its bytes. A file's bytes are deflated when there is a compression and that makes them smaller, else stored; its time is 1 January 1980 unless given. *)
+		
+		|
+			added <List> = List new.
+		|
+	) (
+		public add: name <String> bytes: b <ByteArray> = (
+			(* A file called name (a path, with /), holding b. *)
+			
+			added add: {name. b. }
+		)
+		public add: name <String> string: s <String> = (
+			(* A file called name holding the UTF-8 bytes of s. *)
+			
+			add: name bytes: (bytesOf: s)
+		)
+		public addFolder: name <String> = (
+			(* A folder called name; a / is added if it has none. *)
+			
+			| n |
+			n:: (name size > 0 and: [ (name copyFrom: name size to: name size) = '/' ]) ifTrue: [
+					name
+				]
+				ifFalse: [ name , '/' ].
+			added add: {n. nil. }
+		)
+		public bytes ^<ByteArray> = (
+			(* The archive: a local header and data for each entry, in the order added, then the central directory and its end. *)
+			
+			| parts central offset centralStart centralSize out |
+			parts:: List new.
+			central:: List new.
+			offset:: 0.
+			added do: [:each |
+					| name data crc method stored nameBytes local |
+					name:: each at: 1.
+					data:: each at: 2.
+					nameBytes:: bytesOf: name.
+					data isNil ifTrue: [
+							crc:: 0.
+							method:: 0.
+							stored:: ByteArray new: 0.
+							data:: stored
+						]
+						ifFalse: [
+							crc:: crc32Of: data.
+							method:: 0.
+							stored:: data.
+							(compression isNil not and: [ data size > 0 ]) ifTrue: [
+									| deflated |
+									deflated:: compression deflate: data.
+									deflated size < data size ifTrue: [
+											method:: 8.
+											stored:: deflated
+										]
+								]
+						].
+					local:: header: 16r04034B50
+						name: nameBytes
+						method: method
+						crc: crc
+						compressedSize: stored size
+						size: data size
+						central: false
+						offset: 0.
+					central add: (header: 16r02014B50
+							name: nameBytes
+							method: method
+							crc: crc
+							compressedSize: stored size
+							size: data size
+							central: true
+							offset: offset).
+					parts add: local;
+						add: stored.
+					offset:: offset + local size + stored size
+				].
+			centralStart:: offset.
+			centralSize:: 0.
+			central do: [:h | centralSize:: centralSize + h size ].
+			parts addAll: central.
+			parts add: (endRecordFor: added size size: centralSize at: centralStart).
+			out:: ByteArray new: offset + centralSize + 22.
+			offset:: 0.
+			parts do: [:part |
+					out replaceFrom: offset + 1 to: offset + part size with: part startingAt: 1.
+					offset:: offset + part size
+				].
+			^out
+		)
+		endRecordFor: count <Integer> size: size <Integer> at: start <Integer> ^<ByteArray> = (
+			| r |
+			r:: ByteArray new: 22.
+			put32: 16r06054B50 at: 1 in: r.
+			put16: count at: 9 in: r.
+			put16: count at: 11 in: r.
+			put32: size at: 13 in: r.
+			put32: start at: 17 in: r.
+			^r
+		)
+		header: signature <Integer> name: nameBytes <ByteArray> method: method <Integer> crc: crc <Integer> compressedSize: csize <Integer> size: size <Integer> central: isCentral <Boolean> offset: offset <Integer> ^<ByteArray> = (
+			(* A local file header (30 bytes and the name) or a central directory header (46 and the name), the general purpose flag saying names are UTF-8 (bit 11), the time 1 January 1980. *)
+			
+			| r at |
+			r:: ByteArray new: (isCentral ifTrue: [ 46 ] ifFalse: [ 30 ]) + nameBytes size.
+			put32: signature at: 1 in: r.
+			at:: 5.
+			isCentral ifTrue: [
+					put16: 20 at: at in: r.
+					at:: at + 2
+				].
+			put16: 20 at: at in: r.
+			put16: 2048 at: at + 2 in: r.
+			put16: method at: at + 4 in: r.
+			put16: 0 at: at + 6 in: r.
+			put16: 33 at: at + 8 in: r.
+			put32: crc at: at + 10 in: r.
+			put32: csize at: at + 14 in: r.
+			put32: size at: at + 18 in: r.
+			put16: nameBytes size at: at + 22 in: r.
+			put16: 0 at: at + 24 in: r.
+			isCentral ifTrue: [ put32: offset at: 43 in: r ].
+			r replaceFrom: r size - nameBytes size + 1
+				to: r size
+				with: nameBytes
+				startingAt: 1.
+			^r
+		)
+	) : ()
+	public class Entry in: a <Archive> name: n <String> method: m <Integer> crc: c <Integer> compressedSize: cs <Integer> size: s <Integer> header: h <Integer> = (
+		(* An entry of an archive: a file, or a folder (its name ends in /). Its bytes are read from the archive when asked for, decompressed if it was deflated, and checked against its CRC-32. *)
+		
+		|
+			archive <Archive> = a.
+			public name <String> = n.
+			public method <Integer> = m.
+			public crc <Integer> = c.
+			public compressedSize <Integer> = cs.
+			public size <Integer> = s.
+			header <Integer> = h.
+		|
+	) (
+		public bytes ^<ByteArray> = (
+			| raw result |
+			raw:: compressedBytes.
+			method = 0 ifTrue: [ result:: raw ].
+			method = 8 ifTrue: [
+					compression isNil ifTrue: [
+							^Error signal: name , ' is deflated, and this host gives no compression'
+						].
+					result:: compression inflate: raw size: size
+				].
+			result isNil ifTrue: [
+					^Error signal: name , ' is compressed by method ' , method printString , ', which is not read'
+				].
+			(crc32Of: result) = crc ifFalse: [
+					^Error signal: name , ' is damaged: its CRC-32 does not match'
+				].
+			^result
+		)
+		public compressedBytes ^<ByteArray> = (
+			(* Its data as the archive holds it: after its local header, whose name and extra field may differ in length from the central directory's. *)
+			
+			| bs start |
+			bs:: archive bytes.
+			(uint32At: header in: bs) = 16r04034B50 ifFalse: [
+					^Error signal: 'A broken zip archive: bad local header for ' , name
+				].
+			start:: header + 30 + (uint16At: header + 26 in: bs) + (uint16At: header + 28
+				in: bs).
+			^bs copyFrom: start to: start + compressedSize - 1
+		)
+		public isDirectory ^<Boolean> = (
+			^name size > 0 and: [ (name copyFrom: name size to: name size) = '/' ]
+		)
+		public isKindOfZipEntry ^<Boolean> = (
+			^true
+		)
+		public string ^<String> = (
+			(* Its bytes as UTF-8 text. *)
+			
+			| b = bytes. |
+			^b copyStringFrom: 1 to: b size
+		)
+	) : ()
+	bytesOf: s <String> ^<ByteArray> = (
+		^s copyByteArrayFrom: 1 to: s size
+	)
+	public crc32Of: bytes <ByteArray> ^<Integer> = (
+		(* The CRC-32 (ISO 3309, as zip uses it) of bytes. *)
+		
+		| crc table |
+		table:: crcTable.
+		crc:: 16rFFFFFFFF.
+		1 to: bytes size
+			do: [:i |
+				crc:: (table at: ((crc bitXor: (bytes at: i)) bitAnd: 255) + 1) bitXor: crc >> 8
+			].
+		^crc bitXor: 16rFFFFFFFF
+	)
+	makeCrcTable = (
+		| t |
+		t:: Array new: 256.
+		0 to: 255
+			do: [:n |
+				| c |
+				c:: n.
+				1 to: 8
+					do: [:k |
+						c:: (c bitAnd: 1) = 1 ifTrue: [ 16rEDB88320 bitXor: c >> 1 ]
+							ifFalse: [ c >> 1 ]
+					].
+				t at: n + 1 put: c
+			].
+		^t
+	)
+	put16: v <Integer> at: i <Integer> in: b <ByteArray> = (
+		b at: i put: (v bitAnd: 255).
+		b at: i + 1 put: (v >> 8 bitAnd: 255)
+	)
+	put32: v <Integer> at: i <Integer> in: b <ByteArray> = (
+		b at: i put: (v bitAnd: 255).
+		b at: i + 1 put: (v >> 8 bitAnd: 255).
+		b at: i + 2 put: (v >> 16 bitAnd: 255).
+		b at: i + 3 put: (v >> 24 bitAnd: 255)
+	)
+	uint16At: i <Integer> in: b <ByteArray> ^<Integer> = (
+		(* The little-endian 16-bit number at i (1-origin). *)
+		
+		^(b at: i) + ((b at: i + 1) << 8)
+	)
+	uint32At: i <Integer> in: b <ByteArray> ^<Integer> = (
+		(* The little-endian 32-bit number at i (1-origin). *)
+		
+		^(b at: i) + ((b at: i + 1) << 8) + ((b at: i + 2) << 16) + ((b at: i + 3) << 24)
+	)
+) : ()

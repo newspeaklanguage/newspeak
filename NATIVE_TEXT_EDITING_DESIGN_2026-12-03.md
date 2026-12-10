@@ -184,6 +184,215 @@ How blocks map to scenes:
   looks; that is the Emmanuel session's side, and until it is done those
   looks are ignored natively.
 
+### Step 5 as planned (2026-12-09, after Emmanuel shipped)
+
+- **Inline blocks and the rest.** `contentClass` names a block's kind
+  (eq:lib-states): `#inline` (styles, link, footnote, ref, cite, newline,
+  inline amplets, a field's InlineRoot), `#para` (Paragraph), `#cell`, and
+  `#flow` (containers and block-level leaves). An `#inline` block makes no
+  fragment: its presenter adds what it shows to the rich text around it
+  (`addTo:look:`, in a Look: emphasis italic, strong bold, code monospace,
+  links blue and underlined, inline amplets as inline objects). Every other
+  block is a column in which consecutive text and `#inline` children are
+  gathered into rich-text paragraphs (broken at `newline`), and the other
+  children are blocks: so a Paragraph is one paragraph, and a cell has its
+  implicit paragraphs between its flow children.
+- **A rich-text fragment in HopscotchForScenes** (`richText:`): a
+  TextLayout Paragraph, laid out to the width it is given, its inline
+  objects being fragments placed where `inlinesAt:` says, and a click on
+  a run with an action running it. The scene counterpart of an HTML
+  element's inline formatting; nothing of Emmanuel in it.
+- **Looks.** The presentation operations map onto TextStyle (weight, slant,
+  size steps, colour, typeface) and boxes (align, background). The CSS
+  strings of `Stylesheet lookOf:` are ignored natively for now (section
+  above).
+- **AmpletRunner** is host-independent (no DOM in it). It should move out
+  of EmmanuelHTMLPresenters into a module both libraries use, rather than
+  be copied; that file is the Emmanuel session's.
+- **Checks:** a native probe app renders a source through AmpleforthView
+  with `presenters: EmmanuelScenePresenters` and writes a picture; then
+  every document in `docs/` is rendered without error, with a negative
+  control.
+
+**As built (2026-12-09, uncommitted).** `EmmanuelScenePresenters.ns` (the
+34 public presenter classes, Look, Gatherer, a Presentation over looks) and
+HopscotchForScenes's `RichTextFragment` (`richText:`; its preferred width is
+its text's, at most 480, then the width it is given). The probe
+`EastasiaEmmanuelWindowProbeApp.ns` renders EmmanuelViewTesting's sample
+(every block, plus a note, a ref, a link, a superscript) through
+AmpleforthView on Eastasia: 24 checks of the text shown, a picture; given
+`negative`, an empty document fails 23. Amplets run through EmmanuelBlocks's
+shared `AmpletRunner` (moved there by the Emmanuel session): the library's
+`AmpletRunner` subclasses it through a lazy `SharedAmpletRunner` slot and
+shows failures as its `errorFragment:`; the probe's stand-in evaluator
+covers a block amplet, an inline one, a failing one and a duplicate label.
+The shared helpers (authorsLabelOf:, plainTextOf:, ...) delegate to
+`blocks`. Given `corpus DIR OUT`, the probe shows every `.ems` in DIR in
+one window, in turn, with the core blocks only (no document class: no
+template blocks, amplets show their code). On the 255 top-level documents of
+`docs/` (2026-12-09): 251 shown with no error, mean 436 ms, the slowest
+BusChat2 at 4.5 s; 100 show unknown messages, all template blocks (siteNav,
+pageTitle, fine, postDate, ...); 3 have HTML blocks; the other 4 do not
+interpret, each computing an argument with its class's code ("a computed
+argument, and no evaluator").
+
+With classes (later the same day): `EmmanuelSceneDocuments.ns` is the
+native counterpart of what Documents does for a document's view. A
+document's class body becomes a subclass of its `Document` (a native
+FragmentFactory with the methods document code sends: BlocksLibrary,
+PresentersLibrary, stylesheet, Stylesheet, StyleSpec, ampleforthLink:,
+navBar:, transclude:, webTransclusion:..., keptSubject:ifAbsent:, Root), each
+nested in a top-level class of its own: installing a nested class installs
+its outermost class, so one shared holder made every document reinstall all
+those before it (corpus mean 1.9 s, growing; 0.31 s flat after). Its
+`Evaluator` runs computed arguments and amplets in the document's scope; an
+unknown unary message names another document or a class a document brought
+(`classes/`), which the host's loaders supply. AmpleforthView gained
+`treeOf:root:evaluator:`; the scene library's `Presentation` is public, made
+by `new` (templates subclass it) and ignores `declare:value:` (CSS). Two
+kernel gaps fixed in HopscotchForScenes: `html:` used String
+`replaceAll:with:`, which Eurasia lacks, and a label of a non-string (a
+number) broke text measuring. Corpus (255): 244 shown, mean 310 ms; 11 fail
+whole, needing the IDE (`ide`, CounterUI's HopscotchForCroquet) or
+HTML-specific presenter code (`editor`); 3 class bodies (Telescreen-era apps,
+AnthropicChat) do not compile and fall back to an empty body; 47 shown
+documents have failed amplets, nearly all IDE presenters (presenterForMethod:,
+collapsedClass:, objectPresenter:, workspace:, transcludeEditor:) or
+deliberate test failures.
+
+Images (same day): SceneTree has a `Bitmap` value (its size in pixels and a
+host handle) and a `Picture` node; the canvas protocol gains
+`drawBitmap:in:`. SceneTreeCoreGraphics decodes a file with NSImage
+(`bitmapFromFile:`, one bitmap per file, shared: a site's background is on
+every page) and draws its CGImage upright in the flipped view.
+HopscotchForScenes's `image:` takes a Bitmap (a `PictureFragment`: its size,
+or a given width in proportion, narrowed to its box, never widened), and a
+`PaddedFrameComposer` may have a backdrop. A native document's
+`mediaFromFileNamed:type:width:` shows its images ('321px' is 321 points);
+a document's `background:` is drawn behind it, unrepeated, at its top left.
+Media files are found by the host's `mediaLoader` (the probe: the document's
+images/, else the site's folder, where the blog's background is). The probe
+checks a 321x573 picture laid out at its size (26 checks; negative fails
+25); corpus unchanged at 244 shown, mean 323 ms.
+
+The IDE's images (same day): an `ImageResource` draws from the first file
+of its name in `imageDirectories` (`NEWSPEAK_IMAGES`, which
+`scripts/native-ide.sh` sets to the newspeak checkout, then the current
+directory); `image:`, `imageButton:action:size:`, `linkImage:action:`,
+`dropDownMenu:` and the window's toolbar show them (`PictureButtonFragment`:
+the image fit into a square, no frame, grey while pressed), glyphs only when
+a file is not found; `(image: ...) height:` scales in proportion. The native
+IDE's home page and class browser look as the web IDE's do. A picture
+button's box is named by its glyph, which the checks' `pressLabel:` also
+matches (☰, ⤓). A Bitmap's handle is its file's path: the decoded image is
+kept per process and decoded again after a restore (the restore check drew
+a dead CGImage until then). The native EntryPresenter prints editors and
+notes as the HTML one does (Emmanuel semantics draft 0.3).
+
+Memory (same day): every rendering a window had shown was kept. The
+window's `NavigationHistory` kept an `ids` map, from each presenter visited to
+its id, that `erase` did not clear (HopscotchForHTML5 keeps it on purpose,
+for the browser's history; natively nothing but its EventHistory names
+them): a census (instances by class, every 25 documents) showed each
+document's whole tree kept. `erase` and `eraseEntry:` now drop them. A
+closed window was kept too: SceneTreeCoreGraphics never forgot its view
+(scene and dispatcher), and its resize observer's block was an expat the
+host held; `close` now removes the observer, releases the block, and has the
+host forget the view (`forgetView:`). Corpus with pictures: about 470 MB
+flat, was past 2 GB; a new window for each document: 0.7 MB a window, was
+30 MB. Within one window that keeps its history (the IDE's, unerased), every
+presenter visited is still kept, as HopscotchForHTML5 keeps them.
+
+Crash and speed (2026-12-09, evening): typing crashed the native IDE
+(objc_msgSend in interpretKeyEvents:): a host call's arguments were not
+roots while it ran, so a full collection in a callback released the event
+array under AppKit. Eastasia fixed it in the VM (Vm.in_flight); until that is
+committed, SceneTreeCoreGraphics `keep:` holds such objects (keyDown:'s
+array, the pop-up menu). Reproduced by `--keys=` (real key events through
+keyDown:; `~` is Return), the old code crashing within seconds. Speed:
+GUI callbacks run in Eastasia's single-step mode (theirs to fix, put to
+Gilad). Ours: a code editor restyled and showed itself after every
+`style:from:to:`, so a colorizing pass cost a layout and drawing per token;
+`applyStyles` now restyles at once and shows once, a turn later. And a
+TextBlock takes over the unchanged, laid-out paragraphs of the one it
+replaces (`reuseParagraphsOf:`), so an edit lays out its line, not the text.
+Typing lines of code: 7 ms a key, about 12 ms at 56 lines (16 ms at 56
+lines without the reuse). Still per keystroke and growing with the text:
+redrawing all its nodes, a relayout of the window for a new line, the
+colorizer's parse. `NEWSPEAK_TIMING=1` prints events and draws of 15 ms or
+more; `--wheel=` and `--keys=` steps say how long they took.
+
+Zip files (2026-12-09, Gilad's decision: the format in Newspeak, compression
+from the host). `Zip.ns`: `Zip usingPlatform: p compression: c`; an `Archive`
+read from a ByteArray (central directory, entries decompressed on demand and
+checked against their CRC-32), an `ArchiveWriter` (stored, or deflated when
+that is smaller), `crc32Of:`; no Zip64. `c` answers `inflate:size:` and
+`deflate:` (raw DEFLATE); nil stores only. Natively, `NativeHost compression`
+is Foundation's (NSData `de/compressedDataUsingAlgorithm:` with zlib, which is
+raw DEFLATE); the bytes cross through temporary files written and read whole
+by the VM (Eurasia `JS readBytesOfFile:` and `writeBytes:toFile:`, over
+InternalKernel's new `readFileBytes:` and `writeBytes:toFile:`, natives 92 and
+91), since the FFI has no bulk copy yet (asked of Eastasia, queued behind the
+callback speed work; Gilad's word needed). `EastasiaZipProbeApp` (14 checks,
+`negative` fails; `all DIR` reads every entry of every zip in DIR): all 269
+archives of docs/, 956 files, 53.7 MB, read and checked in 0.9 s; what it
+writes passes `unzip -t`. `EmmanuelSceneDocuments addArchive:mediaIn:` takes
+in a saved document's zip (source, class body, images written out to be
+drawn, classes/, documents/ recursively); a transcluded document whose
+presenter fails is a red note, not the end of its transcluder. Corpus read
+from docs/*.zip: 251 of 269 shown, mean 327 ms. Not yet: the web's
+compression (JSZip stays there for now), and the native IDE's Documents
+loading zips (Documents is the Emmanuel session's).
+
+Choosing files (2026-12-09; Gilad: the system's Open dialog, as a sheet):
+HopscotchForScenes `FileChooserFragment` keeps HopscotchForHTML5's protocol
+(`FileChooserFragment new chooseSingleFile:ifCanceled:`, `chooseFileList:...`)
+and shows NSOpenPanel attached to the current window as a sheet
+(`beginSheetModalForWindow:completionHandler:`; with no window,
+`beginWithCompletionHandler:`, which blocks nothing), its completion handler
+an expat released when it has run. The files come as `ChosenFile`s: path,
+name, bytes and string (read whole by the VM), and for code written for the
+browser's File, `at: #name` and `text` (a promise). The web IDE's callers
+(Browsing's Compile Files and Load Documents, AI_IDE_Support's pickFile)
+still use File's arrayBuffer and JSZip, so they want host-neutral versions
+(Zip, ChosenFile bytes) before they work natively. Probe:
+`EastasiaFileChooserProbeApp` (6 checks: the sheet, no modal session, the
+cancel block; `negative` leaves the sheet up and fails).
+
+The Emmanuel session made Documents' loading host-neutral (uncommitted,
+2026-12-09): one loader over the Zip protocol, JSZip unzipping into the same
+protocol on the web. Natively verified: loadDocuments: with ChosenFiles loads
+a stored zip with an image, a deflated one with three, one with four classes,
+and one transcluding another; a damaged archive fails with the CRC error.
+HopscotchForScenes's FragmentFactory gained `fileChooser` and
+`multipleFileChooser`, which Browsing's Load Document(s) and Compile File(s)
+call. `SKIP_VMS=1 scripts/native-ide.sh` builds the image without rebuilding
+the VMs.
+
+Images from bytes (2026-12-09): SceneTreeCoreGraphics `bitmapFromBytes:` (the
+handle is the ByteArray, decoded per process, through a temporary file read
+into an NSData, since the FFI has no bulk copy), HopscotchForScenes
+`bitmapFor:` (a path or bytes) and `image:` taking bytes;
+EmmanuelSceneDocuments keeps an archive's media as bytes (`addArchive:`, no
+media folder). Probe: a picture from a file and one from bytes. The corpus
+from docs/*.zip: 254 of 272, mean 279 ms, after `relayoutAfterPass:`: a
+wrapped text whose height a pass settles asked for the whole tree to be laid
+out again, once per text, so MasterBib (1500 entries, new tonight) took over
+five minutes; one relayout per tree per pass, now 8 s.
+
+Saving (2026-12-09): `NativeHost saveBytes:suggestedName:` (NSSavePanel as a
+sheet; a promise of the path, broken with 'canceled'), for the Emmanuel
+session's Documents saving through ArchiveWriter. Natively, a save of the
+31.9 MB Dinner_November_29_2024 takes 0.9 s, documents of about 0.5 MB about
+0.1 s. Found: an eager transclusion of a loaded document is not saved
+natively (nothing rendered the document); a Telescreen deck's
+loadContentsUsingFolder: gets nil and raises; no fetcher natively. Not yet:
+video and audio, images from bytes (a zip's, in the IDE), URLs opened, links between documents followed (opener), the
+looks of templates' stylesheets (the site's black page). Not yet: an
+inline amplet sits on its own baseline, not the text's; notes opening in place, refs followed, links opened, page
+widths, table columns measured (cells share a row equally), stylesheet CSS
+looks; every document in `docs/` rendered; the IDE's Documents natively.
+
 Read-only first. Editing on the scene view (WYSIWYG) is later: it is the
 same paragraphs edited by TextEditing, with offsets mapped to EmmanuelEdit's
 points, and it waits on item 4.
@@ -1224,3 +1433,24 @@ As built (2026-12-04, uncommitted):
   proposal shows the question in place instead and answers a promise.
 - Many confirms become do-then-undo (decided earlier).
 
+
+### Documents not yet loaded, read from a folder (2026-12-10, uncommitted)
+
+Gilad, 2026-12-10: until the network is native, NativeHost reads from a folder what a document would fetch from its server.
+
+- **NativeHost `fetcher`** is a lazy `FolderFetcher`; it was nil. `fetchBytes: name` answers a Newspeak promise of the bytes of `<folder>/<name>`, the first folder of `directories` that holds it:
+  - the folder named by the environment variable `NEWSPEAK_DOCUMENTS`; `scripts/native-ide.sh` sets it to `web/docs` beside the newspeak checkout;
+  - then the current directory.
+- **Names may have subfolders** (`dir/sub/Name.zip`, from Documents `loadFromServerNamed:` on server paths).
+- **The fetcher reads only inside its folders, as the web's reads only from its origin.** An absolute path, a URL, or a name with `..` in it breaks the promise with "There is no network natively yet, so … cannot be fetched". A missing file breaks it with "No Name.zip in <folders>".
+- **`fetchText:`** decodes the bytes as UTF-8. Every `headers:` variant ignores the headers. A POST (`fetchText:headers:body:`) always breaks.
+- **`fetchAvailable` still answers false**: there is no network.
+- **HopscotchForScenes `webTransclusionFragmentTranscluding:content:lazily:titled:`** answers a native `WebTransclusionFragment`. It is a HolderComposer that answers `isKindOfWebTransclusionFragment`, `transcludedDocName`, `lazyTransclusion` and `transclusionTitle`. Documents builds every transclusion through it. Without it, `transclude:` and `transcludeEditor:` failed natively, and a save's collector swallowed the failure, so A was saved without B.
+- **Checked in the native IDE** (`fetch-test.py`, a scratch script):
+  - `loadFromServerNamed: 'ExpressionProblem'` loads 14,096 characters from the folder;
+  - A loaded and saved now holds `documents/B.zip`;
+  - a missing name fails with the message above;
+  - `..`, absolute and URL names are refused, and `A.zip` is read.
+  - Negative control: with `NEWSPEAK_DOCUMENTS` pointed at an empty folder, the loads fail.
+- **Not a gap, by design (the Emmanuel session, 2026-12-10):** `transclude:` needs its document in Root even to render, and loading a document loads its documents/ first. A document that isn't loaded is transcluded lazily with `transcludeFromServer:`, which the folder fetcher serves through `loadFromServerNamed:`. The web behaves the same.
+- **Later:** Eastasia's bulk ByteArray FFI (`putBytes:at:`, `bytesFrom:count:`, ByteArray → NSData, NSData `asByteArray`), uncommitted on 2026-12-10, lets Compression and image decoding drop their temporary files.

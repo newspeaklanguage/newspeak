@@ -23,6 +23,8 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 		private ClassDeclarationBuilder = platform mirrors ClassDeclarationBuilder.
 		private List = platform collections List.
 		private Map = platform collections Map.
+		private Promise = platform actors Promise.
+		private Resolver = platform actors Resolver.
 		private Set = platform collections Set.
 		private ide = webIde.
 		private js = platform js.
@@ -473,14 +475,14 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			ide browsing updateCurrentDisplay.
 			drainPeerMessagesFor: document
 		)
-		public retryLastTurn ^<Alien[Promise] | UndefinedObject> = (
+		public retryLastTurn ^<Promise | UndefinedObject> = (
 			(* Re-drive the failed turn. Deliberately does NOT reset
 	   lastTurnIndexBeforeSend: assistant turns that did arrive before
 	   the failure were never rendered (markError: ran instead of
 	   markComplete), so leaving the watermark where the original send
 	   put it is what finally gets them into the transcript. *)
 			
-			| promise <Alien[Promise] | UndefinedObject> |
+			| promise <Promise | UndefinedObject> |
 			lastTurnIndexBeforeSend isNil ifTrue: [
 					lastTurnIndexBeforeSend:: session displayMessages size
 				].
@@ -491,8 +493,8 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			document mutateContentsTo: document contents.
 			^promise
 		)
-		public sendText: text <String> ^<Alien[Promise] | UndefinedObject> = (
-			| promise <Alien[Promise] | UndefinedObject> |
+		public sendText: text <String> ^<Promise | UndefinedObject> = (
+			| promise <Promise | UndefinedObject> |
 			text isEmpty ifTrue: [ ^nil ].
 			document appendUserSection: text.
 			lastTurnIndexBeforeSend:: session displayMessages size.
@@ -505,12 +507,12 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			document mutateContentsTo: document contents.
 			^promise
 		)
-		public sendText: text <String> attachments: docs <List> ^<Alien[Promise] | UndefinedObject> = (
+		public sendText: text <String> attachments: docs <List> ^<Promise | UndefinedObject> = (
 			(* Like sendText: but forwards document attachments down the chain.
 	   docs is a List of { filename <String>. content <String> } tuples.
 	   Mirrors the structure of sendText: exactly. *)
 			
-			| promise <Alien[Promise] | UndefinedObject> |
+			| promise <Promise | UndefinedObject> |
 			text isEmpty ifTrue: [ ^nil ].
 			document appendUserSection: text.
 			lastTurnIndexBeforeSend:: session displayMessages size.
@@ -2182,7 +2184,7 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 					]
 			]
 			ifFalse: [
-				[ (entry at: 1) value: response ] on: Exception
+				[ (entry at: 1) value: ((js global at: 'JSON') stringify: response) ] on: Exception
 					do: [:e |
 						ide noteSwallowed: e
 							in: 'handing a completion response to its provider (' , corrId , ')'
@@ -2224,8 +2226,8 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 				inboundHopByChat removeKey: doc name ifAbsent: [ nil ].
 				^self
 			].
-		promise: promise
-			then: [:reply |
+		Promise when: promise
+			fulfilled: [:reply |
 				[ subj markComplete ] on: Exception
 					do: [:e |
 						ide noteSwallowed: e in: 'completing a driven turn in chat ' , doc name
@@ -2237,7 +2239,7 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 				hopscotch updateAllGUIs.
 				nil
 			]
-			onError: [:err |
+			broken: [:err |
 				[ subj markError: err printString ] on: Exception
 					do: [:e |
 						ide noteSwallowed: e
@@ -2521,7 +2523,7 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 		m:: tmp instanceSide methods addFromSource: src.
 		^m name
 	)
-	fileToToolResult: file <Alien> ^<Alien[Promise]> = (
+	fileToToolResult: file <Alien> ^<Promise> = (
 		(* Resolves to the canonical {text, media} JS object the upload_file tool
 	   hands back to Session. Binary files — image/*, application/pdf,
 	   audio/*, video/* — are read as base64 and packaged as a single media
@@ -2537,16 +2539,18 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 		mime:: [ (file at: 'type') , '' ] on: Exception do: [:e | '' ].
 		name:: [ (file at: 'name') , '' ] on: Exception do: [:e | '' ].
 		(isBinaryMime: mime) ifTrue: [
-				^(readFileAsBase64: file) then: (js once: [:b64 <String> |
-							toolResultMediaB64: b64 mime: mime name: name
-						])
+				^Promise when: (promiseFromJS: [ readFileAsBase64: file ])
+					fulfilled: [:b64 | toolResultMediaB64: b64 mime: mime name: name ]
+					broken: [:why | Promise broken: why ]
 			].
-		^file text then: (js once: [:text <String> |
-					| body |
-					body:: name isEmpty ifTrue: [ text ]
-						ifFalse: [ name , String lf , String lf , text ].
-					toolResultText: body
-				])
+		^Promise when: (promiseFromJS: [ file text ])
+			fulfilled: [:text |
+				| body |
+				body:: name isEmpty ifTrue: [ text ]
+					ifFalse: [ name , String lf , String lf , text ].
+				toolResultText: body
+			]
+			broken: [:why | Promise broken: why ]
 	)
 	findLazySlotMirrorNamed: selector <Symbol> inMixin: mixin ^<Object> = (
 		mixin lazySlots do: [:ls | ls name = selector ifTrue: [ ^ls ] ].
@@ -4042,34 +4046,19 @@ When the user asks about an entity in their system, use the IDE tools to look it
 			].
 		^doc pendingChangesetIdsSlot
 	)
-	pickFile ^<Alien[Promise]> = (
-		(* Open the OS file picker via Hopscotch's FileChooserFragment. Resolves
-	   to the chosen Alien[File] on selection; rejects with a string if the
-	   user dismisses the dialog. The fragment is constructed fresh per call;
-	   a hidden <input> is built lazily on its first input access, so we
-	   don't need to insert anything into the DOM.
-
-	   Implementation note: built on Promise.withResolvers() rather than
-	   `new Promise(executor)`. Primordialsoup's alien bridge does NOT pass
-	   arguments to a Newspeak closure invoked synchronously by the
-	   Promise constructor — both `resolve` and `reject` arrive as nil —
-	   so the executor pattern is unusable. withResolvers exposes the
-	   resolve/reject as ordinary JS function aliens, which we invoke
-	   later (asynchronously, from event handlers) via Function.call. *)
+	pickFile ^<Promise> = (
+		(* Open the file chooser (Hopscotch's FileChooserFragment, on every host): a promise of the file chosen, broken with 'File selection canceled' if the user dismisses it. *)
 		
-		| deferred <Alien> resolveFn <Alien> rejectFn <Alien> |
-		deferred:: aiAccess JSPromise withResolvers.
-		resolveFn:: deferred at: 'resolve'.
-		rejectFn:: deferred at: 'reject'.
-		FileChooserFragment new chooseSingleFile: [:file <Alien> |
-				resolveFn call: js undefined with: file.
+		| r = Resolver new. |
+		FileChooserFragment new chooseSingleFile: [:file |
+				r fulfill: file.
 				nil
 			]
 			ifCanceled: [
-				rejectFn call: js undefined with: 'File selection canceled'.
+				r break: 'File selection canceled'.
 				nil
 			].
-		^deferred at: 'promise'
+		^r promise
 	)
 	postOperationReport: thread ^<String> = (
 		(* Called after any step/return: report the new thread state, register
@@ -4222,6 +4211,24 @@ When the user asks about an entity in their system, use the IDE tools to look it
 		| reactions = js once: fulfilled or: broken. |
 		^jsPromise then: reactions first onError: reactions last
 	)
+	promiseFromJS: makeJSPromise <[Alien]> ^<Promise> = (
+		(* A promise settled as the JavaScript promise makeJSPromise answers is (the browser's reading of a file), broken with why when it is rejected or there is no browser to make one. *)
+		
+		| r = Resolver new. |
+		[
+			promise: makeJSPromise value
+				then: [:v |
+					[ r fulfill: v ] on: Exception do: [:e | nil ].
+					nil
+				]
+				onError: [:e |
+					[ r break: e printString ] on: Exception do: [:e2 | nil ].
+					nil
+				]
+		] on: Exception
+			do: [:e | [ r break: e printString ] on: Exception do: [:e2 | nil ] ].
+		^r promise
+	)
 	proposeChangesToolForFocus: focus <ChatFocus> ^<Tool> = (
 		^Tool name: 'propose_changes'
 			description: 'Stage a set of code edits for atomic installation. Does NOT install. Returns a short summary plus a changeset id; the IDE renders the proposal as a structured diff inline in the chat. Wait for explicit user approval ("apply", "ok", "go ahead") before calling apply_changeset. If the user instead clicks the inline Apply button themselves, the IDE appends an IDE-labelled notice to the transcript and your next turn''s system prompt carries a line "The user applied your proposed changeset csN ... it is now live" — when you see that, the changeset is installed; do NOT call apply_changeset on it. If the user wants something different, refine the changes and call propose_changes again.
@@ -4363,9 +4370,9 @@ Top-level class DELETION is not supported by this tool (different mechanism, not
 		objectRegistry at: id put: aMirror.
 		^id
 	)
-	public requestCompletionTo: agentName <String> from: chatName <String> body: bodyAlien <Alien> onReply: onReply <[:Alien | Object]> onError: onError <[:String | Object]> = (
+	public requestCompletionTo: agentName <String> from: chatName <String> bodyText: bodyText <String> onReply: onReply <[:String | Object]> onError: onError <[:String | Object]> = (
 		(* The bus completion PORT: a BusProvider (Level 2) calls this to have an
-	   external agent answer one model turn. Mints a correlation id, registers
+	   external agent answer one model turn: bodyText is the request as JSON text, and onReply is given the reply as JSON text (the bus is JSON on the wire; AIAccess decodes it). Mints a correlation id, registers
 	   the callbacks, and posts a completion_request; deliverCompletionResponse:
 	   later matches the reply by that id. Fail-closed: with no bus connected we
 	   invoke onError at once rather than leaving the turn hung (Session's
@@ -4396,7 +4403,7 @@ Top-level class DELETION is not supported by this tool (different mechanism, not
 		fields at: 'from' put: chatName.
 		fields at: 'kind' put: 'completion_request'.
 		fields at: 'corr_id' put: corrId.
-		fields at: 'request' put: bodyAlien.
+		fields at: 'request' put: ((js global at: 'JSON') parse: bodyText).
 		postToBus: fields
 	)
 	resolveClassPath: path <String> ^<ClassDeclarationMirror> = (
@@ -5249,7 +5256,7 @@ The Tester instance is captured for subsequent calls to get_test_results, run_fa
 		^'unknown'
 	)
 	toolResultMediaB64: b64 <String> mime: mime <String> name: name <String> ^<Alien> = (
-		(* Canonical {text, media: [{mimeType, dataBase64, name}]} JS object for
+		(* Canonical {text, media: [{mimeType, dataBase64, name}]} (a Map, as AIAccess's tool results are) for
 	   a single media attachment. The text field announces the attachment so
 	   the model has a textual reference; the provider's makeToolResult:
 	   may further augment it (e.g. Gemini appends 'Attached files: …'). *)
@@ -5257,23 +5264,23 @@ The Tester instance is captured for subsequent calls to get_test_results, run_fa
 		| result media part text |
 		text:: name isEmpty ifTrue: [ 'Attached file (' , mime , ')' ]
 			ifFalse: [ 'Attached: ' , name ].
-		part:: aiAccess JSON parse: '{}'.
+		part:: Map new.
 		part at: 'mimeType' put: mime.
 		part at: 'dataBase64' put: b64.
 		name isEmpty ifFalse: [ part at: 'name' put: name ].
-		media:: aiAccess JSON parse: '[]'.
-		media push: part.
-		result:: aiAccess JSON parse: '{}'.
+		media:: List new.
+		media add: part.
+		result:: Map new.
 		result at: 'text' put: text.
 		result at: 'media' put: media.
 		^result
 	)
 	toolResultText: text <String> ^<Alien> = (
-		(* Canonical {text, media: []} JS object for a text-only result. *)
+		(* Canonical {text, media: []} (a Map) for a text-only result. *)
 		
 		| result emptyMedia |
-		emptyMedia:: aiAccess JSON parse: '[]'.
-		result:: aiAccess JSON parse: '{}'.
+		emptyMedia:: List new.
+		result:: Map new.
 		result at: 'text' put: text.
 		result at: 'media' put: emptyMedia.
 		^result
@@ -5336,7 +5343,9 @@ Reply first - say what you have found so far and what you are about to do - and 
 			description: 'Ask the user to upload a file from their local filesystem. Opens an OS file picker; the user selects one file and the tool returns its contents. Text files (text/*, JSON, XML, source code, etc.) are decoded and returned as text. Binary files — images, PDFs, audio, and video — are returned as media attachments; provider support for each media type varies, and the tool result will note any attachment your model cannot see. Use this when you need the user to share a file you cannot otherwise read (e.g., a local source file outside the IDE namespace, a configuration file, a log, a screenshot, a PDF). The tool errors with "File selection canceled" if the user dismisses the picker.'
 			inputSchema: '{"type":"object","properties":{},"required":[]}'
 			handler: [:input |
-				pickFile then: (js once: [:file <Alien> | fileToToolResult: file ])
+				Promise when: pickFile
+					fulfilled: [:file | fileToToolResult: file ]
+					broken: [:why | Promise broken: why ]
 			]
 	)
 	validateChange: change ^<Object> = (

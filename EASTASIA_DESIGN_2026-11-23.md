@@ -2010,6 +2010,45 @@ activation or loop turn).
     gate's compiled replay of the IDE session shows a serial number
     missing; run the full gate, which takes over an hour, before a
     commit.
+- **Resumed (2026-12-10), in a tree of its own.** The native work goes
+  on in the main tree and runs its `target/release/eastasia`, so the
+  compiler is worked on only in the git worktree
+  `dev/web/eastasia-compiler`, branch `compiler`, cut from `main` at
+  `d818188`, with its own `target/`. Nothing of the compiler is edited,
+  built or committed in the main tree. The branch is merged into `main`
+  on Gilad's word, after the full checks pass on it; what the native
+  work needs fixed goes to `main` first and is merged into the branch.
+- **Thirty-sixth: a method that answers its receiver, at a megamorphic
+  site.** Json's send with no arguments at a site with more lineages
+  than cases.
+  - **What the profile showed.** Of Json's 2.11M helper calls, 2.10M
+    came from one site: megamorphic, the selector numbered, no
+    arguments, and every method found there one that answers its
+    receiver (`MethodKind::ReturnSelf`). The site's table knew three
+    kinds of entry, an ordinary method, a getter and a setter; for any
+    other the compiled code called the helper each time.
+  - **The code.** A fourth kind, `MEGA_ITSELF`, which
+    `Vm::jit_note_mega` enters for such a method. On a hit the compiled
+    lookup answers the receiver in line, whatever the arguments. No
+    frame and no serial number: the interpreter pushes none for these
+    methods and takes none.
+  - **Measured.** Json 756, 756, 754 before; 797, 796, 798 now. Its
+    helper calls 3.41M to about 20K. The rest of the suite within a
+    run's noise.
+  - **Control.** With the entry answering a constant in place of the
+    receiver, the Are We Fast Yet check still passes: the benchmarks
+    discard that answer. The kernel tests compiled (thresholds 30 and
+    5, waiting for the compiler) do not: all 620 lines differ from
+    Eurasia's, and agree on the real build.
+  - **Checked.** In the worktree: the nine native scripts, lint, 110
+    unit tests, the agreement gate with the compiler and the IDE
+    session, the collector script, the sixteen Are We Fast Yet results,
+    and the kernel tests and those results compiled under collector
+    stress.
+  - **Next:** CD's helper calls, as listed above. In the suite's
+    profile, also 1.1M calls at megamorphic sites with one argument
+    whose method is the identity native, and 126K at megamorphic sites
+    with no arguments and a selector not numbered.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

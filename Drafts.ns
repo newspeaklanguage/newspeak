@@ -1,0 +1,220 @@
+Newspeak3
+'Newspeak'
+class Drafts usingPlatform: platform = (
+	(* The IDE's drafts repository (git behind local undo: each Accept a commit), the same on every host: over the host's git service's drafts repository (platform host git drafts; HOST_GIT_SERVICE_DESIGN_2026-12-10.md, step 2), in the protocol the IDE's Accept hook (HopscotchWebIDE) and its history views (Browsing) use. What it answers is a Newspeak promise, but for cachedHistoryOf: and cachedMemberSourceAt:in:, which answer at once (nil until the promise their uncached forms answer has been fulfilled). *)
+	
+	|
+		private Promise = platform actors Promise.
+		private List = platform collections List.
+		private Map = platform collections Map.
+	|
+) (
+	public class Repository on: gitRepository = (
+		(* gitRepository, a repository of the host's git service, as the IDE's drafts. The paths in it are the IDE's: '<Class>/header.ns', '<Class>/method.<name>.ns' and so on, under a platform's 'platform/<P>/' for a platform's module. *)
+		
+		|
+			private git = gitRepository.
+			private ready
+			private head
+			private historyCache <Map[String, List[Map]]> ::= Map new.
+			private sourceCache <Map[String, String]> ::= Map new.
+		|
+	) (
+		after: block <[Promise]> ^<Promise> = (
+			(* block's promise, once the repository is initialized. *)
+			
+			^when: ensureReady do: [:x | block value ]
+		)
+		all: paths <List[String]> in: files <Map[String, String]> ^<Boolean> = (
+			paths do: [:p | (files includesKey: p) ifFalse: [ ^false ] ].
+			^true
+		)
+		public cachedHistoryOf: path <String> ^<List[Map] | UndefinedObject> = (
+			(* What historyOf: path answered last, at once; nil if it has not been asked for since the last commit (or invalidateHistoryCache). *)
+			
+			^historyCache at: path ifAbsent: [ nil ]
+		)
+		public cachedMemberSourceAt: path <String> in: sha <String> ^<String | UndefinedObject> = (
+			(* What memberSourceAt: path in: sha answered, at once; nil if it has not been asked for. *)
+			
+			^sourceCache at: (sourceKey: path at: sha) ifAbsent: [ nil ]
+		)
+		public commit: message <String> ^<Promise[String]> = (
+			(* Commit what is staged (even nothing), as IDE Drafts; the new commit's SHA. *)
+			
+			^after: [
+					when: (git commit: message
+							author: 'IDE Drafts'
+							email: 'drafts@newspeak.local')
+						do: [:sha |
+							head:: nil.
+							invalidateHistoryCache.
+							sha
+						]
+				]
+		)
+		contentsOf: paths <List[String]> from: i <Integer> at: sha <String> differFrom: files <Map[String, String]> ^<Promise[Boolean]> = (
+			(* Whether any of paths, from the i-th on, has other contents at sha than in files: one at a time, stopping at the first that differs. *)
+			
+			i > paths size ifTrue: [ ^Promise fulfilled: false ].
+			^when: (git readFile: (paths at: i) at: sha)
+				do: [:text |
+					text = (files at: (paths at: i)) ifTrue: [
+							contentsOf: paths from: i + 1 at: sha differFrom: files
+						]
+						ifFalse: [ true ]
+				]
+		)
+		diffOf: changes <List[Array]> ^<Map[String, List[String]]> = (
+			(* The git service's changes ({path. kind} each) as the Accept hook reads them: a List of paths for each of 'added', 'modified' and 'removed'. *)
+			
+			| diff = Map new. |
+			{'added'. 'modified'. 'removed'. } do: [:k | diff at: k put: List new ].
+			changes do: [:c | (diff at: (c at: 2)) add: (c at: 1) ].
+			^diff
+		)
+		directoryOf: prefix <String> ^<String> = (
+			(* prefix ('Foo/' or 'Foo') as the git service takes a directory: without the trailing slash. *)
+			
+			^(prefix endsWith: '/') ifTrue: [ prefix copyFrom: 1 to: prefix size - 1 ]
+				ifFalse: [ prefix ]
+		)
+		public divergesFromHEAD: prefix <String> newFiles: files <Map[String, String]> ^<Promise[Boolean]> = (
+			(* Whether HEAD's tree under prefix differs from files, in its paths or their contents (true if there is no HEAD yet and files is not empty). Read-only: neither the working tree nor what is staged changes. *)
+			
+			^after: [
+					when: headListing
+						do: [:listing |
+							| sha = listing at: 1. under = List new. |
+							sha isNil ifTrue: [ files isEmpty not ]
+								ifFalse: [
+									(listing at: 2) do: [:p |
+											(p startsWith: (directoryOf: prefix) , '/') ifTrue: [ under add: p ]
+										].
+									(under size = files size and: [ all: under in: files ]) ifTrue: [
+											contentsOf: under from: 1 at: sha differFrom: files
+										]
+										ifFalse: [ true ]
+								]
+						]
+				]
+		)
+		ensureReady ^<Promise> = (
+			(* Initialize the repository the first time it is used (again, if that failed). *)
+			
+			ready isNil ifTrue: [
+					ready:: Promise when: git isInitialized
+						fulfilled: [:yes | yes ifTrue: [ nil ] ifFalse: [ git init ] ]
+						broken: [:why |
+							ready:: nil.
+							Promise broken: why
+						]
+				].
+			^ready
+		)
+		public hasSubtree: subdir <String> ^<Promise[Boolean]> = (
+			(* Whether the working tree has anything under subdir. *)
+			
+			^after: [
+					when: (git filesUnder: (directoryOf: subdir))
+						do: [:paths | paths isEmpty not ]
+				]
+		)
+		headListing ^<Promise[Array]> = (
+			(* HEAD's SHA and its files, {nil. an empty List} before the first commit; kept until the next commit. *)
+			
+			head isNil ifFalse: [ ^Promise fulfilled: head ].
+			^when: (git resolveRef: 'HEAD')
+				do: [:sha |
+					sha isNil ifTrue: [ head:: {nil. List new. } ]
+						ifFalse: [ when: (git filesAt: sha) do: [:paths | head:: {sha. paths. } ] ]
+				]
+		)
+		public historyOf: path <String> ^<Promise[List[Map]]> = (
+			(* The commits that touched the file path, newest first (none before the first commit), as the git service's log entries (oid, author, email, timestamp, parents, message); cachedHistoryOf: path answers it from then on. *)
+			
+			^after: [
+					when: (git resolveRef: 'HEAD')
+						do: [:sha |
+							sha isNil ifTrue: [ List new ]
+								ifFalse: [
+									when: (git logOf: path)
+										do: [:entries | historyCache at: path put: entries ]
+								]
+						]
+				]
+		)
+		inOrder: items <List> do: block <[:Object | Promise]> ^<Promise> = (
+			(* block's promise for each of items, each started once the one before it is fulfilled. *)
+			
+			| chain |
+			chain:: Promise fulfilled: nil.
+			items do: [:x | chain:: when: chain do: [:r | block value: x ] ].
+			^chain
+		)
+		public invalidateHistoryCache = (
+			(* Forget the histories: the history views read them again. (A file's contents at a commit never change, so those are kept.) *)
+			
+			historyCache:: Map new
+		)
+		public isReadyForHistory ^<Boolean> = (
+			^true
+		)
+		public memberSourceAt: path <String> in: sha <String> ^<Promise[String]> = (
+			(* The file path as it was at the commit sha (empty if it was not there); cachedMemberSourceAt: path in: sha answers it from then on. *)
+			
+			^after: [
+					when: (git readFile: path at: sha)
+						do: [:text |
+							| source = text isNil ifTrue: [ '' ] ifFalse: [ text ]. |
+							sourceCache at: (sourceKey: path at: sha) put: source.
+							source
+						]
+				]
+		)
+		public name ^<Symbol> = (
+			^#drafts
+		)
+		sourceKey: path <String> at: sha <String> ^<String> = (
+			^sha , ':' , path
+		)
+		public stageSubtreeReplacements: prefixes <Array[String]> newFiles: files <Map[String, String]> ^<Promise[Map[String, List[String]]]> = (
+			(* Make the working tree under each of prefixes exactly files (written, and those not among them removed), stage that, and answer what changed against HEAD: a Map of added, modified and removed paths (a file written again unchanged is none of them). *)
+			
+			| directories = List new. removals = List new. written = List new. |
+			prefixes do: [:p | directories add: (directoryOf: p) ].
+			files keysAndValuesDo: [:f :contents | written add: f ].
+			^after: [
+					when: (inOrder: directories
+							do: [:d |
+								when: (git filesUnder: d)
+									do: [:present |
+										present do: [:f | (files includesKey: f) ifFalse: [ removals add: f ] ]
+									]
+							])
+						do: [:x1 |
+							when: (inOrder: removals do: [:f | git removeFile: f ])
+								do: [:x2 |
+									when: (inOrder: written
+											do: [:f | git writeFile: f contents: (files at: f) ])
+										do: [:x3 |
+											when: (git add: written)
+												do: [:x4 |
+													when: (git remove: removals)
+														do: [:x5 |
+															when: (git changesUnder: directories)
+																do: [:changes | diffOf: changes ]
+														]
+												]
+										]
+								]
+						]
+				]
+		)
+		when: promise <Promise> do: block <[:Object | Object]> ^<Promise> = (
+			(* What block makes of what promise is fulfilled with; broken as promise is (a reason that is a String cannot be signalled, so Promise when:fulfilled: alone cannot pass it on). *)
+			
+			^Promise when: promise fulfilled: block broken: [:why | Promise broken: why ]
+		)
+	) : ()
+) : ()

@@ -14,8 +14,8 @@ class NativeHost usingPlatform: p = (
 		private zipClass ::= nil.
 	|
 ) (
-	lazy public draftsRepository = (* The IDE's drafts repository: a real git repository in newspeak-ide-drafts in the current working directory (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1: the drafts repository defaults to the current working directory; a directory of its own there, so that a repository the user works in is never written to). *) DraftsRepo on: (gitRepositoryAt: fileManagerCurrentDirectory , '/newspeak-ide-drafts').
 	lazy public fetcher = (* The host's fetcher (Fetcher): URLs from the network, and what a document reads from its server from local folders instead. *) Fetcher new.
+	lazy public git = (* The git service, as every host gives it (platform host git, HOST_GIT_SERVICE_DESIGN_2026-12-10.md): real git natively (GitService). *) GitService new.
 	lazy private global = (* A host object: lazy, so that it is looked up at run time, not at genesis. *) js global.
 	lazy private settingsStore = (* Every consumer's settings, by full name (prefix , key): objects in the image, kept by saving it; there is no other store natively. *) Map new.
 	lazy public zip = (* The zip service, as every host gives it (platform host zip): the Zip module, which the platform gives this host (zipModule:), with Foundation's raw DEFLATE (Compression), which nothing else sees. *) makeZip.
@@ -48,181 +48,6 @@ class NativeHost usingPlatform: p = (
 							ifFalse: [ 'Damaged compressed data: Foundation could not decompress it' ])
 				].
 			^result asByteArray
-		)
-	) : ()
-	public class DraftsRepo on: repository <GitRepository> = (
-		(* The IDE's drafts repository (git behind local undo: each Accept a commit) in a real git repository, with the part of VCSIsomorphicGitBackendProvider's DraftsRepo protocol that records Accepts (divergesFromHEAD:newFiles:, hasSubtree:, stageSubtreeReplacements:newFiles:, commit:), answering Newspeak promises where that answers JavaScript ones. Its working tree is kept equal to HEAD (what is staged is committed), so it compares with the working tree rather than reading HEAD's blobs. And the part Browsing's history views read (cachedHistoryOf:, cachedMemberSourceAt:in:, historyOf:, memberSourceAt:in:, isReadyForHistory, invalidateHistoryCache, name), answering at once. Not yet: history (the whole log), readBlobAt:in:, snapshotAt:, recordSnapshot:, which nothing in the IDE uses on drafts. *)
-		
-		|
-			private repo <GitRepository> = repository.
-			private initialized <Boolean> ::= false.
-		|
-	) (
-		public cachedHistoryOf: path <String> ^<List[Map]> = (
-			(* The commits that touched the file path, newest first, each as isomorphic-git's log entry is shaped (oid; commit message; commit author timestamp, in seconds), so that Browsing's history views read them alike. Git answers at once, so this is never a miss (nil): the views' asynchronous fallback (historyOf:) is not needed natively. *)
-			
-			| entries |
-			ensureInitialized.
-			entries:: List new.
-			hasHEAD ifFalse: [ ^entries ].
-			(split: (repo git: {'log'. '--format=%H%x1f%at%x1f%B%x1e'. '--'. path. })
-				on: (String fromRunes: {30. })) do: [:record |
-					| fields entry commit author |
-					fields:: split: (withoutLeadingLineEnd: record)
-						on: (String fromRunes: {31. }).
-					fields size = 3 ifTrue: [
-							entry:: Map new.
-							entry at: 'oid' put: (fields at: 1).
-							commit:: Map new.
-							commit at: 'message' put: (withoutLineEnd: (fields at: 3)).
-							author:: Map new.
-							author at: 'timestamp' put: (integerFrom: (fields at: 2)).
-							commit at: 'author' put: author.
-							entry at: 'commit' put: commit.
-							entries add: entry
-						]
-				].
-			^entries
-		)
-		public cachedMemberSourceAt: path <String> in: sha <String> ^<String> = (
-			(* The file path as it was at the commit sha (empty if it was not there): at once, as cachedHistoryOf:. *)
-			
-			| outcome |
-			ensureInitialized.
-			outcome:: repo run: {'show'. sha , ':' , path. }.
-			0 = (outcome at: 1) ifFalse: [ ^'' ].
-			^outcome at: 2
-		)
-		public commit: message <String> ^<Promise[String]> = (
-			(* Commit what is staged (even nothing, as isomorphic-git does), as IDE Drafts; the new commit's SHA. *)
-			
-			ensureInitialized.
-			repo git: {'-c'. 'user.name=IDE Drafts'. '-c'. 'user.email=drafts@newspeak.local'. 'commit'. '-q'. '--allow-empty'. '--allow-empty-message'. '-m'. message. }.
-			^Promise fulfilled: (withoutLineEnd: (repo git: {'rev-parse'. 'HEAD'. }))
-		)
-		diffOf: prefixes <Array[String]> ^<Map[String, List[String]]> = (
-			(* What is staged under prefixes, against HEAD (against nothing, before the first commit): added, modified and removed paths. Read line by line, unquoted (paths here have no line breaks): output with NULs (-z) does not survive the trip to a String. *)
-			
-			| diff tab |
-			diff:: Map new.
-			diff at: 'added' put: List new.
-			diff at: 'modified' put: List new.
-			diff at: 'removed' put: List new.
-			tab:: String fromRunes: {9. }.
-			(split: (repo git: {'-c'. 'core.quotePath=false'. 'diff'. '--cached'. '--name-status'. '--no-renames'. '--'. } , prefixes)
-				on: (String fromRunes: {10. })) do: [:line |
-					| t status path |
-					t:: line indexOf: tab.
-					t > 0 ifTrue: [
-							status:: line copyFrom: 1 to: t - 1.
-							path:: line copyFrom: t + 1 to: line size.
-							status = 'A' ifTrue: [ (diff at: 'added') add: path ].
-							status = 'M' ifTrue: [ (diff at: 'modified') add: path ].
-							status = 'D' ifTrue: [ (diff at: 'removed') add: path ]
-						]
-				].
-			^diff
-		)
-		public divergesFromHEAD: prefix <String> newFiles: files <Map[String, String]> ^<Promise[Boolean]> = (
-			(* Whether HEAD's tree under prefix differs from files, in its paths or contents (true if there is no HEAD yet and files is not empty). Read-only. *)
-			
-			| present |
-			ensureInitialized.
-			hasHEAD ifFalse: [ ^Promise fulfilled: files isEmpty not ].
-			(repo git: {'status'. '--porcelain'. '--'. prefix. }) isEmpty ifFalse: [
-					^Promise fulfilled: true
-				].
-			present:: repo filesUnder: prefix.
-			present size = files size ifFalse: [ ^Promise fulfilled: true ].
-			present do: [:f |
-					(files at: f ifAbsent: [ ^Promise fulfilled: true ]) = (repo readFile: f) ifFalse: [
-							^Promise fulfilled: true
-						]
-				].
-			^Promise fulfilled: false
-		)
-		ensureInitialized = (
-			initialized ifTrue: [ ^self ].
-			repo initialize.
-			initialized:: true
-		)
-		hasHEAD ^<Boolean> = (
-			^repo succeeds: {'rev-parse'. '--verify'. '-q'. 'HEAD'. }
-		)
-		public hasSubtree: subdir <String> ^<Promise[Boolean]> = (
-			(* Whether the working tree has anything under subdir. *)
-			
-			ensureInitialized.
-			^Promise fulfilled: (repo filesUnder: subdir) isEmpty not
-		)
-		public historyOf: path <String> ^<Promise[List[Map]]> = (
-			^Promise fulfilled: (cachedHistoryOf: path)
-		)
-		integerFrom: digits <String> ^<Integer> = (
-			(* The decimal digits as an Integer (the kernels do not agree on String>>asInteger). *)
-			
-			| n |
-			n:: 0.
-			1 to: digits size
-				do: [:i |
-					| b = digits at: i. |
-					(b >= 48 and: [ b <= 57 ]) ifTrue: [ n:: n * 10 + (b - 48) ]
-				].
-			^n
-		)
-		public invalidateHistoryCache = (
-			(* Nothing is cached: each history is read from git when it is asked for. *)
-			
-		)
-		public isReadyForHistory ^<Boolean> = (
-			^true
-		)
-		public memberSourceAt: path <String> in: sha <String> ^<Promise[String]> = (
-			^Promise fulfilled: (cachedMemberSourceAt: path in: sha)
-		)
-		public name ^<Symbol> = (
-			(* As isomorphic-git's DraftsRepo's. *)
-			
-			^#drafts
-		)
-		split: s <String> on: separator <String> ^<List[String]> = (
-			| result start end |
-			result:: List new.
-			start:: 1.
-			[
-				end:: s indexOf: separator startingAt: start.
-				end = 0
-			] whileFalse: [
-					result add: (s copyFrom: start to: end - 1).
-					start:: end + 1
-				].
-			start <= s size ifTrue: [ result add: (s copyFrom: start to: s size) ].
-			^result
-		)
-		public stageSubtreeReplacements: prefixes <Array[String]> newFiles: files <Map[String, String]> ^<Promise[Map[String, List[String]]]> = (
-			(* Make the working tree under each of prefixes exactly files (written, and those not among them removed), stage it, and answer what changed against HEAD: a Map of added, modified and removed paths (content-identical rewrites do not appear). *)
-			
-			ensureInitialized.
-			prefixes do: [:prefix |
-					(repo filesUnder: prefix) do: [:f |
-							(files includesKey: f) ifFalse: [ repo removeFile: f ]
-						]
-				].
-			files keysAndValuesDo: [:f :contents | repo writeFile: f contents: contents ].
-			repo git: {'add'. '-A'. '--'. } , prefixes.
-			^Promise fulfilled: (diffOf: prefixes)
-		)
-		withoutLeadingLineEnd: s <String> ^<String> = (
-			^(s startsWith: (String fromRunes: {10. })) ifTrue: [
-					s copyFrom: 2 to: s size
-				]
-				ifFalse: [ s ]
-		)
-		withoutLineEnd: s <String> ^<String> = (
-			^(s endsWith: (String fromRunes: {10. })) ifTrue: [
-					s copyFrom: 1 to: s size - 1
-				]
-				ifFalse: [ s ]
 		)
 	) : ()
 	public class Fetcher new = (
@@ -397,10 +222,10 @@ class NativeHost usingPlatform: p = (
 			^(global at: 'NSFileManager') defaultManager
 		)
 		public filesUnder: relative <String> ^<List[String]> = (
-			(* The files (not directories) under the directory relative, by their paths relative to the repository, outside .git; empty if there is no such directory. *)
+			(* The files (not directories) under the directory relative (the whole working tree for ''), by their paths relative to the repository, outside .git; empty if there is no such directory. *)
 			
 			| base subpaths result |
-			base:: absolute: relative.
+			base:: relative isEmpty ifTrue: [ path ] ifFalse: [ absolute: relative ].
 			result:: List new.
 			subpaths:: fileManager subpathsAtPath: base.
 			subpaths isNil ifTrue: [ ^result ].
@@ -408,8 +233,11 @@ class NativeHost usingPlatform: p = (
 				do: [:i |
 					| sub full |
 					sub:: subpaths objectAtIndex: i.
-					full:: (relative endsWith: '/') ifTrue: [ relative , sub ]
-						ifFalse: [ relative , '/' , sub ].
+					full:: relative isEmpty ifTrue: [ sub ]
+						ifFalse: [
+							(relative endsWith: '/') ifTrue: [ relative , sub ]
+								ifFalse: [ relative , '/' , sub ]
+						].
 					((sub startsWith: '.git') or: [ isDirectory: full ]) ifFalse: [
 							result add: full
 						]
@@ -426,6 +254,14 @@ class NativeHost usingPlatform: p = (
 				].
 			^outcome at: 2
 		)
+		gitEnvironment = (
+			(* The process's environment, with git told never to ask at a terminal: credentials are only what a call passes (HOST_GIT_SERVICE_DESIGN_2026-12-10.md). *)
+			
+			| env |
+			env:: (global at: 'NSMutableDictionary') dictionaryWithDictionary: (global at: 'NSProcessInfo') processInfo environment.
+			env setObject: '0' forKey: 'GIT_TERMINAL_PROMPT'.
+			^env
+		)
 		public initialize = (
 			(* Make the directory, with any it is in, and a repository in it if there is none. *)
 			
@@ -434,6 +270,14 @@ class NativeHost usingPlatform: p = (
 				attributes: nil
 				error: nil.
 			(exists: '.git') ifFalse: [ git: {'init'. '-q'. '-b'. 'main'. } ]
+		)
+		public initializeDirectory = (
+			(* Make the directory, with any it is in, without a repository in it (for a clone). *)
+			
+			fileManager createDirectoryAtPath: path
+				withIntermediateDirectories: true
+				attributes: nil
+				error: nil
 		)
 		isDirectory: relative <String> ^<Boolean> = (
 			| flag |
@@ -453,6 +297,11 @@ class NativeHost usingPlatform: p = (
 			data isNil ifTrue: [ ^nil ].
 			^(global at: 'NSString') alloc initWithData: data encoding: 4
 		)
+		public removeDirectory = (
+			(* Remove the directory and everything in it, the repository with it. *)
+			
+			fileManager removeItemAtPath: path error: nil
+		)
 		public removeFile: relative <String> = (
 			fileManager removeItemAtPath: (absolute: relative) error: nil
 		)
@@ -466,6 +315,7 @@ class NativeHost usingPlatform: p = (
 			arguments do: [:a | args addObject: a ].
 			task setArguments: args.
 			task setCurrentDirectoryPath: path.
+			task setEnvironment: gitEnvironment.
 			out:: (global at: 'NSPipe') pipe.
 			err:: (global at: 'NSPipe') pipe.
 			task setStandardOutput: out.
@@ -475,6 +325,32 @@ class NativeHost usingPlatform: p = (
 			errors:: textOf: err fileHandleForReading readDataToEndOfFile.
 			task waitUntilExit.
 			^{task terminationStatus. output. errors. }
+		)
+		public runLater: arguments <Array[String]> ^<Promise[{Integer. String. String}]> = (
+			(* Run git as run: does, without waiting for it: a promise of its status, output and error output, settled when it exits (checked every 50 ms), so that a long one (a clone, a push) does not hold up the application. Its output should be small (-q), since it is read once git has exited. *)
+			
+			| task args out err resolver |
+			resolver:: Resolver new.
+			task:: (global at: 'NSTask') new.
+			task setLaunchPath: '/usr/bin/git'.
+			args:: (global at: 'NSMutableArray') array.
+			arguments do: [:a | args addObject: a ].
+			task setArguments: args.
+			task setCurrentDirectoryPath: path.
+			task setEnvironment: gitEnvironment.
+			out:: (global at: 'NSPipe') pipe.
+			err:: (global at: 'NSPipe') pipe.
+			task setStandardOutput: out.
+			task setStandardError: err.
+			task launch.
+			thePlatform actors Timer every: 50
+				do: [:timer |
+					task isRunning ifFalse: [
+							timer cancel.
+							resolver fulfill: {task terminationStatus. textOf: out fileHandleForReading readDataToEndOfFile. textOf: err fileHandleForReading readDataToEndOfFile. }
+						]
+				].
+			^resolver promise
 		)
 		public succeeds: arguments <Array[String]> ^<Boolean> = (
 			(* Whether git with arguments succeeds (exits with status 0). *)
@@ -498,6 +374,292 @@ class NativeHost usingPlatform: p = (
 				error: nil.
 			((dataOf: s) writeToFile: full atomically: true) ifFalse: [
 					Error signal: 'Could not write ' , relative
+				]
+		)
+	) : ()
+	public class GitService new = (
+		(* The host's git service natively (HOST_GIT_SERVICE_DESIGN_2026-12-10.md): repositories run by real git (/usr/bin/git), each a HostGitRepository. The drafts repository and the IDE's own repositories are in the directory the IDE starts in (newspeak-ide-drafts, newspeak-repositories/<name>); a repository can also be an existing checkout (repositoryAt:). *)
+		
+	) (
+		public drafts ^<HostGitRepository> = (
+			^HostGitRepository on: (gitRepositoryAt: fileManagerCurrentDirectory , '/newspeak-ide-drafts')
+				owned: true
+		)
+		public opensCheckouts ^<Boolean> = (
+			(* Whether repositoryAt: opens an existing checkout, by its path: natively, yes. *)
+			
+			^true
+		)
+		public repositoryAt: dir <String> ^<HostGitRepository> = (
+			(* An existing checkout in dir: the IDE works in it, but never removes it (removeAll). *)
+			
+			^HostGitRepository on: (gitRepositoryAt: dir) owned: false
+		)
+		public repositoryNamed: name <String> ^<HostGitRepository> = (
+			(* A repository of the IDE's own, in newspeak-repositories/name. *)
+			
+			((name includesSubstring: '/') or: [
+					name isEmpty or: [ name startsWith: '.' ]
+				]) ifTrue: [ Error signal: 'Not a repository name: ' , name ].
+			^HostGitRepository on: (gitRepositoryAt: fileManagerCurrentDirectory , '/newspeak-repositories/' , name)
+				owned: true
+		)
+	) : ()
+	public class HostGitRepository on: r <GitRepository> owned: o <Boolean> = (
+		(* A repository of the host's git service natively, with the protocol every host's has (HOST_GIT_SERVICE_DESIGN_2026-12-10.md): its working tree, its state, staging and commit, history, and its remote, in Newspeak values, each answering a promise (settled at once, but for the network's operations, which run without holding up the application). Credentials are only the token a call passes, given to git for that command as an HTTP header and never written to the repository's configuration; git asks nothing at a terminal and uses no credential helper. *)
+		
+		|
+			private repo <GitRepository> = r.
+			private owned <Boolean> = o.
+		|
+	) (
+		public add: paths <List[String]> ^<Promise> = (
+			^settle: [
+					paths isEmpty ifFalse: [ repo git: {'add'. '-A'. '--'. } , paths asArray ].
+					nil
+				]
+		)
+		authArguments: token <String | UndefinedObject> ^<Array[String]> = (
+			(* git's -c arguments for a network command: no credential helper, and the token, if any, as GitHub and others take one over HTTPS. *)
+			
+			| basic |
+			token isNil ifTrue: [ ^{'-c'. 'credential.helper='. } ].
+			basic:: ((global at: 'NSData') dataWithBytes: 'x-access-token:' , token
+				length: ('x-access-token:' , token) size) base64EncodedStringWithOptions: 0.
+			^{'-c'. 'credential.helper='. '-c'. 'http.extraHeader=Authorization: Basic ' , basic. }
+		)
+		public changesUnder: paths <List[String]> ^<Promise[List]> = (
+			(* What changed in the working tree under paths against HEAD: {path. 'added' | 'modified' | 'removed'} each, untracked files added; everything there added when there is no HEAD; none under no paths (git diff with no paths would compare the whole tree). *)
+			
+			paths isEmpty ifTrue: [ ^Promise fulfilled: List new ].
+			^settle: [
+					| out diffLines |
+					out:: List new.
+					(repo succeeds: {'rev-parse'. '--verify'. '--quiet'. 'HEAD'. }) ifTrue: [
+							diffLines:: lines: (repo git: {'-c'. 'core.quotePath=false'. 'diff'. 'HEAD'. '--name-status'. '--no-renames'. '--'. } , paths asArray).
+							diffLines do: [:line |
+									| kind = line at: 1. p = line copyFrom: 3 to: line size. |
+									65 = kind ifTrue: [ out add: {p. 'added'. } ].
+									77 = kind ifTrue: [ out add: {p. 'modified'. } ].
+									68 = kind ifTrue: [ out add: {p. 'removed'. } ]
+								].
+							(lines: (repo git: {'-c'. 'core.quotePath=false'. 'ls-files'. '--others'. '--exclude-standard'. '--'. } , paths asArray)) do: [:p |
+									out add: {p. 'added'. }
+								]
+						]
+						ifFalse: [
+							paths do: [:dir |
+									(repo filesUnder: dir) do: [:p | out add: {p. 'added'. } ]
+								]
+						].
+					out
+				]
+		)
+		public checkout: ref <String> ^<Promise> = (
+			^settle: [
+					repo git: {'checkout'. '-q'. '-f'. ref. }.
+					nil
+				]
+		)
+		public clone: url <String> branch: branch <String | UndefinedObject> depth: depth <Integer | UndefinedObject> token: token <String | UndefinedObject> ^<Promise> = (
+			(* Clone url into this repository's directory, which must be empty: the branch only, to depth commits when depth is given. *)
+			
+			| args |
+			[ repo initializeDirectory ] on: Error
+				do: [:e | ^Promise broken: (messageOf: e) ].
+			args:: (authArguments: token) , {'clone'. '-q'. '--single-branch'. }.
+			branch isNil ifFalse: [ args:: args , {'--branch'. branch. } ].
+			depth isNil ifFalse: [ args:: args , {'--depth'. depth printString. } ].
+			^network: args , {url. '.'. } doing: 'clone ' , url
+		)
+		public commit: message <String> author: name <String> email: email <String> ^<Promise[String]> = (
+			^settle: [
+					repo git: {'-c'. 'user.name=' , name. '-c'. 'user.email=' , email. 'commit'. '-q'. '--allow-empty'. '--allow-empty-message'. '-m'. message. }.
+					trimmed: (repo git: {'rev-parse'. 'HEAD'. })
+				]
+		)
+		entryFrom: record <String> = (
+			(* A log entry of git log's record (fields separated by 1F): oid, author, email, timestamp (seconds), parents, message. *)
+			
+			| fields entry parents |
+			fields:: split: record on: 16r1F.
+			entry:: Map new.
+			entry at: 'oid' put: (fields at: 1).
+			entry at: 'author' put: (fields at: 2).
+			entry at: 'email' put: (fields at: 3).
+			entry at: 'timestamp' put: (Integer parse: (fields at: 4)).
+			parents:: List new.
+			(split: (fields at: 5) on: 32) do: [:p |
+					p isEmpty ifFalse: [ parents add: p ]
+				].
+			entry at: 'parents' put: parents.
+			entry at: 'message'
+				put: (fields size >= 6 ifTrue: [ fields at: 6 ] ifFalse: [ '' ]).
+			^entry
+		)
+		public fetch: url <String> branch: branch <String> token: token <String | UndefinedObject> ^<Promise> = (
+			(* Fetch branch from url into refs/remotes/origin/branch. *)
+			
+			^network: (authArguments: token) , {'fetch'. '-q'. url. '+refs/heads/' , branch , ':refs/remotes/origin/' , branch. }
+				doing: 'fetch ' , url
+		)
+		public filesAt: sha <String> ^<Promise[List]> = (
+			^settle: [
+					lines: (repo git: {'-c'. 'core.quotePath=false'. 'ls-tree'. '-r'. '--name-only'. sha. })
+				]
+		)
+		public filesUnder: dir <String> ^<Promise[List]> = (
+			^settle: [ repo filesUnder: dir ]
+		)
+		public init ^<Promise> = (
+			^settle: [
+					repo initialize.
+					nil
+				]
+		)
+		public isEmpty: dir <String> ^<Promise[Boolean]> = (
+			^settle: [ (repo filesUnder: dir) isEmpty ]
+		)
+		public isInitialized ^<Promise[Boolean]> = (
+			^settle: [ repo exists: '.git' ]
+		)
+		lines: text <String> ^<List[String]> = (
+			| out = List new. |
+			(split: text on: 10) do: [:l | l isEmpty ifFalse: [ out add: l ] ].
+			^out
+		)
+		public log ^<Promise[List]> = (
+			^logWith: {}
+		)
+		public logFrom: ref <String> depth: n <Integer> ^<Promise[List]> = (
+			^settle: [
+					(repo succeeds: {'rev-parse'. '--verify'. '--quiet'. ref. }) ifTrue: [
+							lines: (repo git: {'log'. '--format=%H'. '-n'. n printString. ref. })
+						]
+						ifFalse: [ List new ]
+				]
+		)
+		public logOf: path <String> ^<Promise[List]> = (
+			^logWith: {'--'. path. }
+		)
+		logWith: tail <Array> ^<Promise[List]> = (
+			(* The log, newest first: none before the first commit. *)
+			
+			^settle: [
+					| out = List new. |
+					(repo succeeds: {'rev-parse'. '--verify'. '--quiet'. 'HEAD'. }) ifTrue: [
+							(split: (repo git: {'log'. '--format=%H%x1f%an%x1f%ae%x1f%at%x1f%P%x1f%B%x1e'. } , tail)
+								on: 16r1E) do: [:record |
+									| r = trimmedStart: record. |
+									r isEmpty ifFalse: [ out add: (entryFrom: r) ]
+								]
+						].
+					out
+				]
+		)
+		messageOf: e = (
+			^e messageText isNil ifTrue: [ e printString ] ifFalse: [ e messageText ]
+		)
+		network: args <Array[String]> doing: what <String> ^<Promise> = (
+			(* Run a network command without holding up the application: broken with what git said when it fails. *)
+			
+			^Promise when: (repo runLater: args)
+				fulfilled: [:outcome |
+					0 = (outcome at: 1) ifTrue: [ nil ]
+						ifFalse: [
+							Promise broken: 'git ' , what , ' failed: ' , (trimmed: (outcome at: 3))
+						]
+				]
+				broken: [:why | Promise broken: why ]
+		)
+		public push: url <String> branch: branch <String> force: force <Boolean> token: token <String | UndefinedObject> ^<Promise> = (
+			| args |
+			args:: (authArguments: token) , {'push'. '-q'. }.
+			force ifTrue: [ args:: args , {'--force'. } ].
+			^network: args , {url. 'refs/heads/' , branch , ':refs/heads/' , branch. }
+				doing: 'push to ' , url
+		)
+		public readFile: path <String> ^<Promise[String | UndefinedObject]> = (
+			^settle: [ repo readFile: path ]
+		)
+		public readFile: path <String> at: sha <String> ^<Promise[String | UndefinedObject]> = (
+			^settle: [
+					| outcome |
+					outcome:: repo run: {'show'. sha , ':' , path. }.
+					0 = (outcome at: 1) ifTrue: [ outcome at: 2 ] ifFalse: [ nil ]
+				]
+		)
+		public remove: paths <List[String]> ^<Promise> = (
+			^settle: [
+					paths isEmpty ifFalse: [
+							repo git: {'rm'. '-q'. '--cached'. '--ignore-unmatch'. '-r'. '--'. } , paths asArray
+						].
+					nil
+				]
+		)
+		public removeAll ^<Promise> = (
+			(* Remove the whole repository, as the web's wipe does: only one of the IDE's own (drafts, repositoryNamed:), never a checkout it was pointed at. *)
+			
+			owned ifFalse: [
+					^Promise broken: 'Not removed: ' , repo path , ' is a checkout the IDE was pointed at, not one of its own'
+				].
+			^settle: [
+					repo removeDirectory.
+					nil
+				]
+		)
+		public removeFile: path <String> ^<Promise> = (
+			^settle: [
+					repo removeFile: path.
+					nil
+				]
+		)
+		public resolveRef: ref <String> ^<Promise[String | UndefinedObject]> = (
+			^settle: [
+					| outcome |
+					outcome:: repo run: {'rev-parse'. '--verify'. '--quiet'. ref , '^{commit}'. }.
+					0 = (outcome at: 1) ifTrue: [ trimmed: (outcome at: 2) ] ifFalse: [ nil ]
+				]
+		)
+		settle: block ^<Promise> = (
+			(* A promise of what block answers, broken with the message of what it signals. *)
+			
+			^[ Promise fulfilled: block value ] on: Error
+				do: [:e | Promise broken: (messageOf: e) ]
+		)
+		split: s <String> on: byte <Integer> ^<List[String]> = (
+			| out = List new. start ::= 1. |
+			1 to: s size
+				do: [:i |
+					byte = (s at: i) ifTrue: [
+							out add: (s copyFrom: start to: i - 1).
+							start:: i + 1
+						]
+				].
+			out add: (s copyFrom: start to: s size).
+			^out
+		)
+		trimmed: s <String> ^<String> = (
+			| a ::= 1. b ::= s size. |
+			[ a <= b and: [ (s at: a) <= 32 ] ] whileTrue: [ a:: a + 1 ].
+			[ b >= a and: [ (s at: b) <= 32 ] ] whileTrue: [ b:: b - 1 ].
+			^s copyFrom: a to: b
+		)
+		trimmedStart: s <String> ^<String> = (
+			| a ::= 1. |
+			[ a <= s size and: [ (s at: a) <= 32 ] ] whileTrue: [ a:: a + 1 ].
+			^s copyFrom: a to: s size
+		)
+		public writeFile: path <String> contents: text <String> ^<Promise> = (
+			^settle: [
+					repo writeFile: path contents: text.
+					nil
+				]
+		)
+		public writeRef: ref <String> to: sha <String> ^<Promise> = (
+			^settle: [
+					repo git: {'update-ref'. ref. sha. }.
+					nil
 				]
 		)
 	) : ()

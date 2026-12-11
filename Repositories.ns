@@ -2,8 +2,8 @@ Newspeak3
 'Newspeak'
 class Repositories usingPlatform: platform ide: webIde = (
 	(* User-visible git repositories scoped by Namespace. Companion to
- DraftsRepo (which is hidden and single-purpose, powering the per-
- member history UI); this module exposes named user-managed
+ the drafts repository (Drafts: hidden and single-purpose, powering the
+ per-member history UI); this module exposes named user-managed
  repositories the user explicitly registers, clones, browses, and
  (eventually) commits to / pushes / pulls.
 
@@ -14,27 +14,15 @@ class Repositories usingPlatform: platform ide: webIde = (
 
  Phase 1 scope (this commit): Repository model + setup form +
  list page + log-view RepositoryPresenter. Clone-on-create works
- against public read-only repos via the CORS proxy.
+ against public read-only repos (through the host's git service).
 
- JS globals required (loaded via <script> tags in primordialsoup.html):
-   window.git         - isomorphic-git facade
-   window.LightningFS - FS constructor
-   window.GitHttp     - isomorphic-git/http/web *)
+ Each repository is one of the host's git service (platform host git,
+ HOST_GIT_SERVICE_DESIGN_2026-12-10.md): isomorphic-git in the browser,
+ git natively. Everything here is Newspeak values and promises. *)
 	
 	|
 		private Root = webIde namespacing Root.
 		private ide = webIde.
-		private js = platform js.
-		private global = js global.
-		
-		(* CDN-loaded JS classes (window.LightningFS / window.git /
-	   window.GitHttp) are NOT captured here. The Newspeak snapshot is
-	   loaded via <script async>, so module construction can run before
-	   the regular <script> tags that define these globals have finished
-	   executing. Eager `global at: #LightningFS` at construction would
-	   bind to `undefined` and stay that way. They're surfaced as `lazy
-	   public` slots in the class body below, which read the live window
-	   at first access. *)
 		private Map = platform collections Map.
 		private List = platform collections List.
 		private Set = platform collections Set.
@@ -72,17 +60,13 @@ class Repositories usingPlatform: platform ide: webIde = (
 	
 ) (
 	lazy private accessTokens = (* The git hosts' access tokens, each under its host's name: the secrets the host gives this module (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1: localStorage on the web, as before, under ns_vcs_pat_<host>; the Keychain natively). Lazy: the host is there only at run time. *) platformHolder host secretsFor: 'ns_vcs_pat_'.
-	lazy private console = global at: #console.
-	lazy public gitFacade = global at: #git.
-	lazy public gitHttpFacade = global at: #GitHttp.
-	lazy private JSON = global at: #JSON.
-	lazy private JSPromise = (* A host object: a lazy slot, so that a restore into a new host (Eurasia) looks it up again. *) global at: #Promise.
-	lazy public LightningFSClass = global at: #LightningFS.
+	lazy private Promise = platformHolder actors Promise.
+	lazy private Resolver = platformHolder actors Resolver.
 	lazy private settings = (* This module's settings (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1: objects in the image, written through to localStorage on the web under ns_vcs_<name>, as before): repos, the JSON-encoded list of Repository configs, restored on module construction and updated on create and delete; author, the shared author identity (JSON {name, email}) used by every Repository's commits, editable from the commit dialog. Lazy: the host is there only at run time. *) platformHolder host settingsFor: 'ns_vcs_'.
 	lazy public sourceMirrors = (Root at: #VCSSourceMirrors) usingPlatform: platformHolder
 		vcs: nil
 		ide: ide.
-	lazy private TextDecoder = global at: #TextDecoder.
+	lazy private Timer = platformHolder actors Timer.
 	public class ApplyStrategy new = (
 		(* Abstract base for "what happens when the user accepts a Changeset."
    Concretes: RepoCommitStrategy for repository commits.
@@ -103,7 +87,9 @@ class Repositories usingPlatform: platform ide: webIde = (
 	   to invalidate caches, refresh derived state, etc. *)
 			
 		)
-		public apply: changeset <Map[Symbol, Object]> withInput: input <Map[Symbol, Object]> ^<Alien> = (
+		public apply: changeset <Map[Symbol, Object]> withInput: input <Map[Symbol, Object]> ^<Promise> = (
+			(* Carry out the changeset: a promise of the outcome (a commit's SHA, say), broken with why it failed. *)
+			
 			subclassResponsibility
 		)
 		public cancelDestination ^<Object | UndefinedObject> = (
@@ -117,8 +103,7 @@ class Repositories usingPlatform: platform ide: webIde = (
 		)
 		public computeChangesetOnComplete: doneBlock <[:Map | Object]> onError: errBlock <[:String | Object]> = (
 			(* Asynchronously compute the changeset this strategy describes.
-	   Hands the result to doneBlock as a continuation block (Newspeak
-	   Maps don't survive crossing a JS Promise resolution boundary).
+	   Hands the result to doneBlock (a strategy may compute it at once).
 	   Subclasses implement the actual fetch + diff. *)
 			
 			subclassResponsibility
@@ -1166,6 +1151,26 @@ class Repositories usingPlatform: platform ide: webIde = (
 				].
 			^column: {(label: 'In HEAD but not in this namespace (' , oos size printString , '): left untouched by this commit') bold. smallBlank. zebra: (taggedColumn: toggles). }
 		)
+		outOfScopeDetailFor: cd <Map> classPath: cpath <String> = (
+			(* An out-of-scope class, parsed now that it is expanded (computeChangesetFor:onComplete:onError: leaves that to here): as a #removed class, or, when its source does not compile here, the source itself with the reason. The outcome is kept in cd, so a re-render does not parse again. *)
+			
+			(cd includesKey: #headSnapshot) ifFalse: [
+					cd at: #headSnapshot
+						put: ([
+							ide repositories extractedSnapshotFromSource: (cd at: #headSource)
+						] on: Error
+							do: [:e |
+								cd at: #parseFailure put: (messageOf: e).
+								nil
+							])
+				].
+			nil = (cd at: #headSnapshot) ifFalse: [
+					^removedClassDetailFor: cd classPath: cpath
+				].
+			^singlePaneSource: (cd at: #headSource)
+				label: 'Not compiled here (' , (cd at: #parseFailure
+					ifAbsent: [ 'no snapshot' ]) , '); left untouched by this commit'
+		)
 		outOfScopeToggleFor: name <Symbol> diff: cd <Map> = (
 			(* Class toggle for an out-of-scope entry (in HEAD, not in this
 	   namespace). Pale grey background to distinguish from the red
@@ -1185,7 +1190,7 @@ class Repositories usingPlatform: platform ide: webIde = (
 					(row: {(link: name asString action: [ toggle expand ]) color: actionLinkColor. smallBlank. (label: '(in HEAD, not in namespace)') italic. filler. }) color: bg
 				]
 				expanded: [
-					column: {(row: {(link: name asString action: [ toggle collapse ]) color: actionLinkColor. smallBlank. (label: '(in HEAD, not in namespace)') italic. filler. }) color: bg. smallBlank. removedClassDetailFor: cd
+					column: {(row: {(link: name asString action: [ toggle collapse ]) color: actionLinkColor. smallBlank. (label: '(in HEAD, not in namespace)') italic. filler. }) color: bg. smallBlank. outOfScopeDetailFor: cd
 							classPath: name asString. }
 				]
 				initiallyExpanded: defaultInitiallyExpanded
@@ -1732,8 +1737,7 @@ class Repositories usingPlatform: platform ide: webIde = (
 				]
 				onError: [:e |
 					| msg |
-					msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-					msg isNil ifTrue: [ msg:: e printString ].
+					msg:: messageOf: e.
 					submissionInFlight:: false.
 					submissionError_slot:: 'Apply failed: ' , msg.
 					refreshBlock value.
@@ -1962,17 +1966,16 @@ class Repositories usingPlatform: platform ide: webIde = (
 			repository invalidateHistoryCache
 		)
 		public apply: changeset withInput: input = (
-			| message name email authorObj |
+			| message name email |
 			message:: input at: #message.
 			name:: input at: #authorName.
 			email:: input at: #authorEmail.
 			(input at: #rememberAuthor ifAbsent: [ false ]) ifTrue: [
 					saveAuthorName: name email: email
 				].
-			authorObj:: JSON parse: '{}'.
-			authorObj at: 'name' put: name.
-			authorObj at: 'email' put: email.
-			repository author: authorObj.
+			repository author: (Map new at: 'name' put: name;
+					at: 'email' put: email;
+					yourself).
 			^repository commitSnapshot: (changeset at: #files) message: message
 		)
 		public cancelDestination = (
@@ -2019,177 +2022,90 @@ class Repositories usingPlatform: platform ide: webIde = (
 			^true
 		)
 	) : ()
-	public class Repository named: n <Symbol> namespaceKey: nk <String> namespace: ns <Map[Symbol, Object]> remoteUrl: u <String | Nil> storeNamed: storeName <String> defaultBranch: branch <String> corsProxyUrl: cp <String | Nil> = (
-		(* A user-visible git repository. Scope: the entries of `namespace`.
-   Backing store: lightning-fs IndexedDB scope `storeName`. Remote:
-   `remoteUrl` (nil for local-only). All git ops are Promise-based.
+	public class Repository named: n <Symbol> namespaceKey: nk <String> namespace: ns <Map[Symbol, Object]> remoteUrl: u <String | Nil> storeNamed: storeName <String> defaultBranch: branch <String> = (
+		(* A user-visible git repository. Scope: the entries of `namespace`. Its working tree and history are a repository of the host's git service (platform host git repositoryNamed:, HOST_GIT_SERVICE_DESIGN_2026-12-10.md, step 3): on the web, the LightningFS store `storeName` (newspeak-repo-<name>); natively, newspeak-repositories/<name> in the current directory. Remote: `remoteUrl` (nil for local-only). What it answers asynchronously is a Newspeak promise of Newspeak values; a breakage's reason is a String the user can read. Log entries are the git service's: Maps of oid, author, email, timestamp (seconds), parents (a List) and message.
 
-   `namespaceKey` is the Root key the namespace was registered under
-   (or 'Root' for Root itself). Stored separately because the in-
-   memory `namespace` reference can't be persisted directly; on
-   restore from localStorage we look it back up by key. *)
-		
-		(* Identity-shaped slots — immutable. Changing these would break
-	   the Root registration / IndexedDB store binding. *)
+   `namespaceKey` is the Root key the namespace was registered under (or 'Root' for Root itself). Stored separately because the in-memory `namespace` reference can't be persisted directly; on restore we look it back up by key. *)
 		
 		|
 			public name <Symbol> = n.
 			public localStoreName <String> = storeName.
 			
-			(* Target namespace — mutable. Rebinding is safe (doesn't touch
-	   the IndexedDB store), but should go through rebindToNamespaceKey:
-	   so namespaceKey and namespace stay in sync and the change is
-	   persisted. *)
+			(* Target namespace -- mutable. Rebinding is safe (it doesn't touch the store), but should go through rebindToNamespaceKey: so namespaceKey and namespace stay in sync and the change is persisted. *)
 			public namespaceKey <String> ::= nk.
 			public namespace <Map[Symbol, Object]> ::= ns.
 			
-			(* Settings — mutable so the user can fix them (e.g. wrong branch).
-	   Setters are auto-generated; persist with
-	   ide repositories persistRepository: aRepo after mutating. *)
+			(* Settings -- mutable so the user can fix them (e.g. wrong branch). Persist with ide repositories persistRepository: aRepo after mutating. *)
 			public remoteUrl <String | Nil> ::= u.
 			public defaultBranch <String> ::= branch.
-			public corsProxyUrl <String | Nil> ::= cp.
 			
-			(* fs / git / http are lazy slots in the class body — see comment
-	   on the module-level lazy LightningFSClass / gitFacade /
-	   gitHttpFacade slots for why we can't capture them eagerly. *)
+			(* An existing checkout's path, where the host can open one (platform host git opensCheckouts): the repository is that checkout, which the IDE never clones over or removes. nil for a repository of the IDE's own. Set before the repository is first used. *)
+			public checkoutPath <String | Nil> ::= nil.
+			
+			(* The whole log, and each member's (by draftPath), newest first, once read: what cachedHistory and cachedHistoryOf: answer at once. *)
 			historyCache_slot
-			
-			(* Per-draftPath cache for cachedHistoryOf: / historyOf:. Map from
-	   draftPath -> JS-array of commit entries. Lets MemberHistory-
-	   Presenter render synchronously after the first fetch even when
-	   the repo is a permanent (non-drafts) Repository. *)
 			pathHistoryCache_slot
-			blobCache_slot
 			
-			(* Cache for memberSourceAt:in: -- keyed by '<draftPath>@<sha>'.
-	   Distinct from blobCache_slot because that one caches raw class-
-	   file blobs and this one caches the post-parse, post-extract
-	   per-member source text. *)
+			(* Files' contents at commits ('<path>@<sha>'), and members' sources at commits (the same keys, by draftPath). *)
+			blobCache_slot
 			memberSourceCache_slot
 			
-			(* Cached sha -> changeset Map for per-commit diff views. Mirrors
-	   the historyCache_slot / blobCache_slot pattern: lazy populate
-	   on first request, sync read on revisit. Invalidated implicitly
-	   when the underlying refs move (none of the operations that move
-	   refs touch this cache, so entries stay valid for the session). *)
+			(* sha -> the changeset of that commit against its first parent. *)
 			commitDiffCache_slot
 			
-			(* cloneStatus_slot: nil | #cloning | #cloned | #failed | #localOnly.
-	   Tracks the lifecycle of the repository's working dir so the
-	   presenter can render an honest state instead of hanging on
-	   "Loading history..." when clone hasn't finished or has failed. *)
+			(* nil | #cloning | #cloned | #failed | #localOnly: the working tree's state, so that the presenter shows it rather than wait on a repository that is not there. *)
 			cloneStatus_slot
 			cloneError_slot
 			
-			(* Cached {ahead, behind, localSha, remoteSha, localMissing,
-	   remoteMissing} result of comparing local refs/heads/<branch>
-	   to refs/remotes/origin/<branch>. Invalidated by any operation
-	   that moves either ref: commit, push, fetch. UI re-fetches on
-	   next render. *)
+			(* A Map: ahead, behind, localSha, remoteSha, localMissing, remoteMissing, comparing refs/heads/<branch> and refs/remotes/origin/<branch>. Forgotten by whatever moves either. *)
 			aheadBehindCache_slot
 			
-			(* Last-operation status banner state. Drives a non-modal banner
-	   on RepositoryPresenter so async operations (Push, Pull, Fetch,
-	   Force Push, Install Version, Commit) report progress and
-	   outcome without modal alerts. Kind is one of #pending,
-	   #success, #failure, nil. The banner shows a Close affordance
-	   when kind is not #pending. *)
+			(* The last operation's banner on RepositoryPresenter, so that Push, Pull, Fetch, Install and Commit report progress and outcome without modal alerts. Kind is #pending, #success, #failure or nil. *)
 			lastOperationMessage_slot
 			lastOperationKind_slot
 			
-			(* Tracks whether `git init` has been run on `dir`. Cloned repos are
-	   initialized as a side effect of cloneFromRemote; local-only repos
-	   need explicit init on first commit. ensureInitialized is idempotent. *)
-			initialized_slot
+			(* The promise that the repository is initialized (ensureInitialized). *)
+			ready_slot
 			
-			(* author is a JS object {name, email} used by every commit. Defaults
-	   to a placeholder; the commit dialog (52d) reads / writes
-	   ns_vcs_author in localStorage and updates this slot per repo. *)
+			(* The commit identity, a Map of name and email: this repository's, else the one stored for every repository. *)
 			author_slot
 		|
 	) (
-		lazy public fs = LightningFSClass new: localStoreName.
-		lazy public git = gitFacade.
-		lazy public http = gitHttpFacade.
-		public aheadBehind ^<Alien> = (
-			(* Resolves to a JS object {ahead, behind, localSha, remoteSha,
-	   localMissing, remoteMissing}. Cached; invalidated by commit /
-	   push / fetch. ahead = local commits not on remote tracking.
-	   behind = remote tracking commits not on local. -1 in either
-	   field means the merge base lies outside the log depth used
-	   (200 by default). *)
+		lazy public git = (* This repository in the host's git service: an existing checkout's (checkoutPath), or one of the IDE's own. *) checkoutPath isNil ifTrue: [
+				platformHolder host git repositoryNamed: storeKey
+			]
+			ifFalse: [ platformHolder host git repositoryAt: checkoutPath ].
+		public aheadBehind ^<Promise[Map]> = (
+			(* How refs/heads/<branch> and refs/remotes/origin/<branch> compare: ahead (local commits not on the remote's), behind (the remote's not on local), -1 for either when the common commit lies beyond the 200 commits looked at. Cached until a commit, push, fetch or pull. *)
 			
 			aheadBehindCache_slot isNil ifFalse: [
-					^JSPromise resolve: aheadBehindCache_slot
+					^Promise fulfilled: aheadBehindCache_slot
 				].
-			^computeAheadBehind then: (js once: [:r |
-						aheadBehindCache_slot:: r.
-						r
-					])
+			^when: computeAheadBehind
+				do: [:r |
+					aheadBehindCache_slot:: r.
+					r
+				]
 		)
-		aheadBehindBetweenLocal: localSha <String> andRemote: remoteSha <String> ^<Alien> = (
-			localSha = remoteSha ifTrue: [
-					| r |
-					r:: createJSObject.
-					r at: 'ahead' put: 0.
-					r at: 'behind' put: 0.
-					r at: 'localMissing' put: false.
-					r at: 'remoteMissing' put: false.
-					r at: 'localSha' put: localSha.
-					r at: 'remoteSha' put: remoteSha.
-					^JSPromise resolve: r
-				].
-			^(logShasFromRef: localSha) then: (js once: [:localShas |
-						(logShasFromRef: remoteSha) then: (js once: [:remoteShas |
-									| r ahead behind |
-									ahead:: countUntilCommon: localShas in: remoteShas.
-									behind:: countUntilCommon: remoteShas in: localShas.
-									r:: createJSObject.
-									r at: 'ahead' put: ahead.
-									r at: 'behind' put: behind.
-									r at: 'localMissing' put: false.
-									r at: 'remoteMissing' put: false.
-									r at: 'localSha' put: localSha.
-									r at: 'remoteSha' put: remoteSha.
-									r
-								])
-					])
+		aheadBehindLocal: localSha <String | Nil> remote: remoteSha <String | Nil> ahead: ahead <Integer> behind: behind <Integer> ^<Map> = (
+			^Map new at: 'ahead' put: ahead;
+				at: 'behind' put: behind;
+				at: 'localMissing' put: localSha isNil;
+				at: 'remoteMissing' put: (localSha isNil not and: [ remoteSha isNil ]);
+				at: 'localSha' put: localSha;
+				at: 'remoteSha' put: remoteSha;
+				yourself
 		)
-		aheadBehindLocalMissing ^<Alien> = (
-			| r |
-			r:: createJSObject.
-			r at: 'ahead' put: 0.
-			r at: 'behind' put: 0.
-			r at: 'localMissing' put: true.
-			r at: 'remoteMissing' put: false.
-			r at: 'localSha' put: nil.
-			r at: 'remoteSha' put: nil.
-			^JSPromise resolve: r
-		)
-		aheadBehindRemoteMissing: localSha ^<Alien> = (
-			| r |
-			r:: createJSObject.
-			r at: 'ahead' put: 0.
-			r at: 'behind' put: 0.
-			r at: 'localMissing' put: false.
-			r at: 'remoteMissing' put: true.
-			r at: 'localSha' put: localSha.
-			r at: 'remoteSha' put: nil.
-			^JSPromise resolve: r
-		)
-		public author ^<Alien> = (
-			(* Per-commit identity. Per-Repository override (author_slot) wins;
-	   else fall back to the module-level stored author from
-	   localStorage; else a clearly-fake placeholder so first-time
-	   commits are visibly bogus (and the dialog prompts before
-	   commit anyway when hasStoredAuthor is false). *)
+		public author ^<Map> = (
+			(* The commit identity (name, email): this repository's, else the stored one, else a placeholder plainly not real (the commit dialog asks first when none is stored). *)
 			
 			author_slot isNil ifFalse: [ ^author_slot ].
 			storedAuthor isNil ifFalse: [ ^storedAuthor ].
-			^makeDefaultAuthor
+			^Map new at: 'name' put: 'IDE User (unconfigured)';
+				at: 'email' put: 'unconfigured@newspeak.local';
+				yourself
 		)
-		public author: a <Alien> = (
+		public author: a <Map> = (
 			author_slot:: a
 		)
 		blobCache = (
@@ -2202,7 +2118,7 @@ class Repositories usingPlatform: platform ide: webIde = (
 		public cacheCommitDiffFor: sha <String> as: cs <Map> = (
 			commitDiffCache at: sha put: cs
 		)
-		public cachedAheadBehind ^<Alien | Nil> = (
+		public cachedAheadBehind ^<Map | Nil> = (
 			^aheadBehindCache_slot
 		)
 		public cachedBlobAt: filepath <String> in: sha <String> = (
@@ -2210,64 +2126,30 @@ class Repositories usingPlatform: platform ide: webIde = (
 			^blobCache_slot at: (blobCacheKey: filepath sha: sha) ifAbsent: [ nil ]
 		)
 		public cachedCommitDiffFor: sha <String> = (
-			(* Sync lookup of the per-commit changeset (commit vs first parent)
-	   computed by computeCommitDiffFor:onComplete:onError:. nil on
-	   miss; caller then kicks off the async compute. *)
+			(* The changeset of the commit sha against its first parent, once computed (computeCommitDiffFor:repository:onComplete:onError:); nil before. *)
 			
 			commitDiffCache_slot isNil ifTrue: [ ^nil ].
 			^commitDiffCache_slot at: sha ifAbsent: [ nil ]
 		)
-		public cachedHistory = (
+		public cachedHistory ^<List[Map] | Nil> = (
 			^historyCache_slot
 		)
-		public cachedHistoryOf: draftPath <String> = (
-			(* Sync cache lookup keyed by the original draftPath (matches the
-	   DraftsRepo API the MemberHistoryPresenter is written against),
-	   so caller code stays uniform across repos. *)
+		public cachedHistoryOf: draftPath <String> ^<List[Map] | Nil> = (
+			(* What historyOf: draftPath answered last, at once (the drafts repository's protocol, which the history views use for every repository). *)
 			
 			pathHistoryCache_slot isNil ifTrue: [ ^nil ].
 			^pathHistoryCache_slot at: draftPath ifAbsent: [ nil ]
 		)
-		public cachedMemberSourceAt: draftPath <String> in: sha <String> = (
-			(* Sync per-draftPath member-source cache. Distinct from the raw
-	   blob cache because the same class-file blob serves many
-	   member-source lookups. *)
-			
+		public cachedMemberSourceAt: draftPath <String> in: sha <String> ^<String | Nil> = (
 			memberSourceCache_slot isNil ifTrue: [ ^nil ].
 			^memberSourceCache_slot at: (blobCacheKey: draftPath sha: sha)
 				ifAbsent: [ nil ]
 		)
-		classifyAsAllAdded: files <Map[String, String]> ^<Alien> = (
-			| added result |
-			added:: createJSArray.
-			files keysAndValuesDo: [:fn :content | added push: fn ].
-			result:: createJSObject.
-			result at: 'added' put: added.
-			result at: 'modified' put: createJSArray.
-			result at: 'removed' put: createJSArray.
-			^result
-		)
-		classifyMatrix: matrix <Alien> ^<Alien> = (
-			| added modified removed result |
-			added:: createJSArray.
-			modified:: createJSArray.
-			removed:: createJSArray.
-			0 to: (matrix at: 'length') - 1
-				do: [:i |
-					| row path h w |
-					row:: matrix at: i.
-					path:: row at: 0.
-					h:: row at: 1.
-					w:: row at: 2.
-					(h = 0 and: [ w > 0 ]) ifTrue: [ added push: path ].
-					(h = 1 and: [ w = 2 ]) ifTrue: [ modified push: path ].
-					(h = 1 and: [ w = 0 ]) ifTrue: [ removed push: path ]
-				].
-			result:: createJSObject.
-			result at: 'added' put: added.
-			result at: 'modified' put: modified.
-			result at: 'removed' put: removed.
-			^result
+		changesOf: paths <List[String]> ^<Promise[Map]> = (
+			(* What changed under paths against HEAD, as the commit dialog reads it: a List of paths for each of 'added', 'modified' and 'removed'. *)
+			
+			paths isEmpty ifTrue: [ ^Promise fulfilled: (diffOf: List new) ].
+			^when: (git changesUnder: paths) do: [:changes | diffOf: changes ]
 		)
 		public clearLastOperation = (
 			lastOperationMessage_slot:: nil.
@@ -2276,156 +2158,125 @@ class Repositories usingPlatform: platform ide: webIde = (
 		public cloneError ^<String | Nil> = (
 			^cloneError_slot
 		)
-		public cloneFromRemote ^<Alien> = (
-			(* Shallow clone (depth 50) of remoteUrl into dir via the CORS proxy.
-	   Honors defaultBranch as the ref to fetch; an empty defaultBranch
-	   makes isomorphic-git use the remote's HEAD. Updates
-	   cloneStatus_slot / cloneError_slot so the UI can render the state
-	   without polling. Races against a hard 60s timeout so a hung clone
-	   (CORS proxy down, bad branch in some edge cases, network stall)
-	   doesn't keep the UI stuck on "Cloning..." indefinitely. *)
+		public cloneFromRemote ^<Promise> = (
+			(* For an existing checkout (checkoutPath), nothing: it is there. Otherwise make the working tree a shallow clone (50 commits) of remoteUrl's defaultBranch (the remote's HEAD's, if it is empty), with the access token stored for its host, if any. cloneStatus and cloneError tell the presenter where it stands; a clone that has not finished after 60s is given up as failed, so that the UI is never left on "Cloning..." for good. *)
 			
-			| opts clonePromise timeoutPromise deferred timerId |
+			| r timer settled |
+			checkoutPath isNil ifFalse: [
+					restoreCloneStateAsClonedOrLocalOnly.
+					^Promise fulfilled: nil
+				].
 			remoteUrl isNil ifTrue: [
 					cloneStatus_slot:: #localOnly.
 					cloneError_slot:: nil.
-					^JSPromise resolve: nil
+					^Promise fulfilled: nil
 				].
 			cloneStatus_slot:: #cloning.
 			cloneError_slot:: nil.
-			opts:: createJSObject.
-			opts at: 'fs' put: fs.
-			opts at: 'http' put: http.
-			opts at: 'dir' put: dir.
-			opts at: 'url' put: remoteUrl.
-			corsProxyUrl isNil ifFalse: [ opts at: 'corsProxy' put: corsProxyUrl ].
-			(defaultBranch isNil or: [ defaultBranch isEmpty ]) ifFalse: [
-					opts at: 'ref' put: defaultBranch
+			ready_slot:: nil.
+			r:: Resolver new.
+			settled:: false.
+			timer:: Timer after: 60000
+				do: [
+					settled ifFalse: [
+							settled:: true.
+							cloneStatus_slot:: #failed.
+							cloneError_slot:: 'The clone did not finish within 60s'.
+							r break: cloneError_slot
+						]
 				].
-			opts at: 'singleBranch' put: true.
-			opts at: 'depth' put: 50.
-			clonePromise:: (mkdirIgnoringExisting: dir) then: (js once: [:r1 |
-						git clone: opts
-					]).
-			deferred:: JSPromise withResolvers.
-			timerId:: js global setTimeout: (js once: [
-						(deferred at: 'reject') call: js undefined
-							with: 'Clone timed out after 60s (is the CORS proxy running on ' , (corsProxyUrl ifNil: [
-									'<unset>'
-								]) , '?)'.
-						nil
+			Promise when: (when: git removeAll
+					do: [:x |
+						git clone: remoteUrl
+							branch: ((defaultBranch isNil or: [ defaultBranch isEmpty ]) ifTrue: [
+									nil
+								]
+								ifFalse: [ defaultBranch ])
+							depth: 50
+							token: remoteToken
 					])
-				with: 60000.
-			timeoutPromise:: deferred at: 'promise'.
-			^promise: (JSPromise race: (raceArrayOf: clonePromise and: timeoutPromise))
-				then: [:r |
-					js global clearTimeout: timerId.
-					cloneStatus_slot:: #cloned.
-					cloneError_slot:: nil.
-					nil
+				fulfilled: [:x |
+					timer cancel.
+					settled ifFalse: [
+							settled:: true.
+							cloneStatus_slot:: #cloned.
+							r fulfill: nil
+						]
 				]
-				onError: [:err |
-					js global clearTimeout: timerId.
-					cloneStatus_slot:: #failed.
-					cloneError_slot:: safeErrorString: err.
-					JSPromise reject: err
-				]
+				broken: [:why |
+					timer cancel.
+					settled ifFalse: [
+							settled:: true.
+							cloneStatus_slot:: #failed.
+							cloneError_slot:: messageOf: why.
+							r break: cloneError_slot
+						]
+				].
+			^r promise
 		)
 		public cloneStatus ^<Symbol | Nil> = (
 			^cloneStatus_slot
 		)
-		public commit: message <String> ^<Alien> = (
-			(* Bare commit -- caller must have staged via stageWholeNamespace:
-	   (or stageSubtreeReplacements:newFiles:) first. Resolves to the
-	   new commit SHA. *)
+		public commit: message <String> ^<Promise[String]> = (
+			(* Commit what is staged (stageTopLevelNsReplacements: first), as author; the new commit's SHA. *)
 			
-			| refOpts |
-			refOpts:: createJSObject.
-			refOpts at: 'fs' put: fs.
-			refOpts at: 'dir' put: dir.
-			refOpts at: 'ref' put: 'HEAD'.
-			^promise: (git resolveRef: refOpts)
-				then: [:headSha | commitWithParent: nil message: message ]
-				onError: [:err | commitWithParent: createJSArray message: message ]
+			^when: (git commit: message
+					author: (author at: 'name')
+					email: (author at: 'email'))
+				do: [:sha |
+					invalidateHistoryCache.
+					invalidateAheadBehindCache.
+					sha
+				]
 		)
 		commitDiffCache = (
 			commitDiffCache_slot isNil ifTrue: [ commitDiffCache_slot:: Map new ].
 			^commitDiffCache_slot
 		)
-		public commitSnapshot: files <Map[String, String]> message: msg <String> ^<Alien> = (
-			(* End-to-end commit: stage `files` as the top-level <Class>.ns set
-	   (subdirectory + non-.ns HEAD content untouched), then commit
-	   with `msg` if anything actually changed. Resolves to the new
-	   SHA on commit, or nil if there was nothing to commit. *)
+		public commitSnapshot: files <Map[String, String]> message: msg <String> ^<Promise[String | Nil]> = (
+			(* Stage files as the top-level <Class>.ns set (other files in the working tree untouched), then commit with msg if anything changed: the new commit's SHA, or nil if there was nothing to commit. *)
 			
-			^(stageTopLevelNsReplacements: files) then: (js once: [:diff |
-						| total |
-						total:: (diff at: 'added') at: 'length'.
-						total:: total + ((diff at: 'modified') at: 'length').
-						total:: total + ((diff at: 'removed') at: 'length').
-						total = 0 ifTrue: [ JSPromise resolve: nil ] ifFalse: [ commit: msg ]
-					])
-		)
-		commitWithParent: parentArr <Alien | Nil> message: msg <String> ^<Alien> = (
-			| commitOpts |
-			commitOpts:: createJSObject.
-			commitOpts at: 'fs' put: fs.
-			commitOpts at: 'dir' put: dir.
-			commitOpts at: 'message' put: msg.
-			commitOpts at: 'author' put: author.
-			nil = parentArr ifFalse: [ commitOpts at: 'parent' put: parentArr ].
-			^(git commit: commitOpts) then: (js once: [:sha |
-						invalidateHistoryCache.
-						invalidateAheadBehindCache.
-						sha
-					])
-		)
-		computeAheadBehind ^<Alien> = (
-			| localOpts remoteOpts |
-			localOpts:: createJSObject.
-			localOpts at: 'fs' put: fs.
-			localOpts at: 'dir' put: dir.
-			localOpts at: 'ref' put: 'refs/heads/' , defaultBranch.
-			remoteOpts:: createJSObject.
-			remoteOpts at: 'fs' put: fs.
-			remoteOpts at: 'dir' put: dir.
-			remoteOpts at: 'ref' put: 'refs/remotes/origin/' , defaultBranch.
-			^promise: (git resolveRef: localOpts)
-				then: [:localSha |
-					promise: (git resolveRef: remoteOpts)
-						then: [:remoteSha |
-							aheadBehindBetweenLocal: localSha andRemote: remoteSha
+			^when: (stageTopLevelNsReplacements: files)
+				do: [:diff |
+					(diff at: 'added') size + (diff at: 'modified') size + (diff at: 'removed') size = 0 ifTrue: [
+							nil
 						]
-						onError: [:e | aheadBehindRemoteMissing: localSha ]
+						ifFalse: [ commit: msg ]
 				]
-				onError: [:e | aheadBehindLocalMissing ]
 		)
-		countUntilCommon: shas <Alien> in: otherShas <Alien> ^<Integer> = (
-			(* Walk shas in order. Count how many appear before reaching a
-	   sha that also appears in otherShas. Returns -1 if no common
-	   sha is found within the log depth. *)
+		computeAheadBehind ^<Promise[Map]> = (
+			^when: (git resolveRef: 'refs/heads/' , defaultBranch)
+				do: [:localSha |
+					when: (git resolveRef: 'refs/remotes/origin/' , defaultBranch)
+						do: [:remoteSha |
+							(localSha isNil or: [ remoteSha isNil or: [ localSha = remoteSha ] ]) ifTrue: [
+									aheadBehindLocal: localSha remote: remoteSha ahead: 0 behind: 0
+								]
+								ifFalse: [
+									when: (logShasFromRef: localSha)
+										do: [:localShas |
+											when: (logShasFromRef: remoteSha)
+												do: [:remoteShas |
+													aheadBehindLocal: localSha
+														remote: remoteSha
+														ahead: (countUntilCommon: localShas in: remoteShas)
+														behind: (countUntilCommon: remoteShas in: localShas)
+												]
+										]
+								]
+						]
+				]
+		)
+		countUntilCommon: shas <List[String]> in: otherShas <List[String]> ^<Integer> = (
+			(* How many of shas come before the first that is also in otherShas; -1 if none is. *)
 			
-			| Set otherSet count len |
-			Set:: global at: #Set.
-			otherSet:: Set new.
-			0 to: (otherShas at: 'length') - 1
-				do: [:i | otherSet add: (otherShas at: i) ].
-			count:: 0.
-			len:: shas at: 'length'.
-			0 to: len - 1
-				do: [:i |
-					| sha |
-					sha:: shas at: i.
-					(otherSet has: sha) ifTrue: [ ^count ].
+			| others = Set new. count ::= 0. |
+			otherShas do: [:s | others add: s ].
+			shas do: [:s |
+					(others includes: s) ifTrue: [ ^count ].
 					count:: count + 1
 				].
 			^-1
-		)
-		createJSArray = (
-			^JSON parse: '[]'
-		)
-		createJSObject = (
-			^JSON parse: '{}'
 		)
 		decodeLeafName: leaf <String> prefix: pfx <String> ^<Symbol> = (
 			(* '<pfx><encodedName>.ns' -> decoded name as Symbol. *)
@@ -2434,71 +2285,39 @@ class Repositories usingPlatform: platform ide: webIde = (
 			stem:: leaf copyFrom: pfx size + 1 to: leaf size - 3.
 			^(ide decodeFromFilename: stem) asSymbol
 		)
-		public dir ^<String> = (
-			^'/work'
-		)
-		ensureInitialized ^<Alien> = (
-			(* Idempotent. After first init, subsequent calls short-circuit
-	   via Promise.resolve. *)
+		diffOf: changes <List[Array]> ^<Map[String, List[String]]> = (
+			(* The git service's changes ({path. kind} each) as a List of paths for each of 'added', 'modified' and 'removed'. *)
 			
-			initialized_slot = true ifTrue: [ ^JSPromise resolve: nil ].
-			^(mkdirIgnoringExisting: dir) then: (js once: [:r1 |
-						| initOpts |
-						initOpts:: createJSObject.
-						initOpts at: 'fs' put: fs.
-						initOpts at: 'dir' put: dir.
-						(git init: initOpts) then: (js once: [:r2 |
-									initialized_slot:: true.
-									nil
-								])
-					])
+			| diff = Map new. |
+			{'added'. 'modified'. 'removed'. } do: [:k | diff at: k put: List new ].
+			changes do: [:c | (diff at: (c at: 2)) add: (c at: 1) ].
+			^diff
 		)
-		entryAffectsMember: entry draftPath: dp <String> ^<Alien[Promise]> = (
-			(* Promise[Boolean] -- true if this commit's class blob holds a
-	   different `dp`-member source than the parent commit's.
-	     - No parent (root commit, or first commit that introduced
-	       the class file): include iff the member exists at this sha.
-	     - Parent exists: include iff the source at sha differs from
-	       the source at parentSha. memberSourceAt: rejections (parse
-	       failure, member-not-found, blob-not-found) get caught by
-	       sourceOrNil: and surface as nil, so present-vs-absent
-	       transitions also count as "changed".
-	   The synchronous setup (parentShaOf:, pair construction) runs
-	   inside the caller's then: closure, so any exception here would
-	   escape that closure and corrupt the alien bridge -- we wrap
-	   the body in on:Exception do: + JSPromise reject: to keep the
-	   rejection clean. *)
+		ensureInitialized ^<Promise> = (
+			(* Initialize the repository the first time it is used (again, if that failed). *)
 			
-			^[
-				| sha parentSha pair |
-				sha:: entry at: 'oid'.
-				parentSha:: parentShaOf: entry.
-				parentSha isNil ifTrue: [
-						(sourceOrNil: dp at: sha) then: (js once: [:atSrc |
-									[ atSrc isNil not ] on: Exception
-										do: [:e | JSPromise reject: e messageText ]
-								])
-					]
-					ifFalse: [
-						pair:: createJSArray.
-						pair push: (sourceOrNil: dp at: sha).
-						pair push: (sourceOrNil: dp at: parentSha).
-						(JSPromise all: pair) then: (js once: [:results |
-									
-									(* Parenthesize the `=` so `not` applies to the
-				   Boolean result, not to (results at: 1). Unary
-				   `not` binds tighter than binary `=`. *)
-									[ ((results at: 0) = (results at: 1)) not ] on: Exception
-										do: [:e | JSPromise reject: e messageText ]
-								])
-					]
-			] on: Exception do: [:e | JSPromise reject: e messageText ]
+			ready_slot isNil ifTrue: [
+					ready_slot:: Promise when: git isInitialized
+						fulfilled: [:yes | yes ifTrue: [ nil ] ifFalse: [ git init ] ]
+						broken: [:why |
+							ready_slot:: nil.
+							Promise broken: why
+						]
+				].
+			^ready_slot
+		)
+		entryAffectsMember: entry <Map> draftPath: dp <String> ^<Promise[Boolean]> = (
+			(* Whether the commit entry changed dp's member: its source there differs from its source at the commit's first parent (absent on either side counts); with no parent, whether the member is there at all. *)
+			
+			| parentSha here there |
+			parentSha:: parentShaOf: entry.
+			here:: sourceOrNil: dp at: (entry at: 'oid').
+			parentSha isNil ifTrue: [ ^when: here do: [:src | src isNil not ] ].
+			there:: sourceOrNil: dp at: parentSha.
+			^when: here do: [:a | when: there do: [:b | (a = b) not ] ]
 		)
 		extractMemberSourceFrom: builder leaf: leaf <String> ^<String | Nil> = (
-			(* Decode the .ns leaf filename and pull the corresponding source
-	   from `builder` (a ClassDeclarationBuilder or PhantomDeclMirror
-	   wrapping one). Mirrors the layout from
-	   HopscotchWebIDE>>draftPathFor* and writeFiles. *)
+			(* Decode the .ns leaf filename and pull the corresponding source from `builder` (a ClassDeclarationBuilder or PhantomDeclMirror wrapping one). Mirrors the layout from HopscotchWebIDE>>draftPathFor* and writeFiles. *)
 			
 			leaf = 'header.ns' ifTrue: [ ^builder header source ].
 			(leaf startsWith: 'method.') ifTrue: [
@@ -2519,9 +2338,7 @@ class Repositories usingPlatform: platform ide: webIde = (
 			^nil
 		)
 		extractMemberSourceFromRaw: rawSrc <String> draftPath: draftPath <String> sha: sha <String> classFile: classFile <String> segs: segs <List[String]> ^<String> = (
-			(* Synchronous extraction; runs inside an on:Exception do: backstop
-	   from memberSourceAt:in:. ^ here is safe -- it returns from this
-	   helper's own activation, not from the async caller. *)
+			(* The member draftPath names, from the class file's source at sha; signals an Error if it cannot be had. *)
 			
 			| builder enclosing leafSrc |
 			builder:: phantomBuilderFromSource: rawSrc.
@@ -2546,238 +2363,151 @@ class Repositories usingPlatform: platform ide: webIde = (
 			memberSourceCache at: (blobCacheKey: draftPath sha: sha) put: leafSrc.
 			^leafSrc
 		)
-		public fetchAndResetHEADToRemote ^<Alien> = (
-			(* Re-baseline the local repo against the remote: git fetch the
-	   configured branch, then advance refs/heads/<branch> to the
-	   fetched commit and check it out. Any local commits not yet
-	   pushed are lost. Used by the "Fetch from Remote" menu item to
-	   refresh the IDE's local clone after pushes from elsewhere.
-	   Resolves to the new HEAD SHA. *)
+		public fetchAndResetHEADToRemote ^<Promise[String]> = (
+			(* Re-baseline against the remote: fetch the branch, move refs/heads/<branch> to what was fetched and check it out. Local commits not yet pushed are lost. The new HEAD's SHA. *)
 			
-			| fetchOpts |
-			remoteUrl isNil ifTrue: [ ^JSPromise reject: 'Local-only repo has no remote' ].
-			fetchOpts:: createJSObject.
-			fetchOpts at: 'fs' put: fs.
-			fetchOpts at: 'http' put: http.
-			fetchOpts at: 'dir' put: dir.
-			fetchOpts at: 'url' put: remoteUrl.
-			fetchOpts at: 'ref' put: defaultBranch.
-			fetchOpts at: 'singleBranch' put: true.
-			corsProxyUrl isNil ifFalse: [ fetchOpts at: 'corsProxy' put: corsProxyUrl ].
-			^(git fetch: fetchOpts) then: (js once: [:fetchResult |
-						| refOpts |
-						refOpts:: createJSObject.
-						refOpts at: 'fs' put: fs.
-						refOpts at: 'dir' put: dir.
-						refOpts at: 'ref' put: 'refs/remotes/origin/' , defaultBranch.
-						(git resolveRef: refOpts) then: (js once: [:remoteSha |
-									| writeRefOpts |
-									writeRefOpts:: createJSObject.
-									writeRefOpts at: 'fs' put: fs.
-									writeRefOpts at: 'dir' put: dir.
-									writeRefOpts at: 'ref' put: 'refs/heads/' , defaultBranch.
-									writeRefOpts at: 'value' put: remoteSha.
-									writeRefOpts at: 'force' put: true.
-									(git writeRef: writeRefOpts) then: (js once: [:r |
-												| checkoutOpts |
-												checkoutOpts:: createJSObject.
-												checkoutOpts at: 'fs' put: fs.
-												checkoutOpts at: 'dir' put: dir.
-												checkoutOpts at: 'ref' put: defaultBranch.
-												checkoutOpts at: 'force' put: true.
-												(git checkout: checkoutOpts) then: (js once: [:cr |
-															invalidateHistoryCache.
-															invalidateAheadBehindCache.
-															blobCache_slot:: nil.
-															remoteSha
-														])
-											])
-								])
-					])
+			remoteUrl isNil ifTrue: [ ^Promise broken: 'Local-only repo has no remote' ].
+			^when: (git fetch: remoteUrl branch: defaultBranch token: remoteToken)
+				do: [:x |
+					when: (git resolveRef: 'refs/remotes/origin/' , defaultBranch)
+						do: [:remoteSha |
+							remoteSha isNil ifTrue: [
+									Promise broken: 'The remote has no branch ' , defaultBranch
+								]
+								ifFalse: [ moveBranchTo: remoteSha then: [ remoteSha ] ]
+						]
+				]
 		)
-		filterEntriesForMember: entries <Alien[Array]> draftPath: dp <String> ^<Alien[Promise]> = (
-			(* Resolve a JS array of git.log entries to the subset that
-	   actually changed `dp`'s member source. Fires 2N memberSourceAt:
-	   reads in parallel (entry sha + parent sha, where present) and
-	   pairs each with its raw entry; once Promise.all resolves we
-	   push the entries whose flag came back true into a fresh JS
-	   array, preserving the git.log newest-first order so the
-	   downstream zebra/taggedColumn rendering is identical to the
-	   unfiltered path. *)
+		filterEntriesForMember: entries <List[Map]> draftPath: dp <String> ^<Promise[List[Map]]> = (
+			(* The entries that changed dp's member, newest first as entries are. Every entry's reads start at once. *)
 			
-			| n promises |
-			n:: entries at: 'length'.
-			promises:: createJSArray.
-			0 to: n - 1
+			| flags chain |
+			flags:: entries collect: [:e | entryAffectsMember: e draftPath: dp ].
+			chain:: Promise fulfilled: List new.
+			1 to: entries size
 				do: [:i |
-					promises push: (entryAffectsMember: (entries at: i) draftPath: dp)
+					chain:: when: chain
+						do: [:kept |
+							when: (flags at: i)
+								do: [:affects |
+									affects ifTrue: [ kept add: (entries at: i) ].
+									kept
+								]
+						]
 				].
-			^(JSPromise all: promises) then: (js once: [:flags |
-						[
-							| filtered |
-							filtered:: createJSArray.
-							0 to: n - 1
-								do: [:i | (flags at: i) ifTrue: [ filtered push: (entries at: i) ] ].
-							filtered
-						] on: Exception do: [:e | JSPromise reject: e messageText ]
-					])
+			^chain
 		)
-		public history ^<Alien> = (
-			(* git.log on the work directory. Caches the result on
-	   historyCache_slot so cachedHistory can render synchronously after
-	   the first fetch. *)
-			
-			| opts |
-			opts:: createJSObject.
-			opts at: 'fs' put: fs.
-			opts at: 'dir' put: dir.
-			^(git log: opts) then: (js once: [:entries |
-						historyCache_slot:: entries.
-						entries
-					])
+		headSha ^<Promise[String | Nil]> = (
+			^when: ensureInitialized do: [:x | git resolveRef: 'HEAD' ]
 		)
-		public historyOf: draftPath <String> ^<Alien> = (
-			(* Promise for the commit log filtered to commits that actually
-	   changed THIS member's source. Two-stage:
-	     1. git.log filtered by the top-level class file -> candidates.
-	     2. For each candidate, fetch memberSourceAt: at the commit and
-	        at its parent and keep only ones where the two differ.
-	   The filtered list is cached under the original draftPath key.
-
-	   Every then: block here is wrapped in `[sync] on: Exception do:
-	   [:e | JSPromise reject: e messageText]` -- per
-	   feedback_newspeak_js_promise_exceptions, an exception escaping
-	   a JS promise's then: closure corrupts the alien bridge and
-	   subsequent resolves return garbage from the alien stack (the
-	   bug that surfaced as "ifTrue: sent to an HTML element"). The
-	   backstop converts any sync raise into a clean Promise rejection
-	   that startFetch's onRejected: can render. *)
+		public history ^<Promise[List[Map]]> = (
+			(* The log, newest first (none before the first commit); cachedHistory answers it from then on. *)
 			
-			| classFile opts |
-			classFile:: topLevelClassFileFor: draftPath.
-			opts:: createJSObject.
-			opts at: 'fs' put: fs.
-			opts at: 'dir' put: dir.
-			opts at: 'filepath' put: classFile.
-			^(git log: opts) then: (js once: [:entries |
-						[
-							(filterEntriesForMember: entries draftPath: draftPath) then: (js once: [:filtered |
-										[
-											pathHistoryCache at: draftPath put: filtered.
-											filtered
-										] on: Exception do: [:e | JSPromise reject: e messageText ]
-									])
-						] on: Exception do: [:e | JSPromise reject: e messageText ]
-					])
+			^when: headSha
+				do: [:sha |
+					sha isNil ifTrue: [ historyCache_slot:: List new ]
+						ifFalse: [ when: git log do: [:entries | historyCache_slot:: entries ] ]
+				]
 		)
-		public installFilesAt: sha <String> onComplete: doneBlock <[:Integer :Integer | Object]> onError: errBlock <[:String | Object]> = (
-			(* Round-trip the repo's state at sha back into Root, then re-bind
-	   into this Repository's namespace ONLY those classes that were
-	   already there. Rationale: the commit's top-level <Class>.ns set
-	   may include files committed by other namespaces against the
-	   same repo (we lack a per-repo ownership manifest to
-	   disambiguate). Installing every file blindly into THIS
-	   namespace pollutes it with unrelated classes. The classes still
-	   exist in Root post-install -- the user can pull individual ones
-	   into the namespace later via Add to namespace.
-	   doneBlock fires with (installedCount, reboundIntoNamespaceCount).
-	   errBlock fires with a message on parse or install failure. *)
+		public historyOf: draftPath <String> ^<Promise[List[Map]]> = (
+			(* The commits that changed THIS member's source, newest first: the log of its top-level class file, less the commits that left the member as it was. cachedHistoryOf: answers it from then on. *)
 			
-			promise: (readTextFilesAt: sha)
-				then: [:filesObj |
-					| files builders mixins ok preInstallNames reboundCount |
-					files:: filterTopLevelNsFiles: (jsObjectToMap: filesObj).
-					files isEmpty ifTrue: [
-							errBlock value: 'No top-level .ns files at ' , (sha copyFrom: 1 to: 7).
-							^nil
-						].
-					
-					(* Snapshot which class names were in this namespace BEFORE
-			   installing, so we can re-bind exactly those after
-			   install (and not flood the namespace with new commit
-			   contents). *)
-					preInstallNames:: Set new.
-					namespace keysAndValuesDo: [:k :v |
-							v isKindOfBehavior ifTrue: [ preInstallNames add: k asString ].
-							(v isKindOfNamespace and: [ platformNamespaceNames includes: k asString ]) ifTrue: [
-									v keysAndValuesDo: [:k2 :v2 |
-											v2 isKindOfBehavior ifTrue: [
-													preInstallNames add: k asString , '/' , k2 asString
-												]
+			^when: headSha
+				do: [:sha |
+					sha isNil ifTrue: [ pathHistoryCache at: draftPath put: List new ]
+						ifFalse: [
+							when: (git logOf: (topLevelClassFileFor: draftPath))
+								do: [:entries |
+									when: (filterEntriesForMember: entries draftPath: draftPath)
+										do: [:filtered | pathHistoryCache at: draftPath put: filtered ]
+								]
+						]
+				]
+		)
+		install: files <Map[String, String]> onComplete: doneBlock <[:Integer :Integer | Object]> onError: errBlock <[:String | Object]> = (
+			| builders mixins ok preInstallNames reboundCount |
+			preInstallNames:: Set new.
+			namespace keysAndValuesDo: [:k :v |
+					v isKindOfBehavior ifTrue: [ preInstallNames add: k asString ].
+					(v isKindOfNamespace and: [ platformNamespaceNames includes: k asString ]) ifTrue: [
+							v keysAndValuesDo: [:k2 :v2 |
+									v2 isKindOfBehavior ifTrue: [
+											preInstallNames add: k asString , '/' , k2 asString
 										]
 								]
-						].
-					reboundCount:: 0.
-					ok:: [
-						| byPlatform |
-						builders:: List new.
+						]
+				].
+			reboundCount:: 0.
+			ok:: [
+				| byPlatform |
+				builders:: List new.
+				
+				(* Platform modules (platform/<P>/<Class>.ns) install apart, into Root's P namespace: at Root itself they would replace the running platform's module of the same name (PLATFORM_NAMESPACES_DESIGN_2026-11-18.md). *)
+				byPlatform:: Map new.
+				files keysAndValuesDo: [:path :src |
+						| builder key slash |
+						builder:: ClassDeclarationBuilder fromUnitSource: src.
+						builders add: builder.
+						key:: (classNameFromFilename: path) asString.
+						slash:: key indexOf: '/'.
+						slash = 0 ifFalse: [
+								(byPlatform at: (key copyFrom: 1 to: slash - 1)
+									ifAbsentPut: [ List new ]) add: builder
+							]
+					].
+				mixins:: ide installFromBuilders: (builders reject: [:b |
+							byPlatform anySatisfy: [:list | list includes: b ]
+						]) asArray.
+				mixins do: [:m |
+						| live |
+						live:: m declaration applyToObject reflectee.
 						
-						(* Platform modules (platform/<P>/<Class>.ns) install apart, into Root's P namespace: at Root itself they would replace the running platform's module of the same name (PLATFORM_NAMESPACES_DESIGN_2026-11-18.md). *)
-						byPlatform:: Map new.
-						files keysAndValuesDo: [:path :src |
-								| builder key slash |
-								builder:: ClassDeclarationBuilder fromUnitSource: src.
-								builders add: builder.
-								key:: (classNameFromFilename: path) asString.
-								slash:: key indexOf: '/'.
-								slash = 0 ifFalse: [
-										(byPlatform at: (key copyFrom: 1 to: slash - 1)
-											ifAbsentPut: [ List new ]) add: builder
-									]
+						(* installFromBuilders: does not bind the classes into any namespace: every class goes into Root, and into this namespace only if it was there before. *)
+						Root at: m name put: live.
+						(preInstallNames includes: m name asString) ifTrue: [
+								namespace at: m name put: live.
+								reboundCount:: reboundCount + 1
+							]
+					].
+				byPlatform keysAndValuesDo: [:platformName :platformBuilders |
+						| rootPlatform |
+						rootPlatform:: Root at: platformName asSymbol
+							ifAbsent: [
+								Root at: platformName asSymbol put: ide namespacing freshNamespace
 							].
-						
-						(* Install into Root -- the IDE convention is that every
-				   top-level class lives there. *)
-						mixins:: ide installFromBuilders: (builders reject: [:b |
-									byPlatform anySatisfy: [:list | list includes: b ]
-								]) asArray.
-						mixins do: [:m |
+						(ide installFromBuilders: platformBuilders asArray into: rootPlatform) do: [:m |
 								| live |
 								live:: m declaration applyToObject reflectee.
-								
-								(* installFromBuilders: produces installed bytecode
-					   but does NOT bind the resulting classes into the
-					   target namespace -- the Compile File flow does that
-					   step explicitly. Without this, installed classes
-					   exist but are unreachable. Bind unconditionally so
-					   every class is at least in Root. *)
-								Root at: m name put: live.
-								
-								(* Re-bind into THIS namespace only if it was present
-					   pre-install (avoids the "every commit file flooding
-					   the namespace" trap). *)
-								(preInstallNames includes: m name asString) ifTrue: [
-										namespace at: m name put: live.
+								rootPlatform at: m name put: live.
+								(preInstallNames includes: platformName , '/' , m name asString) ifTrue: [
+										(namespace at: platformName asSymbol) at: m name put: live.
 										reboundCount:: reboundCount + 1
 									]
-							].
-						byPlatform keysAndValuesDo: [:platformName :platformBuilders |
-								| rootPlatform |
-								rootPlatform:: Root at: platformName asSymbol
-									ifAbsent: [
-										Root at: platformName asSymbol put: ide namespacing freshNamespace
-									].
-								(ide installFromBuilders: platformBuilders asArray into: rootPlatform) do: [:m |
-										| live |
-										live:: m declaration applyToObject reflectee.
-										rootPlatform at: m name put: live.
-										(preInstallNames includes: platformName , '/' , m name asString) ifTrue: [
-												(namespace at: platformName asSymbol) at: m name put: live.
-												reboundCount:: reboundCount + 1
-											]
-									]
-							].
-						true
-					] on: Exception
-						do: [:e |
-							errBlock value: 'Install failed: ' , e messageText.
-							false
-						].
-					ok ifTrue: [ doneBlock value: builders size value: reboundCount ].
+							]
+					].
+				true
+			] on: Exception
+				do: [:e |
+					errBlock value: 'Install failed: ' , (messageOf: e).
+					false
+				].
+			ok ifTrue: [ doneBlock value: builders size value: reboundCount ]
+		)
+		public installFilesAt: sha <String> onComplete: doneBlock <[:Integer :Integer | Object]> onError: errBlock <[:String | Object]> = (
+			(* Round-trip the repo's state at sha back into Root, then re-bind into this Repository's namespace ONLY those classes that were already there: the commit's top-level <Class>.ns set may include files committed by other namespaces against the same repo, and installing every file into THIS namespace would pollute it. The classes still exist in Root after the install. doneBlock gets (installedCount, reboundIntoNamespaceCount); errBlock a message on a read, parse or install failure. *)
+			
+			Promise when: (readTextFilesAt: sha)
+				fulfilled: [:all |
+					| files |
+					files:: filterTopLevelNsFiles: all.
+					files isEmpty ifTrue: [
+							errBlock value: 'No top-level .ns files at ' , (sha copyFrom: 1 to: 7)
+						]
+						ifFalse: [ install: files onComplete: doneBlock onError: errBlock ].
 					nil
 				]
-				onError: [:e |
-					errBlock value: 'Read failed: ' , e printString.
+				broken: [:e |
+					errBlock value: 'Read failed: ' , (messageOf: e).
 					nil
 				]
 		)
@@ -2795,19 +2525,9 @@ class Repositories usingPlatform: platform ide: webIde = (
 			^true
 		)
 		public isReadyForHistory ^<Boolean> = (
-			(* Matches the RepositoryPresenter>>startFetch gate. Firing git.log
-	   on a partial / in-flight clone hangs on lightning-fs locks --
-	   exactly the wedge that bit us before (see startFetch comment
-	   at Repositories.ns:1352). MemberHistoryPresenter uses this to
-	   skip its fetch when the repo isn't ready. *)
+			(* Whether there is a working tree to read history from (not a clone in flight, or failed): what the history views wait for. *)
 			
 			^isClonedOrLocalOnly
-		)
-		jsObjectKeyCount: jsObj <Alien> ^<Integer> = (
-			| Object keys |
-			Object:: global at: #Object.
-			keys:: Object keys: jsObj.
-			^keys at: 'length'
 		)
 		public lastOperationIsPending ^<Boolean> = (
 			^lastOperationKind_slot = #pending
@@ -2818,74 +2538,15 @@ class Repositories usingPlatform: platform ide: webIde = (
 		public lastOperationMessage ^<String | Nil> = (
 			^lastOperationMessage_slot
 		)
-		public listFilesAt: sha <String> ^<Alien> = (
-			(* git.listFiles {fs, dir, ref: sha}. Resolves to a JS array of
-	   filepaths in the tree at that commit. *)
-			
-			| opts |
-			opts:: createJSObject.
-			opts at: 'fs' put: fs.
-			opts at: 'dir' put: dir.
-			opts at: 'ref' put: sha.
-			^git listFiles: opts
+		logShasFromRef: ref <String> ^<Promise[List[String]]> = (
+			^git logFrom: ref depth: 200
 		)
-		listFilesAtRef: ref <String> ^<Alien> = (
-			| listOpts |
-			listOpts:: createJSObject.
-			listOpts at: 'fs' put: fs.
-			listOpts at: 'dir' put: dir.
-			listOpts at: 'ref' put: ref.
-			^promise: (git listFiles: listOpts)
-				then: [:arr | arr ]
-				onError: [:err | createJSArray ]
-		)
-		listHEADFiles ^<Alien> = (
-			^listFilesAtRef: 'HEAD'
-		)
-		logShasFromRef: ref <String> ^<Alien> = (
-			| opts |
-			opts:: createJSObject.
-			opts at: 'fs' put: fs.
-			opts at: 'dir' put: dir.
-			opts at: 'ref' put: ref.
-			opts at: 'depth' put: 200.
-			^(git log: opts) then: (js once: [:entries |
-						| shas |
-						shas:: createJSArray.
-						0 to: (entries at: 'length') - 1
-							do: [:i | shas push: ((entries at: i) at: 'oid') ].
-						shas
-					])
-		)
-		makeDefaultAuthor ^<Alien> = (
-			| a |
-			a:: createJSObject.
-			a at: 'name' put: 'IDE User (unconfigured)'.
-			a at: 'email' put: 'unconfigured@newspeak.local'.
-			^a
-		)
-		public memberSourceAt: draftPath <String> in: sha <String> ^<Alien> = (
-			(* Per-member historical source lookup for the permanent Repository
-	   layout (one file per top-level class -- see snapshotFiles). The
-	   draftPath uses the DraftsRepo per-member scheme:
-	     <TopLevel>/.../<Enclosing>/<leaf>
-	   where <leaf> is 'header.ns' | 'method.<sel>.ns' |
-	   'class-method.<sel>.ns' | 'lazy-slot.<name>.ns'.
-	   We project to '<TopLevel>.ns', read & parse the class blob
-	   (with its Newspeak3 preamble intact -- ClassDeclarationBuilder>>
-	   fromUnitSource: expects it), navigate the nested-class chain,
-	   then extract the named member's source.
-	   The synchronous extraction lives in extractMemberSourceFromRaw:
-	   draftPath:sha:segs: so the then: closure stays free of `^`
-	   non-local returns (which would raise CannotReturn after this
-	   method has already returned). Any Error raised by the helper is
-	   trapped and converted to a Promise rejection -- the alien-bridge
-	   constraint is "no exceptions escape from inside then:" (see
-	   feedback_newspeak_js_promise_exceptions). *)
+		public memberSourceAt: draftPath <String> in: sha <String> ^<Promise[String]> = (
+			(* The source at the commit sha of the member draftPath names (the drafts repository's per-member path: <TopLevel>/.../<Enclosing>/<leaf>, leaf 'header.ns', 'method.<sel>.ns', 'class-method.<sel>.ns' or 'lazy-slot.<name>.ns'), from its top-level class file there; broken if it is not there or cannot be parsed. *)
 			
 			| classFile cached segs |
 			cached:: cachedMemberSourceAt: draftPath in: sha.
-			cached isNil ifFalse: [ ^JSPromise resolve: cached ].
+			cached isNil ifFalse: [ ^Promise fulfilled: cached ].
 			classFile:: topLevelClassFileFor: draftPath.
 			
 			(* A platform module's path starts platform/<P>/: its class chain follows. *)
@@ -2893,346 +2554,170 @@ class Repositories usingPlatform: platform ide: webIde = (
 			((draftPath startsWith: 'platform/') and: [ segs size > 3 ]) ifTrue: [
 					segs:: segs copyFrom: 3 to: segs size
 				].
-			^(readBlobAt: classFile in: sha) then: (js once: [:rawSrc |
-						[
-							extractMemberSourceFromRaw: rawSrc
-								draftPath: draftPath
-								sha: sha
-								classFile: classFile
-								segs: segs
-						] on: Exception do: [:e | JSPromise reject: e messageText ]
-					])
+			^when: (readBlobAt: classFile in: sha)
+				do: [:rawSrc |
+					[
+						extractMemberSourceFromRaw: rawSrc
+							draftPath: draftPath
+							sha: sha
+							classFile: classFile
+							segs: segs
+					] on: Error do: [:e | Promise broken: (messageOf: e) ]
+				]
 		)
 		memberSourceCache = (
 			memberSourceCache_slot isNil ifTrue: [ memberSourceCache_slot:: Map new ].
 			^memberSourceCache_slot
 		)
 		memberSourceFrom: group named: n <Symbol> ^<String | Nil> = (
-			(* Linear scan; member counts per class are small. Returns the
-	   matching member's source or nil. *)
-			
 			group do: [:m | m name = n ifTrue: [ ^m source ] ].
 			^nil
 		)
-		mkdirChainFrom: dirs <Alien> index: i <Integer> then: thenBlock <[]> ^<Alien> = (
-			i >= (dirs at: 'length') ifTrue: [ ^thenBlock value ]
-				ifFalse: [
-					^(mkdirIgnoringExisting: (dirs at: i)) then: (js once: [:r |
-								mkdirChainFrom: dirs index: i + 1 then: thenBlock
-							])
+		moveBranchTo: sha <String> then: block <[Object]> ^<Promise> = (
+			(* Move refs/heads/<branch> to sha and check it out (the working tree becomes sha's), then forget what that changes; block's value. *)
+			
+			^when: (git writeRef: 'refs/heads/' , defaultBranch to: sha)
+				do: [:x |
+					when: (git checkout: defaultBranch)
+						do: [:y |
+							invalidateHistoryCache.
+							invalidateAheadBehindCache.
+							blobCache_slot:: nil.
+							block value
+						]
 				]
 		)
-		mkdirIgnoringExisting: path ^<Alien> = (
-			| p |
-			p:: (fs at: #promises) mkdir: path.
-			^promise: p then: [:ok | nil ] onError: [:err | nil ]
-		)
-		parentDirsOf: relpath <String> ^<Alien> = (
-			| result idx |
-			result:: createJSArray.
-			idx:: relpath indexOf: '/' startingAt: 1.
-			[ idx > 0 ] whileTrue: [
-					result push: dir , '/' , (relpath copyFrom: 1 to: idx - 1).
-					idx:: relpath indexOf: '/' startingAt: idx + 1
-				].
-			^result
-		)
-		parentShaOf: entry = (
-			(* First parent of a commit, or nil if it has no parents (root
-	   commit, or first commit that introduced the file). isomorphic-
-	   git represents `commit.parent` as a JS array of SHAs (multiple
-	   for merges); we use the first, matching git's "main-line
-	   history" convention. Defensive against undefined / missing
-	   fields so a malformed entry can't crash the filter. *)
+		parentShaOf: entry <Map> ^<String | Nil> = (
+			(* A commit's first parent (git's main line), or nil for a root commit. *)
 			
-			| commit parents |
-			commit:: entry at: 'commit'.
-			commit isNil ifTrue: [ ^nil ].
-			parents:: commit at: 'parent'.
-			parents isNil ifTrue: [ ^nil ].
-			(parents at: 'length') = 0 ifTrue: [ ^nil ].
-			^parents at: 0
+			| parents = entry at: 'parents' ifAbsent: [ nil ]. |
+			(parents isNil or: [ parents isEmpty ]) ifTrue: [ ^nil ].
+			^parents at: 1
 		)
 		pathHistoryCache = (
 			pathHistoryCache_slot isNil ifTrue: [ pathHistoryCache_slot:: Map new ].
 			^pathHistoryCache_slot
 		)
-		public pull ^<Alien> = (
-			(* Fetch + FF-only merge. Resolves to a JS object describing the
-	   outcome:
-	     {status: 'up-to-date',     sha}                 nothing to do
-	     {status: 'fast-forwarded', sha}                 advanced local
-	     {status: 'diverged', localSha, remoteSha}       local has commits
-	                                                      not on remote;
-	                                                      not advanced
-	   Network / auth failures reject; diverged is a SUCCESSFUL resolve
-	   because it's a valid outcome the user can act on (Force Push,
-	   Fetch+reset, or external merge). *)
+		public pull ^<Promise[Map]> = (
+			(* Fetch, then fast-forward only. Fulfilled with a Map: status 'up-to-date' (and sha), 'fast-forwarded' (and sha), or 'diverged' (and localSha, remoteSha: local has commits the remote has not; nothing moved) -- a valid outcome the user can act on (Force Push, Fetch, or a merge elsewhere). Broken on a network or authentication failure. *)
 			
-			| fetchOpts host pat |
-			remoteUrl isNil ifTrue: [ ^JSPromise reject: 'Local-only repo has no remote' ].
-			fetchOpts:: createJSObject.
-			fetchOpts at: 'fs' put: fs.
-			fetchOpts at: 'http' put: http.
-			fetchOpts at: 'dir' put: dir.
-			fetchOpts at: 'url' put: remoteUrl.
-			fetchOpts at: 'ref' put: defaultBranch.
-			fetchOpts at: 'singleBranch' put: true.
-			corsProxyUrl isNil ifFalse: [ fetchOpts at: 'corsProxy' put: corsProxyUrl ].
-			
-			(* Authenticated fetch when a PAT is stored. Public repos work
-	   without; private repos need it. *)
-			host:: ide repositories hostFromUrl: remoteUrl.
-			pat:: ide repositories storedPATForHost: host.
-			pat isNil ifFalse: [
-					fetchOpts at: 'onAuth'
-						put: [:authUrl :authPrevious |
-							| obj |
-							obj:: JSON parse: '{}'.
-							obj at: 'username' put: 'x-access-token'.
-							obj at: 'password' put: pat.
-							obj
+			remoteUrl isNil ifTrue: [ ^Promise broken: 'Local-only repo has no remote' ].
+			^when: (git fetch: remoteUrl branch: defaultBranch token: remoteToken)
+				do: [:x |
+					invalidateAheadBehindCache.
+					pullCheckAndAdvance
+				]
+		)
+		pullCheckAndAdvance ^<Promise[Map]> = (
+			^when: (git resolveRef: 'refs/remotes/origin/' , defaultBranch)
+				do: [:remoteSha |
+					remoteSha isNil ifTrue: [
+							Promise broken: 'The remote has no branch ' , defaultBranch
 						]
-				].
-			^(git fetch: fetchOpts) then: (js once: [:fr |
-						invalidateAheadBehindCache.
-						pullCheckAndAdvance
-					])
-		)
-		pullAdvanceTo: remoteSha <String> ^<Alien> = (
-			| writeRefOpts |
-			writeRefOpts:: createJSObject.
-			writeRefOpts at: 'fs' put: fs.
-			writeRefOpts at: 'dir' put: dir.
-			writeRefOpts at: 'ref' put: 'refs/heads/' , defaultBranch.
-			writeRefOpts at: 'value' put: remoteSha.
-			writeRefOpts at: 'force' put: true.
-			^(git writeRef: writeRefOpts) then: (js once: [:wr |
-						| checkoutOpts |
-						checkoutOpts:: createJSObject.
-						checkoutOpts at: 'fs' put: fs.
-						checkoutOpts at: 'dir' put: dir.
-						checkoutOpts at: 'ref' put: defaultBranch.
-						checkoutOpts at: 'force' put: true.
-						(git checkout: checkoutOpts) then: (js once: [:cr |
-									| r |
-									invalidateHistoryCache.
-									invalidateAheadBehindCache.
-									blobCache_slot:: nil.
-									r:: createJSObject.
-									r at: 'status' put: 'fast-forwarded'.
-									r at: 'sha' put: remoteSha.
-									r
-								])
-					])
-		)
-		pullCheckAndAdvance ^<Alien> = (
-			| remoteOpts |
-			remoteOpts:: createJSObject.
-			remoteOpts at: 'fs' put: fs.
-			remoteOpts at: 'dir' put: dir.
-			remoteOpts at: 'ref' put: 'refs/remotes/origin/' , defaultBranch.
-			^(git resolveRef: remoteOpts) then: (js once: [:remoteSha |
-						| localOpts |
-						localOpts:: createJSObject.
-						localOpts at: 'fs' put: fs.
-						localOpts at: 'dir' put: dir.
-						localOpts at: 'ref' put: 'refs/heads/' , defaultBranch.
-						promise: (git resolveRef: localOpts)
-							then: [:localSha | pullCompareLocal: localSha remote: remoteSha ]
-							onError: [:e |
-								
-								(* No local branch ref yet -- treat as FF from nothing. *)
-								pullAdvanceTo: remoteSha
-							]
-					])
-		)
-		pullCompareLocal: localSha <String> remote: remoteSha <String> ^<Alien> = (
-			localSha = remoteSha ifTrue: [
-					| r |
-					r:: createJSObject.
-					r at: 'status' put: 'up-to-date'.
-					r at: 'sha' put: localSha.
-					^JSPromise resolve: r
-				].
-			
-			(* FF iff local is an ancestor of remote -- i.e. localSha appears
-	   somewhere in remote's history within the log depth. *)
-			^(logShasFromRef: remoteSha) then: (js once: [:remoteShas |
-						| Set s |
-						Set:: global at: #Set.
-						s:: Set new.
-						0 to: (remoteShas at: 'length') - 1 do: [:i | s add: (remoteShas at: i) ].
-						(s has: localSha) ifTrue: [ pullAdvanceTo: remoteSha ]
-							ifFalse: [
-								| r |
-								r:: createJSObject.
-								r at: 'status' put: 'diverged'.
-								r at: 'localSha' put: localSha.
-								r at: 'remoteSha' put: remoteSha.
-								JSPromise resolve: r
-							]
-					])
-		)
-		public push ^<Alien> = (
-			^pushForce: false
-		)
-		public pushForce: force <Boolean> ^<Alien> = (
-			(* git push origin <defaultBranch>. Uses the host-keyed PAT from
-	   localStorage for HTTPS basic auth via the onAuth callback.
-	   Set force=true to overwrite the remote ref unconditionally
-	   (destroys remote history -- the menu's "Force Push" affordance
-	   prompts before passing this). Returns the JS push result on
-	   success (the {ok, refs, errors} structure isomorphic-git uses).
-	   Rejects if no remote / no PAT / git.push itself fails (network,
-	   auth, non-FF). *)
-			
-			| pushOpts host pat |
-			remoteUrl isNil ifTrue: [ ^JSPromise reject: 'Local-only repo has no remote' ].
-			host:: ide repositories hostFromUrl: remoteUrl.
-			pat:: ide repositories storedPATForHost: host.
-			pat isNil ifTrue: [
-					^JSPromise reject: 'No PAT stored for ' , host , '. Set one via the Push menu item.'
-				].
-			pushOpts:: createJSObject.
-			pushOpts at: 'fs' put: fs.
-			pushOpts at: 'http' put: http.
-			pushOpts at: 'dir' put: dir.
-			pushOpts at: 'url' put: remoteUrl.
-			pushOpts at: 'ref' put: defaultBranch.
-			force ifTrue: [ pushOpts at: 'force' put: true ].
-			corsProxyUrl isNil ifFalse: [ pushOpts at: 'corsProxy' put: corsProxyUrl ].
-			
-			(* onAuth is invoked by isomorphic-git when the remote requires
-	   credentials. The block is passed through the alien bridge as
-	   an expat and called synchronously. For GitHub PATs, any non-
-	   empty username works; we send 'x-access-token' as a convention.
-	   For other providers (GitLab, Bitbucket, Gitea) the same shape
-	   typically works with token auth. *)
-			pushOpts at: 'onAuth'
-				put: [:authUrl :authPrevious |
-					| obj |
-					obj:: JSON parse: '{}'.
-					obj at: 'username' put: 'x-access-token'.
-					obj at: 'password' put: pat.
-					obj
-				].
-			^(git push: pushOpts) then: (js once: [:result |
-						| ok dump |
-						ok:: [ result at: 'ok' ] on: Exception do: [:e | nil ].
-						ok = true ifTrue: [
-								invalidateAheadBehindCache.
-								result
-							]
-							ifFalse: [
-								dump:: [ JSON stringify: result ] on: Exception
-									do: [:e | '<not serializable>' ].
-								JSPromise reject: 'Push refused (' , dump , ')'
-							]
-					])
-		)
-		raceArrayOf: p1 and: p2 ^<Alien> = (
-			(* JS-side Array containing two Promises. Promise.race takes an
-	   iterable; passing a Newspeak Array literal `{p1. p2}` would ship
-	   a non-bilingual Newspeak object across the alien bridge and fail
-	   rawPush:. *)
-			
-			| arr |
-			arr:: createJSArray.
-			arr push: p1.
-			arr push: p2.
-			^arr
-		)
-		public readBlobAt: filepath <String> in: sha <String> ^<Alien> = (
-			(* Resolves to the decoded text of filepath at commit sha. Caches
-	   the result on first read. *)
-			
-			| opts cached |
-			cached:: cachedBlobAt: filepath in: sha.
-			cached isNil ifFalse: [ ^JSPromise resolve: cached ].
-			opts:: createJSObject.
-			opts at: 'fs' put: fs.
-			opts at: 'dir' put: dir.
-			opts at: 'oid' put: sha.
-			opts at: 'filepath' put: filepath.
-			^(git readBlob: opts) then: (js once: [:result |
-						| content |
-						content:: TextDecoder new decode: (result at: 'blob').
-						blobCache at: (blobCacheKey: filepath sha: sha) put: content.
-						content
-					])
-		)
-		public readHEADTextFiles ^<Alien> = (
-			(* Resolves to a JS object {path -> content} of every file at HEAD
-	   in this repo. Empty object if HEAD doesn't exist yet (fresh init,
-	   no commits) or any read error occurs. Returns JS object (not
-	   Newspeak Map) because Newspeak Maps don't survive crossing the
-	   JS Promise resolution boundary intact; callers convert via
-	   jsObjectToMap: in their then: callback. *)
-			
-			^promise: ensureInitialized
-				then: [:r | readHEADTextFilesInner ]
-				onError: [:err | createJSObject ]
-		)
-		readHEADTextFilesInner ^<Alien> = (
-			(* Resolve HEAD to a concrete SHA first, then read each path's
-	   blob at that SHA. isomorphic-git's git.readBlob takes oid which
-	   nominally accepts symbolic refs like 'HEAD', but in practice
-	   resolving up front is more reliable across versions and gives
-	   us a clean "HEAD doesn't exist" path via the resolveRef
-	   rejection. *)
-			
-			| refOpts |
-			refOpts:: createJSObject.
-			refOpts at: 'fs' put: fs.
-			refOpts at: 'dir' put: dir.
-			refOpts at: 'ref' put: 'HEAD'.
-			^promise: (git resolveRef: refOpts)
-				then: [:headSha | readTextFilesAtSha: headSha ]
-				onError: [:err | createJSObject ]
-		)
-		public readTextFilesAt: sha <String> ^<Alien> = (
-			(* Public entry point: resolves to a JS object {path -> content}
-	   of every file in the repo at commit sha. Used by installFilesAt:
-	   to round-trip a past commit back into the live namespace. *)
-			
-			^promise: ensureInitialized
-				then: [:r | readTextFilesAtSha: sha ]
-				onError: [:err | createJSObject ]
-		)
-		readTextFilesAtSha: sha <String> ^<Alien> = (
-			^promise: (listFilesAtRef: sha)
-				then: [:paths |
-					| promises result count |
-					count:: paths at: 'length'.
-					result:: createJSObject.
-					count = 0 ifTrue: [ JSPromise resolve: result ]
 						ifFalse: [
-							promises:: createJSArray.
-							0 to: count - 1
-								do: [:i |
-									| path |
-									path:: paths at: i.
-									promises push: (promise: (readBlobAt: path in: sha)
-											then: [:content |
-												result at: path put: content.
-												nil
-											]
-											onError: [:err | nil ])
-								].
-							(JSPromise all: promises) then: (js once: [:done | result ])
+							when: (git resolveRef: 'refs/heads/' , defaultBranch)
+								do: [:localSha |
+									localSha isNil ifTrue: [ pullFastForwardTo: remoteSha ]
+										ifFalse: [ pullCompareLocal: localSha remote: remoteSha ]
+								]
 						]
 				]
-				onError: [:err | createJSObject ]
+		)
+		pullCompareLocal: localSha <String> remote: remoteSha <String> ^<Promise[Map]> = (
+			localSha = remoteSha ifTrue: [
+					^Promise fulfilled: (Map new at: 'status' put: 'up-to-date';
+							at: 'sha' put: localSha;
+							yourself)
+				].
+			
+			(* A fast-forward iff local is an ancestor of remote: among remote's last 200 commits. *)
+			^when: (logShasFromRef: remoteSha)
+				do: [:remoteShas |
+					(remoteShas includes: localSha) ifTrue: [ pullFastForwardTo: remoteSha ]
+						ifFalse: [
+							Map new at: 'status' put: 'diverged';
+								at: 'localSha' put: localSha;
+								at: 'remoteSha' put: remoteSha;
+								yourself
+						]
+				]
+		)
+		pullFastForwardTo: remoteSha <String> ^<Promise[Map]> = (
+			^moveBranchTo: remoteSha
+				then: [
+					Map new at: 'status' put: 'fast-forwarded';
+						at: 'sha' put: remoteSha;
+						yourself
+				]
+		)
+		public push ^<Promise> = (
+			^pushForce: false
+		)
+		public pushForce: force <Boolean> ^<Promise> = (
+			(* Push the branch to remoteUrl with the access token stored for its host; force overwrites the remote's branch (and the history only it has: the menu's Force Push asks first). Broken with no remote or no token, or if the push fails (network, authentication, not a fast-forward). *)
+			
+			| token |
+			remoteUrl isNil ifTrue: [ ^Promise broken: 'Local-only repo has no remote' ].
+			token:: remoteToken.
+			token isNil ifTrue: [
+					^Promise broken: 'No PAT stored for ' , (hostFromUrl: remoteUrl) , '. Set one via the Push menu item.'
+				].
+			^when: (git push: remoteUrl branch: defaultBranch force: force token: token)
+				do: [:result |
+					invalidateAheadBehindCache.
+					result
+				]
+		)
+		public readBlobAt: filepath <String> in: sha <String> ^<Promise[String]> = (
+			(* The text of filepath at the commit sha; broken if it is not there. Cached. *)
+			
+			| cached |
+			cached:: cachedBlobAt: filepath in: sha.
+			cached isNil ifFalse: [ ^Promise fulfilled: cached ].
+			^when: (git readFile: filepath at: sha)
+				do: [:content |
+					content isNil ifTrue: [
+							Promise broken: 'No ' , filepath , ' at ' , (sha copyFrom: 1
+									to: (7 min: sha size))
+						]
+						ifFalse: [ blobCache at: (blobCacheKey: filepath sha: sha) put: content ]
+				]
+		)
+		public readHEADTextFiles ^<Promise[Map[String, String]]> = (
+			(* Every file at HEAD, by its path; none before the first commit, or if they cannot be read. *)
+			
+			^Promise when: headSha
+				fulfilled: [:sha |
+					sha isNil ifTrue: [ Map new ] ifFalse: [ readTextFilesAt: sha ]
+				]
+				broken: [:why | Map new ]
+		)
+		public readTextFilesAt: sha <String> ^<Promise[Map[String, String]]> = (
+			(* Every file at the commit sha, by its path (one that cannot be read is left out). Every read starts at once. *)
+			
+			^when: (git filesAt: sha)
+				do: [:paths |
+					| result reads chain |
+					result:: Map new.
+					reads:: paths collect: [:p | git readFile: p at: sha ].
+					chain:: Promise fulfilled: nil.
+					1 to: paths size
+						do: [:i |
+							chain:: when: chain
+								do: [:x |
+									Promise when: (reads at: i)
+										fulfilled: [:content |
+											content isNil ifFalse: [ result at: (paths at: i) put: content ].
+											nil
+										]
+										broken: [:why | nil ]
+								]
+						].
+					when: chain do: [:x | result ]
+				]
 		)
 		public rebindToNamespaceKey: newKey <String> = (
-			(* Repoint this repository at a different namespace, looked up in
-	   Root. Atomic update of namespaceKey + namespace + persistence.
-	   Raises if the key doesn't resolve to an existing namespace.
-	   Doesn't touch the IndexedDB working tree -- the same on-disk
-	   .ns files now scope to a different namespace. The first commit
-	   after a rebind re-syncs the file preambles (Newspeak3\n
-	   '<namespaceKey>'\n) to the new key. *)
+			(* Repoint this repository at a different namespace, looked up in Root. Atomic update of namespaceKey + namespace + persistence. Raises if the key doesn't resolve to an existing namespace. Doesn't touch the working tree -- the same .ns files now scope to a different namespace. The first commit after a rebind re-syncs the file preambles (Newspeak3\n'<namespaceKey>'\n) to the new key. *)
 			
 			| newNs |
 			newNs:: Root at: newKey asSymbol
@@ -3241,82 +2726,34 @@ class Repositories usingPlatform: platform ide: webIde = (
 			namespace:: newNs.
 			ide repositories persistRepository: self
 		)
-		removeDir: path <String> withPromises: fsPromises <Alien> ^<Alien> = (
-			(* readdir + recursively remove every entry + rmdir the now-empty
-	   directory. Uses JSPromise.all over a JS array of child-removal
-	   promises (Newspeak Array {...} would fail the alien bridge). *)
+		remoteToken ^<String | Nil> = (
+			(* The access token stored for remoteUrl's host, if any. *)
 			
-			^(fsPromises readdir: path) then: (js once: [:entries |
-						| childPromises childCount jsArr |
-						childCount:: entries at: 'length'.
-						jsArr:: createJSArray.
-						0 to: childCount - 1
-							do: [:i |
-								jsArr push: (removePathRecursively: path , '/' , (entries at: i))
-							].
-						(JSPromise all: jsArr) then: (js once: [:r | fsPromises rmdir: path ])
-					])
-		)
-		removePathRecursively: path <String> ^<Alien> = (
-			(* Stat the path. If a directory, recursively remove + rmdir; else
-	   unlink. lightning-fs Stats exposes a string `type` property
-	   ('file', 'dir', or 'symlink'). *)
-			
-			| fsPromises |
-			fsPromises:: fs at: #promises.
-			^promise: (fsPromises stat: path)
-				then: [:stats |
-					(stats at: 'type') = 'dir' ifTrue: [
-							removeDir: path withPromises: fsPromises
-						]
-						ifFalse: [ fsPromises unlink: path ]
-				]
-				onError: [:err | nil ]
+			^storedPATForHost: (hostFromUrl: remoteUrl)
 		)
 		public resetCloneState = (
-			(* Drop the cached clone status / history / blobs so the next clone
-	   attempt starts fresh. Does NOT touch the underlying lightning-fs
-	   store; isomorphic-git's clone is tolerant of an existing dir with
-	   prior .git content, so the next attempt typically Just Works. *)
+			(* Forget the clone's state and the history, so that the next clone starts afresh (cloneFromRemote empties the working tree first). *)
 			
 			cloneStatus_slot:: nil.
 			cloneError_slot:: nil.
 			historyCache_slot:: nil
 		)
 		public restoreCloneStateAsClonedOrLocalOnly = (
-			(* Used by Repositories>>restorePersistedRepositories on reload. The
-	   IDB-backed working dir survived; mark the repo as cloned (or
-	   local-only) so the presenter's startFetch gating lets git.log
-	   run. A bad on-disk state surfaces as a Failed-history error
-	   with a Retry button — better than hanging on "Loading...". *)
+			(* After a reload (Repositories>>restorePersistedRepositories): the working tree survived, so mark the repo as cloned (or local-only) and let the presenter read its history. A bad working tree shows as a failed history, with a Retry. *)
 			
 			cloneStatus_slot:: remoteUrl isNil ifTrue: [ #localOnly ]
 				ifFalse: [ #cloned ].
-			cloneError_slot:: nil.
-			initialized_slot:: true
-		)
-		safeErrorString: err = (
-			(* Defensive printString — if the JS Error's toString throws (custom
-	   getters, etc.) we mustn't propagate that out of the rejection
-	   handler since raising inside a Promise then/onRejected closure
-	   corrupts the alien bridge (see CLAUDE memory). *)
-			
-			^[ err printString ] on: Exception do: [:e | '<unprintable error>' ]
+			cloneError_slot:: nil
 		)
 		public setLastOperation: msg <String> kind: k <Symbol> = (
 			lastOperationMessage_slot:: msg.
 			lastOperationKind_slot:: k
 		)
 		public snapshotFiles ^<Map[Symbol, Object]> = (
-			(* Walk this repo's namespace and emit a conventional-layout
-	   snapshot. Returns a Map with two keys:
-	     #files    -> Map[String, String]  ('<ClassName>.ns' -> source)
-	     #skipped  -> List[String]         human-readable lines describing
-	                                       every non-class entry that didn't
-	                                       make it into the snapshot.
-	   File source format: 'Newspeak3\n<namespaceKey>\n' + class
-	   declaration source from the live mirror (nested classes inlined,
-	   lazy slots preserved -- see PrimordialSoup/Mirrors.ns:627). *)
+			(* Walk this repo's namespace and emit a conventional-layout snapshot. Returns a Map with two keys:
+     #files    -> Map[String, String]  ('<ClassName>.ns' -> source)
+     #skipped  -> List[String]         human-readable lines describing every non-class entry that didn't make it into the snapshot.
+   File source format: 'Newspeak3\n<namespaceKey>\n' + class declaration source from the live mirror (nested classes inlined, lazy slots preserved -- see PrimordialSoup/Mirrors.ns:627). *)
 			
 			| files skipped |
 			files:: Map new.
@@ -3356,23 +2793,15 @@ class Repositories usingPlatform: platform ide: webIde = (
 				at: #skipped put: skipped;
 				yourself
 		)
-		sourceOrNil: dp <String> at: sha <String> ^<Alien[Promise]> = (
-			(* Wrap memberSourceAt:in: so the caller can treat present-vs-
-	   absent symmetrically: a parse failure or member-not-found at
-	   a given sha resolves to nil rather than failing the whole
-	   Promise.all. The then: identity is wrapped in the on:Exception
-	   backstop for the same reason as the rest of the chain. *)
+		sourceOrNil: dp <String> at: sha <String> ^<Promise[String | Nil]> = (
+			(* memberSourceAt:in:, nil where the member is not there or cannot be had: present and absent compare alike. *)
 			
-			^promise: (memberSourceAt: dp in: sha)
-				then: [:src |
-					[ src ] on: Exception do: [:e | JSPromise reject: e messageText ]
-				]
-				onError: [:e | nil ]
+			^Promise when: (memberSourceAt: dp in: sha)
+				fulfilled: [:src | src ]
+				broken: [:why | nil ]
 		)
 		splitPath: path <String> ^<List[String]> = (
-			(* Split a draftPath on '/'. Path is well-formed (no leading or
-	   trailing slash by construction). String>>at: returns an Integer
-	   rune so we navigate by indexOf:startingAt: instead. *)
+			(* Split a draftPath on '/'. Path is well-formed (no leading or trailing slash by construction). String>>at: returns an Integer rune so we navigate by indexOf:startingAt: instead. *)
 			
 			| segs start idx |
 			segs:: List new.
@@ -3386,122 +2815,29 @@ class Repositories usingPlatform: platform ide: webIde = (
 			start <= path size ifTrue: [ segs add: (path copyFrom: start to: path size) ].
 			^segs
 		)
-		stageAndDiff: files <Map[String, String]> removals: removalPaths <Alien> ^<Alien> = (
-			| stagePromises filepathsForMatrix |
-			stagePromises:: createJSArray.
-			filepathsForMatrix:: createJSArray.
-			files keysAndValuesDo: [:fn :content |
-					| addOpts |
-					addOpts:: createJSObject.
-					addOpts at: 'fs' put: fs.
-					addOpts at: 'dir' put: dir.
-					addOpts at: 'filepath' put: fn.
-					stagePromises push: (git add: addOpts).
-					filepathsForMatrix push: fn
-				].
-			0 to: (removalPaths at: 'length') - 1
-				do: [:i |
-					| p remOpts |
-					p:: removalPaths at: i.
-					remOpts:: createJSObject.
-					remOpts at: 'fs' put: fs.
-					remOpts at: 'dir' put: dir.
-					remOpts at: 'filepath' put: p.
-					stagePromises push: (git remove: remOpts).
-					filepathsForMatrix push: p
-				].
-			(filepathsForMatrix at: 'length') = 0 ifTrue: [
-					| empty |
-					empty:: createJSObject.
-					empty at: 'added' put: createJSArray.
-					empty at: 'modified' put: createJSArray.
-					empty at: 'removed' put: createJSArray.
-					^JSPromise resolve: empty
-				].
-			^(JSPromise all: stagePromises) then: (js once: [:r |
-						| matrixOpts |
-						matrixOpts:: createJSObject.
-						matrixOpts at: 'fs' put: fs.
-						matrixOpts at: 'dir' put: dir.
-						matrixOpts at: 'filepaths' put: filepathsForMatrix.
-						promise: (git statusMatrix: matrixOpts)
-							then: [:matrix | classifyMatrix: matrix ]
-							onError: [:err | classifyAsAllAdded: files ]
-					])
-		)
-		stageSubtreeReplacements: prefixes <Array[String]> newFiles: files <Map[String, String]> ^<Alien> = (
-			^ensureInitialized then: (js once: [:r |
-						listHEADFiles then: (js once: [:headFiles |
-									| priorUnderPrefixes removalPaths writePromises |
-									priorUnderPrefixes:: createJSArray.
-									0 to: (headFiles at: 'length') - 1
-										do: [:i |
-											| p anyMatch |
-											p:: headFiles at: i.
-											anyMatch:: false.
-											prefixes do: [:pref |
-													(p startsWith: pref) ifTrue: [ anyMatch:: true ]
-												].
-											anyMatch ifTrue: [ priorUnderPrefixes push: p ]
-										].
-									removalPaths:: createJSArray.
-									0 to: (priorUnderPrefixes at: 'length') - 1
-										do: [:i |
-											| p = priorUnderPrefixes at: i. |
-											(files includesKey: p) ifFalse: [ removalPaths push: p ]
-										].
-									writePromises:: createJSArray.
-									files keysAndValuesDo: [:fn :content |
-											writePromises push: (writeFileEnsuringDirs: fn with: content)
-										].
-									0 to: (removalPaths at: 'length') - 1
-										do: [:i |
-											writePromises push: ((fs at: #promises) unlink: dir , '/' , (removalPaths at: i))
-										].
-									(JSPromise all: writePromises) then: (js once: [:r2 |
-												stageAndDiff: files removals: removalPaths
-											])
-								])
-					])
-		)
-		public stageTopLevelNsReplacements: files <Map[String, String]> ^<Alien> = (
-			(* Stage `files` (top-level <Class>.ns map) as additions / updates.
-	   Does NOT remove any HEAD file -- a class disappearing from a
-	   user's namespace is not the same as the corresponding repo file
-	   needing deletion, because a repo's top-level .ns set is the
-	   union of every namespace that touches it (and we don't have a
-	   per-namespace ownership manifest yet). Explicit removal lives
-	   in a separate workflow. Resolves to a JS
-	   {added, modified, removed} diff against HEAD; removed is
-	   always empty. *)
+		public stageTopLevelNsReplacements: files <Map[String, String]> ^<Promise[Map]> = (
+			(* Write and stage files (the top-level <Class>.ns set), removing nothing: a class missing from the namespace does not mean its file should go, since a repo's top-level .ns set is the union of every namespace that touches it (there is no per-namespace ownership manifest yet). What changed against HEAD: a List of paths for each of 'added', 'modified' and 'removed' (always empty). *)
 			
-			^ensureInitialized then: (js once: [:r |
-						| writePromises noRemovals |
-						noRemovals:: createJSArray.
-						writePromises:: createJSArray.
-						files keysAndValuesDo: [:fn :content |
-								writePromises push: (writeFileEnsuringDirs: fn with: content)
-							].
-						(JSPromise all: writePromises) then: (js once: [:r2 |
-									stageAndDiff: files removals: noRemovals
-								])
-					])
+			| paths = List new. |
+			files keysAndValuesDo: [:path :contents | paths add: path ].
+			^when: ensureInitialized
+				do: [:x |
+					when: (inOrder: paths
+							do: [:path | git writeFile: path contents: (files at: path) ])
+						do: [:y | when: (git add: paths) do: [:z | changesOf: paths ] ]
+				]
 		)
-		public stageWholeNamespace: files <Map[String, String]> ^<Alien> = (
-			(* Stage `files` as the complete working-tree contents. Files in
-	   HEAD that aren't in `files` are unlinked + git-removed. Resolves
-	   to a JS {added, modified, removed} diff against HEAD.
-	   WARNING: this scope replaces EVERY file in the working tree --
-	   not what a namespace-scoped commit wants. Use
-	   stageTopLevelNsReplacements: for that. *)
+		storeKey ^<String> = (
+			(* The git service's name for this repository: its store's name less the prefix every store of the web's has (newspeak-repo-, as repositoryNamed: puts it back). *)
 			
-			^stageSubtreeReplacements: {''. } newFiles: files
+			| prefix = 'newspeak-repo-'. |
+			^(localStoreName startsWith: prefix) ifTrue: [
+					localStoreName copyFrom: prefix size + 1 to: localStoreName size
+				]
+				ifFalse: [ localStoreName ]
 		)
 		topLevelClassFileFor: draftPath <String> ^<String> = (
-			(* '<TopLevel>/Enclosing/method.foo.ns' -> '<TopLevel>.ns', and a
-	   platform module's 'platform/<P>/<TopLevel>/...' ->
-	   'platform/<P>/<TopLevel>.ns'. No slash -> already a top-level
-	   (e.g. 'header.ns' on a top-level class itself), use as-is. *)
+			(* '<TopLevel>/Enclosing/method.foo.ns' -> '<TopLevel>.ns', and a platform module's 'platform/<P>/<TopLevel>/...' -> 'platform/<P>/<TopLevel>.ns'. No slash -> already a top-level (e.g. 'header.ns' on a top-level class itself), use as-is. *)
 			
 			| idx |
 			(draftPath startsWith: 'platform/') ifTrue: [
@@ -3516,22 +2852,12 @@ class Repositories usingPlatform: platform ide: webIde = (
 			idx = 0 ifTrue: [ ^draftPath ].
 			^(draftPath copyFrom: 1 to: idx - 1) , '.ns'
 		)
-		public wipeLocalStore ^<Alien> = (
-			(* Recursively delete the working dir from the lightning-fs store.
-	   lightning-fs only exposes POSIX rmdir (empty dir) and unlink
-	   (file); there's no recursive rm, so we walk the tree in
-	   post-order. Resolves on any outcome — success, missing dir, or
-	   partial failure — so callers can chain a navigation without
-	   worrying about edge cases. *)
+		public wipeLocalStore ^<Promise> = (
+			(* Remove the working tree and history -- never an existing checkout's (checkoutPath). Fulfilled however that goes (with nil), so that callers can go on to navigate regardless. *)
 			
-			^promise: (removePathRecursively: dir)
-				then: [:r | nil ]
-				onError: [:err | nil ]
-		)
-		writeFileEnsuringDirs: relpath <String> with: content <String> ^<Alien> = (
-			^mkdirChainFrom: (parentDirsOf: relpath)
-				index: 0
-				then: [ (fs at: #promises) writeFile: dir , '/' , relpath with: content ]
+			checkoutPath isNil ifFalse: [ ^Promise fulfilled: nil ].
+			ready_slot:: nil.
+			^Promise when: git removeAll fulfilled: [:x | nil ] broken: [:why | nil ]
 		)
 	) : ()
 	public class RepositoryListPresenter onSubject: s <RepositoryListSubject> = ProgrammingPresenter onSubject: s (
@@ -3596,13 +2922,15 @@ presenter. The header provides the following buttons:
 			(* Same as delete, plus wipes the lightning-fs working dir so the
 	   IDB store doesn't accumulate orphaned data. *)
 			
-			r wipeLocalStore then: (js once: [:x |
-						updateGUI: [
-								Root removeKey: r name asSymbol ifAbsent: [].
-								ide repositories unpersistRepositoryNamed: r name
-							].
-						nil
-					])
+			promise: r wipeLocalStore
+				then: [:x |
+					updateGUI: [
+							Root removeKey: r name asSymbol ifAbsent: [].
+							ide repositories unpersistRepositoryNamed: r name
+						].
+					nil
+				]
+				onError: [:e | nil ]
 		)
 		respondToDeleteRow: r <Repository> = (
 			(* Remove the repository from Root + localStorage WITHOUT opening
@@ -3729,7 +3057,7 @@ subjects + presenters + bodyArea toggle trees until the VM OOMs. *) Map new.
 					loadFailed_slot isNil ifTrue: [ ^label: 'Loading history...' ]
 						ifFalse: [ ^label: 'Failed to load history: ' , loadFailed_slot ]
 				].
-			(cached at: 'length') = 0 ifTrue: [ ^label: 'No commits yet.' ].
+			cached isEmpty ifTrue: [ ^label: 'No commits yet.' ].
 			^logColumnFor: cached
 		)
 		public collapseAll = (
@@ -3741,9 +3069,9 @@ subjects + presenters + bodyArea toggle trees until the VM OOMs. *) Map new.
 			| sha shortSha message firstLine timestamp dateStr |
 			sha:: entry at: 'oid'.
 			shortSha:: sha copyFrom: 1 to: 7.
-			message:: (entry at: 'commit') at: 'message'.
+			message:: entry at: 'message'.
 			firstLine:: firstLineOf: message.
-			timestamp:: ((entry at: 'commit') at: 'author') at: 'timestamp'.
+			timestamp:: entry at: 'timestamp'.
 			dateStr:: formatTimestamp: timestamp.
 			^row: {(link: shortSha action: [ toggle expand ]) color: actionLinkColor. smallBlank. label: dateStr. smallBlank. label: firstLine. filler. }
 		)
@@ -3769,7 +3097,12 @@ subjects + presenters + bodyArea toggle trees until the VM OOMs. *) Map new.
 							]. }). mediumBlank. row: {(label: 'Remote: ') bold. label: (subject repository remoteUrl isNil ifTrue: [
 								'(local only)'
 							]
-							ifFalse: [ subject repository remoteUrl ]). filler. }. row: {(label: 'Branch: ') bold. label: subject repository defaultBranch. filler. }. row: {(label: 'Namespace: ') bold. link: subject repository namespaceKey
+							ifFalse: [ subject repository remoteUrl ]). filler. }. subject repository checkoutPath isNil ifTrue: [
+						nothing
+					]
+					ifFalse: [
+						row: {(label: 'Checkout: ') bold. label: subject repository checkoutPath. filler. }
+					]. row: {(label: 'Branch: ') bold. label: subject repository defaultBranch. filler. }. row: {(label: 'Namespace: ') bold. link: subject repository namespaceKey
 						action: [
 							| nsKey nsValue |
 							nsKey:: subject repository namespaceKey asSymbol.
@@ -3818,8 +3151,7 @@ subjects + presenters + bodyArea toggle trees until the VM OOMs. *) Map new.
 				]
 				onError: [:e |
 					| msg |
-					msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-					msg isNil ifTrue: [ msg:: e printString ].
+					msg:: messageOf: e.
 					repo setLastOperation: 'Fetch failed: ' , msg kind: #failure.
 					refreshFromAsync.
 					nil
@@ -3863,9 +3195,10 @@ subjects + presenters + bodyArea toggle trees until the VM OOMs. *) Map new.
 				]
 				onError: [:e |
 					| msg nonFF |
-					msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-					msg isNil ifTrue: [ msg:: e printString ].
-					nonFF:: msg includesSubstring: 'not a simple fast-forward'.
+					msg:: messageOf: e.
+					nonFF:: (msg includesSubstring: 'fast-forward') or: [
+							msg includesSubstring: 'fetch first'
+						].
 					nonFF ifTrue: [
 							repo setLastOperation: 'Push rejected: remote has commits you don''t have locally. Use Force Push or Pull to reconcile.'
 								kind: #failure
@@ -3897,8 +3230,7 @@ subjects + presenters + bodyArea toggle trees until the VM OOMs. *) Map new.
 				]
 				onError: [:e |
 					| msg |
-					msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-					msg isNil ifTrue: [ msg:: e printString ].
+					msg:: messageOf: e.
 					repo setLastOperation: 'Force push failed: ' , msg kind: #failure.
 					refreshFromAsync.
 					nil
@@ -3913,10 +3245,10 @@ subjects + presenters + bodyArea toggle trees until the VM OOMs. *) Map new.
 			| sha shortSha message timestamp dateStr authorName changesetSubject |
 			sha:: entry at: 'oid'.
 			shortSha:: sha copyFrom: 1 to: 7.
-			message:: (entry at: 'commit') at: 'message'.
-			timestamp:: ((entry at: 'commit') at: 'author') at: 'timestamp'.
+			message:: entry at: 'message'.
+			timestamp:: entry at: 'timestamp'.
 			dateStr:: formatTimestamp: timestamp.
-			authorName:: ((entry at: 'commit') at: 'author') at: 'name'.
+			authorName:: entry at: 'author'.
 			
 			(* Build (or reuse) a read-only changeset subject for this commit
 	   vs its first parent. The subject is cached on the presenter
@@ -4019,8 +3351,7 @@ The header provides the following buttons:
 		logColumnFor: entries = (
 			| toggles |
 			toggles:: List new.
-			0 to: (entries at: 'length') - 1
-				do: [:i | toggles add: (logToggleFor: (entries at: i)) ].
+			entries do: [:e | toggles add: (logToggleFor: e) ].
 			contentListSlot:: zebra: (taggedColumn: toggles).
 			^contentListSlot
 		)
@@ -4174,14 +3505,16 @@ The header provides the following buttons:
 			
 			| repo |
 			repo:: subject repository.
-			repo wipeLocalStore then: (js once: [:r |
-						updateGUI: [
-								Root removeKey: repo name asSymbol ifAbsent: [].
-								ide repositories unpersistRepositoryNamed: repo name.
-								enterSubject:: RepositoryListSubject new
-							].
-						nil
-					])
+			promise: repo wipeLocalStore
+				then: [:r |
+					updateGUI: [
+							Root removeKey: repo name asSymbol ifAbsent: [].
+							ide repositories unpersistRepositoryNamed: repo name.
+							enterSubject:: RepositoryListSubject new
+						].
+					nil
+				]
+				onError: [:e | nil ]
 		)
 		respondToEditSettings = (
 			(* Open the settings form for this repository. *)
@@ -4285,8 +3618,7 @@ The header provides the following buttons:
 				]
 				onError: [:e |
 					| msg |
-					msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-					msg isNil ifTrue: [ msg:: e printString ].
+					msg:: messageOf: e.
 					repo setLastOperation: 'Pull failed: ' , msg kind: #failure.
 					refreshFromAsync.
 					nil
@@ -4334,10 +3666,15 @@ The header provides the following buttons:
 			promise: repo cloneFromRemote
 				then: [:r |
 					repo invalidateHistoryCache.
-					repo history then: (js once: [:log |
-								updateGUI: [].
-								nil
-							])
+					promise: repo history
+						then: [:log |
+							updateGUI: [].
+							nil
+						]
+						onError: [:e |
+							updateGUI: [].
+							nil
+						]
 				]
 				onError: [:err |
 					updateGUI: [].
@@ -4358,7 +3695,7 @@ The header provides the following buttons:
 			snap:: repo snapshotFiles.
 			files:: snap at: #files.
 			anyDiffs:: 0.
-			console log: '--- Round-trip diff for ' , repo name asString , ' ---'.
+			('--- Round-trip diff for ' , repo name asString , ' ---') out.
 			repo namespace keysAndValuesDo: [:key :value |
 					value isKindOfBehavior ifTrue: [
 							| src parsedSnap liveSnap diff |
@@ -4370,52 +3707,52 @@ The header provides the following buttons:
 										diff:: ide repositories diffSnapshot: parsedSnap to: liveSnap.
 										(ide repositories diffIsEmpty: diff) ifFalse: [
 												anyDiffs:: anyDiffs + 1.
-												console log: 'DIFF: ' , key asString.
-												console log: diff printString
+												('DIFF: ' , key asString) out.
+												diff printString out
 											]
 									] on: Exception
 										do: [:e |
 											| msg |
-											msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-											msg isNil ifTrue: [ msg:: e printString ].
+											msg:: messageOf: e.
 											anyDiffs:: anyDiffs + 1.
-											console log: 'ERROR: ' , key asString , ' -- ' , msg.
-											console log: 'src size: ' , src size printString.
-											console log: '--- full snapshot source for ' , key asString , ' ---'.
-											console log: src
+											('ERROR: ' , key asString , ' -- ' , msg) out.
+											('src size: ' , src size printString) out.
+											('--- full snapshot source for ' , key asString , ' ---') out.
+											src out
 										]
 								]
 						]
 				].
-			js global alert: 'Round-trip: ' , anyDiffs printString , ' class(es) with diffs or errors. See console.'
+			repo setLastOperation: 'Round-trip: ' , anyDiffs printString , ' class(es) with diffs or errors. See the transcript.'
+				kind: (anyDiffs = 0 ifTrue: [ #success ] ifFalse: [ #failure ]).
+			updateGUI: []
 		)
 		respondToShowSnapshot = (
-			(* Smoke test: dump what snapshotFiles would commit. Summary to
-	   alert, full file list + per-file char count + first-file source
-	   + skipped entries to console.log. *)
+			(* Smoke test: what snapshotFiles would commit. The summary in the status banner; the file list, each file's size, the first file's source and the skipped entries in the transcript. *)
 			
 			| repo snap files skipped summary firstKey |
 			repo:: subject repository.
 			snap:: repo snapshotFiles.
 			files:: snap at: #files.
 			skipped:: snap at: #skipped.
-			summary:: repo name asString , ': ' , files size printString , ' file(s), ' , skipped size printString , ' skipped. See console for detail.'.
-			console log: summary.
-			console log: '--- Files ---'.
+			summary:: repo name asString , ': ' , files size printString , ' file(s), ' , skipped size printString , ' skipped. See the transcript for detail.'.
+			summary out.
+			'--- Files ---' out.
 			files keysAndValuesDo: [:k :v |
-					console log: '  ' , k , ' (' , v size printString , ' chars)'
+					('  ' , k , ' (' , v size printString , ' chars)') out
 				].
 			files isEmpty ifFalse: [
 					firstKey:: nil.
 					files keysAndValuesDo: [:k :v | firstKey isNil ifTrue: [ firstKey:: k ] ].
-					console log: '--- Sample (' , firstKey , ') ---'.
-					console log: (files at: firstKey)
+					('--- Sample (' , firstKey , ') ---') out.
+					(files at: firstKey) out
 				].
 			skipped isEmpty ifFalse: [
-					console log: '--- Skipped ---'.
-					skipped do: [:line | console log: '  ' , line ]
+					'--- Skipped ---' out.
+					skipped do: [:line | ('  ' , line) out ]
 				].
-			js global alert: summary
+			repo setLastOperation: summary kind: #success.
+			updateGUI: []
 		)
 		startFetch = (
 			(* Kick off the async history fetch. On resolve, updateGUI refreshes
@@ -4439,8 +3776,7 @@ The header provides the following buttons:
 				]
 				onError: [:e |
 					| msg |
-					msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-					msg isNil ifTrue: [ msg:: e printString ].
+					msg:: messageOf: e.
 					updateGUI: [ aheadBehindError_slot:: msg ].
 					nil
 				]
@@ -4481,16 +3817,8 @@ The header provides the following buttons:
 			namespaceEditor
 			remoteUrlEditor
 			defaultBranchEditor
-			corsProxyEditor
 		|
 	) (
-		corsProxyField = (
-			corsProxyEditor:: codeMirror: subject corsProxyUrl.
-			corsProxyEditor changeResponse: [:frag |
-					subject corsProxyUrl: frag textBeingAccepted
-				].
-			^corsProxyEditor
-		)
 		defaultBranchField = (
 			defaultBranchEditor:: codeMirror: subject defaultBranch.
 			defaultBranchEditor changeResponse: [:frag |
@@ -4508,6 +3836,10 @@ The header provides the following buttons:
 				add: mediumBlank;
 				add: (row: {(label: 'Name: ') bold. label: subject repository name asString. filler. });
 				add: (label: 'Name cannot be edited — delete and recreate the repository to change it.') italic;
+				add: (subject repository checkoutPath isNil ifTrue: [ nothing ]
+						ifFalse: [
+							row: {(label: 'Checkout: ') bold. label: subject repository checkoutPath. filler. }
+						]);
 				add: mediumBlank;
 				add: (row: {(label: 'Namespace: ') bold. smallBlank. elastic: namespaceField. });
 				add: (label: 'Existing Root key. First commit after a rebind re-syncs file preambles.') italic;
@@ -4516,8 +3848,6 @@ The header provides the following buttons:
 				add: (label: 'Leave blank for a local-only repository.') italic;
 				add: mediumBlank;
 				add: (row: {(label: 'Default branch: ') bold. smallBlank. elastic: defaultBranchField. });
-				add: mediumBlank;
-				add: (row: {(label: 'CORS proxy: ') bold. smallBlank. elastic: corsProxyField. });
 				add: mediumBlank;
 				add: errorArea;
 				add: (row: {filler. button: 'Cancel' action: [ respondToCancel ]. smallBlank. button: 'Save'
@@ -4535,7 +3865,7 @@ The header provides the following buttons:
 			mapping at: #hopscotchHelpButton put: helpButton;
 				at: #settingsMenuButton put: (dropDownMenu: [ settingsMenu ]).
 			^ampleforth: 'Edit the mutable settings of this repository:
-namespace, remote URL, default branch, CORS proxy. Saves update the
+namespace, remote URL, default branch. Saves update the
 repository in place and persist the change to localStorage. Name and
 storeName are identity fields and cannot be changed (delete and
 recreate the repository to change them).
@@ -4585,9 +3915,6 @@ The header provides the following buttons:
 					defaultBranchEditor isNil ifFalse: [
 							subject defaultBranch: defaultBranchEditor textBeingAccepted
 						].
-					corsProxyEditor isNil ifFalse: [
-							subject corsProxyUrl: corsProxyEditor textBeingAccepted
-						].
 					subject errorMessage: ''.
 					newSubject:: subject save.
 					newSubject isNil ifFalse: [ enterSubject:: newSubject ]
@@ -4602,14 +3929,13 @@ The header provides the following buttons:
 	public class RepositorySettingsSubject onRepository: r <Repository> = ProgrammingSubject onModel: r (
 		(* Edit form for the mutable settings of an existing Repository.
    Identity-shaped fields (name, store name) are not editable; only
-   namespace, remote URL, default branch, and CORS proxy are.
+   namespace, remote URL and default branch are.
    Saves update the repo in place and persist the change. *)
 		
 		|
 			public namespaceKey <String> ::= ''.
 			public remoteUrl <String> ::= ''.
 			public defaultBranch <String> ::= ''.
-			public corsProxyUrl <String> ::= ''.
 			public errorMessage <String> ::= ''.
 		|
 		
@@ -4617,7 +3943,6 @@ The header provides the following buttons:
 		namespaceKey:: r namespaceKey.
 		remoteUrl:: r remoteUrl ifNil: [ '' ].
 		defaultBranch:: r defaultBranch.
-		corsProxyUrl:: r corsProxyUrl ifNil: [ '' ].
 	) (
 		public createPresenter ^<Presenter> = (
 			^RepositorySettingsPresenter onSubject: self
@@ -4658,8 +3983,6 @@ The header provides the following buttons:
 				].
 			model remoteUrl: (remoteUrl isEmpty ifTrue: [ nil ] ifFalse: [ remoteUrl ]).
 			model defaultBranch: defaultBranch.
-			model corsProxyUrl: (corsProxyUrl isEmpty ifTrue: [ nil ]
-					ifFalse: [ corsProxyUrl ]).
 			ide repositories persistRepository: model.
 			^RepositorySubject onModel: model
 		)
@@ -4673,7 +3996,7 @@ The header provides the following buttons:
 			namespaceEditor
 			remoteUrlEditor
 			defaultBranchEditor
-			corsProxyEditor
+			checkoutEditor
 		|
 	) (
 		checkBoxFor: flag <Boolean> = (
@@ -4686,12 +4009,12 @@ The header provides the following buttons:
 					updateGUI: [ subject createNewNamespace: subject createNewNamespace not ]
 				]
 		)
-		corsProxyField = (
-			corsProxyEditor:: codeMirror: subject corsProxyUrl.
-			corsProxyEditor changeResponse: [:frag |
-					subject corsProxyUrl: frag textBeingAccepted
+		checkoutField = (
+			checkoutEditor:: codeMirror: subject checkoutPath.
+			checkoutEditor changeResponse: [:frag |
+					subject checkoutPath: frag textBeingAccepted
 				].
-			^corsProxyEditor
+			^checkoutEditor
 		)
 		defaultBranchField = (
 			defaultBranchEditor:: codeMirror: subject defaultBranch.
@@ -4714,14 +4037,20 @@ The header provides the following buttons:
 				add: (row: {smallBlank. checkBoxFor: subject createNewNamespace. smallBlank. label: 'Create new namespace with this name'. filler. });
 				add: mediumBlank;
 				add: (row: {(label: 'Remote URL: ') bold. smallBlank. elastic: remoteUrlField. });
-				add: (label: 'Leave blank for a local-only repository. HTTPS URLs require a CORS proxy.') italic;
+				add: (label: 'Leave blank for a local-only repository.') italic;
 				add: mediumBlank;
 				add: (row: {(label: 'Default branch: ') bold. smallBlank. elastic: defaultBranchField. });
-				add: mediumBlank;
-				add: (row: {(label: 'CORS proxy: ') bold. smallBlank. elastic: corsProxyField. });
-				add: (label: 'Cloning needs the host front door running (python3 tool/cors-proxy.py); the default /_ns/git routes through it. An absolute proxy URL also works.') italic;
-				add: mediumBlank;
-				add: errorArea;
+				add: mediumBlank.
+			opensCheckouts ifTrue: [
+					rows add: (row: {(label: 'Existing checkout: ') bold. smallBlank. elastic: checkoutField. });
+						add: (label: 'The path of a git checkout to work in, which the IDE never clones over or removes. Leave blank for a repository of the IDE''s own (cloned from the remote URL, if any).') italic;
+						add: mediumBlank
+				]
+				ifFalse: [
+					rows add: (label: 'In the browser, cloning goes through the host front door (python3 tool/cors-proxy.py).') italic;
+						add: mediumBlank
+				].
+			rows add: errorArea;
 				add: (row: {filler. button: 'Create' action: [ respondToCreate ]. }).
 			^column: rows
 		)
@@ -4753,6 +4082,11 @@ The header provides the following buttons:
 				].
 			^namespaceEditor
 		)
+		opensCheckouts ^<Boolean> = (
+			(* Whether the host can open an existing checkout (natively, yes; not in the browser). *)
+			
+			^[ platformHolder host git opensCheckouts ] on: Exception do: [:e | false ]
+		)
 		remoteUrlField = (
 			remoteUrlEditor:: codeMirror: subject remoteUrl.
 			remoteUrlEditor changeResponse: [:frag |
@@ -4776,8 +4110,8 @@ The header provides the following buttons:
 					defaultBranchEditor isNil ifFalse: [
 							subject defaultBranch: defaultBranchEditor textBeingAccepted
 						].
-					corsProxyEditor isNil ifFalse: [
-							subject corsProxyUrl: corsProxyEditor textBeingAccepted
+					checkoutEditor isNil ifFalse: [
+							subject checkoutPath: checkoutEditor textBeingAccepted
 						].
 					subject errorMessage: ''.
 					newSubject:: subject submit.
@@ -4787,7 +4121,7 @@ The header provides the following buttons:
 	) : ()
 	public class RepositorySetupSubject new = ProgrammingSubject onModel: nil (
 		(* Form-style subject for creating a new Repository. Captures user
-   input (name, namespace key, remote URL, default branch, CORS proxy)
+   input (name, namespace key, remote URL, default branch)
    and creates the Repository on confirm. *)
 		
 		|
@@ -4796,7 +4130,7 @@ The header provides the following buttons:
 			public createNewNamespace <Boolean> ::= false.
 			public remoteUrl <String> ::= ''.
 			public defaultBranch <String> ::= 'main'.
-			public corsProxyUrl <String> ::= '/_ns/git'.
+			public checkoutPath <String> ::= ''.
 			public errorMessage <String> ::= ''.
 		|
 	) (
@@ -4834,8 +4168,8 @@ The header provides the following buttons:
 		)
 		public submit = (
 			(* Validate, build the Repository, register in Root, kick off the
-	   clone if a remote was given, and return a RepositorySubject for
-	   navigation. On validation failure returns nil with errorMessage
+	   clone if a remote was given (or read an existing checkout's history,
+	   if one was named), and return a RepositorySubject for navigation. On validation failure returns nil with errorMessage
 	   set; the presenter renders the error. *)
 			
 			| ns target storeName repo subjectInstance |
@@ -4869,12 +4203,12 @@ The header provides the following buttons:
 				namespace: ns
 				remoteUrl: target
 				storeNamed: storeName
-				defaultBranch: defaultBranch
-				corsProxyUrl: corsProxyUrl.
+				defaultBranch: defaultBranch.
+			checkoutPath isEmpty ifFalse: [ repo checkoutPath: checkoutPath ].
 			Root at: repoName asSymbol put: repo.
 			persistRepository: repo.
 			subjectInstance:: RepositorySubject onModel: repo.
-			target isNil ifFalse: [
+			(target isNil not or: [ checkoutPath isEmpty not ]) ifTrue: [
 					
 					(* Fire-and-forget clone. cloneFromRemote updates cloneStatus_slot
 		   / cloneError_slot on the Repository (with safeErrorString:);
@@ -4887,10 +4221,15 @@ The header provides the following buttons:
 					promise: repo cloneFromRemote
 						then: [:r |
 							repo invalidateHistoryCache.
-							repo history then: (js once: [:log |
-										subjectInstance presenter refreshFromAsync.
-										nil
-									])
+							promise: repo history
+								then: [:log |
+									subjectInstance presenter refreshFromAsync.
+									nil
+								]
+								onError: [:e |
+									subjectInstance presenter refreshFromAsync.
+									nil
+								]
 						]
 						onError: [:err |
 							subjectInstance presenter refreshFromAsync.
@@ -4951,7 +4290,7 @@ The header provides the following buttons:
 			^s isKindOfStaleChangesetSubject
 		)
 	) : ()
-	assembleCommitDiffNewFiles: newFilesJS oldFiles: oldFilesJS onComplete: doneBlock onError: errBlock = (
+	assembleCommitDiffNewFiles: newAll <Map[String, String]> oldFiles: oldAll <Map[String, String]> onComplete: doneBlock onError: errBlock = (
 		(* Build the changeset Map from the resolved file objects of two
 	   commits. Mirrors the inner block of computeChangesetFor: --
 	   walks new-side classes against old-side; classes on the old
@@ -4961,8 +4300,8 @@ The header provides the following buttons:
 		
 		[
 			| newFiles oldFiles classDiffs result outOfScope |
-			newFiles:: filterTopLevelNsFiles: (jsObjectToMap: newFilesJS).
-			oldFiles:: filterTopLevelNsFiles: (jsObjectToMap: oldFilesJS).
+			newFiles:: filterTopLevelNsFiles: newAll.
+			oldFiles:: filterTopLevelNsFiles: oldAll.
 			classDiffs:: Map new.
 			
 			(* Walk new-side classes. *)
@@ -5023,8 +4362,7 @@ The header provides the following buttons:
 		] on: Error
 			do: [:e |
 				| msg |
-				msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-				msg isNil ifTrue: [ msg:: e printString ].
+				msg:: messageOf: e.
 				errBlock value: msg
 			]
 	)
@@ -5057,11 +4395,7 @@ The header provides the following buttons:
 	)
 	public computeChangesetFor: repo <Repository> onComplete: doneBlock <[:Map[Symbol, Object] | Object]> onError: errBlock <[:String | Object]> = (
 		(* Asynchronously compute a Changeset map and invoke doneBlock with
-	   it. Callback-style on purpose: a Newspeak Map can't survive
-	   resolving a JS Promise with it (rawPush fails on the eventual
-	   Symbol key lookup `at: #classDiffs`), so we deliver the result
-	   via a continuation block called from inside the .then: handler
-	   while still in Newspeak land.
+	   it (the ApplyStrategy protocol's continuation style).
 
 	   Changeset map keys:
 	     #classDiffs -> Map[Symbol, ClassDiff]
@@ -5080,38 +4414,39 @@ The header provides the following buttons:
 		files:: snap at: #files.
 		skipped:: snap at: #skipped.
 		promise: repo readHEADTextFiles
-			then: [:headFilesJS |
-				| headFiles classDiffs result outOfScope |
-				
-				(* Scope HEAD to top-level <Class>.ns files only -- subdirectory
+			then: [:all |
+				[
+					| headFiles classDiffs result outOfScope |
+					
+					(* Scope HEAD to top-level <Class>.ns files only -- subdirectory
 			   files (e.g. out, tool) and non-.ns files (README, LICENSE,
 			   .gitignore) are not part of the namespace-scoped commit
 			   surface. *)
-				headFiles:: filterTopLevelNsFiles: (jsObjectToMap: headFilesJS).
-				classDiffs:: Map new.
-				
-				(* Walk every live class. *)
-				files keysAndValuesDo: [:path :liveSrc |
-						| className headSrc |
-						className:: classNameFromFilename: path.
-						headSrc:: headFiles at: path ifAbsent: [ nil ].
-						headSrc isNil ifTrue: [
-								
-								(* New class: not in HEAD. Store raw liveSrc so
+					headFiles:: filterTopLevelNsFiles: all.
+					classDiffs:: Map new.
+					
+					(* Walk every live class. *)
+					files keysAndValuesDo: [:path :liveSrc |
+							| className headSrc |
+							className:: classNameFromFilename: path.
+							headSrc:: headFiles at: path ifAbsent: [ nil ].
+							headSrc isNil ifTrue: [
+									
+									(* New class: not in HEAD. Store raw liveSrc so
 					   phantom builders can be parsed for header /
 					   nested-class navigation. *)
-								classDiffs at: className
-									put: (Map new at: #status put: #new;
-										at: #liveSnapshot
-											put: (liveSnapshotOf: (classIn: repo namespace
-													at: className
-													ifAbsent: [ nil ]));
-										at: #liveSource put: liveSrc;
-										yourself)
-							]
-							ifFalse: [
-								
-								(* Both sides have it. Diff iff content differs at
+									classDiffs at: className
+										put: (Map new at: #status put: #new;
+											at: #liveSnapshot
+												put: (liveSnapshotOf: (classIn: repo namespace
+														at: className
+														ifAbsent: [ nil ]));
+											at: #liveSource put: liveSrc;
+											yourself)
+								]
+								ifFalse: [
+									
+									(* Both sides have it. Diff iff content differs at
 					   the source-string level; THEN also iff the parsed
 					   per-member structure actually has differences --
 					   format-only changes (whitespace, trailing blanks,
@@ -5119,28 +4454,28 @@ The header provides the following buttons:
 					   diff and would be misleading noise in the dialog.
 					   Store both raw sources so nested-class navigation
 					   can parse phantom builders on either side. *)
-								headSrc = liveSrc ifFalse: [
-										| headSnap liveSnap diff |
-										headSnap:: extractedSnapshotFromSource: headSrc.
-										liveSnap:: liveSnapshotOf: (classIn: repo namespace
-												at: className
-												ifAbsent: [ nil ]).
-										diff:: diffSnapshot: headSnap to: liveSnap.
-										(diffIsEmpty: diff) ifFalse: [
-												classDiffs at: className
-													put: (Map new at: #status put: #changed;
-														at: #diff put: diff;
-														at: #headSnapshot put: headSnap;
-														at: #liveSnapshot put: liveSnap;
-														at: #headSource put: headSrc;
-														at: #liveSource put: liveSrc;
-														yourself)
-											]
-									]
-							]
-					].
-				
-				(* Walk HEAD for "out of scope" classes: top-level <X>.ns files
+									headSrc = liveSrc ifFalse: [
+											| headSnap liveSnap diff |
+											headSnap:: extractedSnapshotFromSource: headSrc.
+											liveSnap:: liveSnapshotOf: (classIn: repo namespace
+													at: className
+													ifAbsent: [ nil ]).
+											diff:: diffSnapshot: headSnap to: liveSnap.
+											(diffIsEmpty: diff) ifFalse: [
+													classDiffs at: className
+														put: (Map new at: #status put: #changed;
+															at: #diff put: diff;
+															at: #headSnapshot put: headSnap;
+															at: #liveSnapshot put: liveSnap;
+															at: #headSource put: headSrc;
+															at: #liveSource put: liveSrc;
+															yourself)
+												]
+										]
+								]
+						].
+					
+					(* Walk HEAD for "out of scope" classes: top-level <X>.ns files
 		   that AREN'T in this namespace's snapshot. These are not
 		   "removed" from the commit's perspective -- the repo holds
 		   the union of every namespace that touches it, and we don't
@@ -5148,107 +4483,89 @@ The header provides the following buttons:
 		   We surface them as an informational list so the user can
 		   see what else lives in the repo at HEAD; the commit step
 		   leaves them untouched. *)
-				
-				(* outOfScope: classes the repo has on disk at HEAD but that
+					
+					(* outOfScope: classes the repo has on disk at HEAD but that
 		   aren't in the live namespace right now. We DON'T treat them
 		   as #removed (the commit step deliberately leaves them, per
-		   the comment on stageTopLevelNsReplacements:), but we DO
-		   carry the parsed snapshot + raw source per entry so the
-		   outOfScopeArea can render each one with the same expandable
-		   header + per-kind member structure that #removed and #new
-		   get. Key shape mirrors a #removed classDiff (#headSnapshot,
-		   #headSource) so the same renderer drives both. *)
-				outOfScope:: Map new.
-				headFiles keysAndValuesDo: [:path :headSrc |
-						(files includesKey: path) ifFalse: [
-								| className |
-								className:: classNameFromFilename: path.
-								outOfScope at: className
-									put: (Map new at: #headSnapshot
-										put: (extractedSnapshotFromSource: headSrc);
-										at: #headSource put: headSrc;
-										yourself)
-							]
-					].
-				result:: Map new at: #classDiffs put: classDiffs;
-					at: #skipped put: skipped;
-					at: #outOfScope put: outOfScope;
-					at: #files put: files;
-					yourself.
-				
-				(* Hand the Newspeak Map directly to the continuation block;
+		   the comment on stageTopLevelNsReplacements:). Each entry
+		   carries only the raw source; the outOfScopeArea parses it
+		   when the user expands the class (outOfScopeDetailFor:), so
+		   a commit does not compile every file it leaves alone, and
+		   one that does not compile here (a psoup tool's primitive
+		   pragmas, a syntax error) cannot fail the changeset. *)
+					outOfScope:: Map new.
+					headFiles keysAndValuesDo: [:path :headSrc |
+							(files includesKey: path) ifFalse: [
+									| className |
+									className:: classNameFromFilename: path.
+									outOfScope at: className
+										put: (Map new at: #headSource put: headSrc;
+											yourself)
+								]
+						].
+					result:: Map new at: #classDiffs put: classDiffs;
+						at: #skipped put: skipped;
+						at: #outOfScope put: outOfScope;
+						at: #files put: files;
+						yourself.
+					
+					(* Hand the Newspeak Map directly to the continuation block;
 		   do NOT resolve the Promise with it (would force the Map
 		   across the JS bridge and corrupt subsequent at:/isEmpty
 		   calls on it). *)
-				doneBlock value: result.
-				nil
+					doneBlock value: result.
+					nil
+				] on: Exception
+					do: [:e |
+						errBlock value: (messageOf: e).
+						nil
+					]
 			]
 			onError: [:e |
 				| msg |
-				msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-				msg isNil ifTrue: [ msg:: e printString ].
+				msg:: messageOf: e.
 				errBlock value: msg.
 				nil
 			]
 	)
 	public computeCommitDiffFor: entry repository: repo <Repository> onComplete: doneBlock <[:Map | Object]> onError: errBlock <[:String | Object]> = (
-		(* Asynchronously compute a Changeset map for the commit described
-	   by `entry` (an isomorphic-git log entry) versus its first parent.
-	   Same shape as computeChangesetFor:onComplete:onError: -- both
-	   sides come from git blobs rather than HEAD-vs-live. Root commits
-	   (no parent) treat the parent tree as empty, so every file shows
-	   as #new. Promise chain plus a continuation block, same pattern
-	   as the working-copy variant. *)
+		(* Compute the Changeset map of the commit entry (a log entry) against its first parent, and hand it to doneBlock: the same shape as computeChangesetFor:onComplete:onError:, both sides from the repository rather than HEAD against the live classes. A root commit's parent is an empty tree, so every file shows as #new. *)
 		
-		| sha parents parentSha newFilesPromise parentFilesPromise |
-		sha:: entry at: 'oid'.
-		parents:: (entry at: 'commit') at: 'parent'.
-		parentSha:: (parents at: 'length') = 0 ifTrue: [ nil ]
-			ifFalse: [ parents at: 0 ].
-		newFilesPromise:: repo readTextFilesAt: sha.
-		parentFilesPromise:: parentSha isNil ifTrue: [
-				JSPromise resolve: (JSON parse: '{}')
-			]
-			ifFalse: [ repo readTextFilesAt: parentSha ].
-		promise: newFilesPromise
-			then: [:newFilesJS |
-				promise: parentFilesPromise
-					then: [:oldFilesJS |
-						assembleCommitDiffNewFiles: newFilesJS
-							oldFiles: oldFilesJS
+		| parents newFiles oldFiles |
+		parents:: entry at: 'parents'.
+		newFiles:: repo readTextFilesAt: (entry at: 'oid').
+		oldFiles:: parents isEmpty ifTrue: [ Promise fulfilled: Map new ]
+			ifFalse: [ repo readTextFilesAt: (parents at: 1) ].
+		Promise when: newFiles
+			fulfilled: [:new |
+				Promise when: oldFiles
+					fulfilled: [:old |
+						assembleCommitDiffNewFiles: new
+							oldFiles: old
 							onComplete: doneBlock
 							onError: errBlock.
 						nil
 					]
-					onError: [:e |
-						| msg |
-						msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-						msg isNil ifTrue: [ msg:: e printString ].
-						errBlock value: msg.
+					broken: [:e |
+						errBlock value: (messageOf: e).
 						nil
-					].
-				nil
+					]
 			]
-			onError: [:e |
-				| msg |
-				msg:: [ e messageText ] on: Exception do: [:e2 | nil ].
-				msg isNil ifTrue: [ msg:: e printString ].
-				errBlock value: msg.
+			broken: [:e |
+				errBlock value: (messageOf: e).
 				nil
 			]
 	)
-	configFromRepository: repo <Repository> ^<Alien> = (
-		(* Build a JS object of the repo's persisted fields. *)
+	configFromRepository: repo <Repository> ^<Map[String, String]> = (
+		(* The repo's persisted fields. *)
 		
-		| cfg |
-		cfg:: JSON parse: '{}'.
-		cfg at: 'name' put: repo name asString.
-		cfg at: 'namespaceKey' put: repo namespaceKey.
-		cfg at: 'storeName' put: repo localStoreName.
-		cfg at: 'remoteUrl' put: (repo remoteUrl ifNil: [ '' ]).
-		cfg at: 'defaultBranch' put: repo defaultBranch.
-		cfg at: 'corsProxyUrl' put: (repo corsProxyUrl ifNil: [ '' ]).
-		^cfg
+		^Map new at: 'name' put: repo name asString;
+			at: 'namespaceKey' put: repo namespaceKey;
+			at: 'storeName' put: repo localStoreName;
+			at: 'remoteUrl' put: (repo remoteUrl ifNil: [ '' ]);
+			at: 'defaultBranch' put: repo defaultBranch;
+			at: 'checkoutPath' put: (repo checkoutPath ifNil: [ '' ]);
+			yourself
 	)
 	public diffIsEmpty: diff <Map> ^<Boolean> = (
 		(* True iff a PerMemberDiff has no actual member-level changes.
@@ -5456,6 +4773,14 @@ The header provides the following buttons:
 		^slashIdx = 0 ifTrue: [ afterScheme ]
 			ifFalse: [ afterScheme copyFrom: 1 to: slashIdx - 1 ]
 	)
+	inOrder: items <List> do: block <[:Object | Promise]> ^<Promise> = (
+		(* block's promise for each of items, each started once the one before it is fulfilled. *)
+		
+		| chain |
+		chain:: Promise fulfilled: nil.
+		items do: [:x | chain:: when: chain do: [:r | block value: x ] ].
+		^chain
+	)
 	public isPlatformNsFile: path <String> ^<Boolean> = (
 		(* True iff path is platform/<P>/<Class>.ns for a platform P
 	   (platformNamespaceNames; PLATFORM_NAMESPACES_DESIGN_2026-11-18.md):
@@ -5486,23 +4811,6 @@ The header provides the following buttons:
 				(path indexOf: '/') = 0 or: [ isPlatformNsFile: path ]
 			]
 	)
-	jsObjectToMap: jsObj <Alien> ^<Map[String, Object]> = (
-		(* Convert a plain JS object (alien) to a Newspeak Map by iterating
-	   its own enumerable keys via Object.keys. Used to bring Promise-
-	   chained JS state back into Newspeak Map land. *)
-		
-		| Object keys result |
-		Object:: global at: #Object.
-		keys:: Object keys: jsObj.
-		result:: Map new.
-		0 to: (keys at: 'length') - 1
-			do: [:i |
-				| k |
-				k:: keys at: i.
-				result at: k put: (jsObj at: k)
-			].
-		^result
-	)
 	public list ^<RepositoryListSubject> = (
 		(* Convenience entry point: ide repositories list returns a Subject
 	   you can hand to ide browsing navigateTo:. Equivalent to
@@ -5516,31 +4824,36 @@ The header provides the following buttons:
 		
 		^(PerMemberMirrorReader onMirror: (ClassMirror reflecting: aClass) mixin declaration) extract
 	)
-	loadPersistedConfigs ^<Alien | Nil> = (
-		(* Returns a JS array of {name, namespaceKey, storeName, remoteUrl,
-	   defaultBranch, corsProxyUrl} objects parsed from localStorage, or
-	   nil if no entry exists / parsing failed. A missing entry reads as nil
-	   without error; a storage failure or unparsable (corrupt) entry is
-	   logged. *)
+	loadPersistedConfigs ^<List[Map] | Nil> = (
+		(* The persisted repository configs (each a Map of name, namespaceKey, storeName, remoteUrl and defaultBranch: JSON in this module's settings), or nil if there are none or they cannot be read. A missing entry reads as nil without error; a storage failure or a corrupt entry is logged. *)
 		
-		| raw |
+		| raw configs |
 		raw:: [ settings at: 'repos' ] on: Exception
 			do: [:e |
 				ide noteSwallowed: e in: 'reading persisted repository configs'.
 				nil
 			].
 		(raw isNil or: [ raw isKindOfString not ]) ifTrue: [ ^nil ].
-		^[ JSON parse: raw ] on: Exception
+		configs:: [ ide json decode: raw ] on: Exception
 			do: [:e |
 				ide noteSwallowed: e
 					in: 'parsing persisted repository configs (corrupt entry?)'.
 				nil
-			]
+			].
+		(configs isNil or: [ configs isKindOfList not ]) ifTrue: [ ^nil ].
+		^configs
 	)
 	public memberDiffIsEmpty: mDiff <Map> ^<Boolean> = (
 		^(mDiff at: #added) isEmpty and: [
 				(mDiff at: #removed) isEmpty and: [ (mDiff at: #changed) isEmpty ]
 			]
+	)
+	public messageOf: reason ^<String> = (
+		(* Why something failed, for the user: a broken promise's reason (a String, from the git service) or an exception's message text. *)
+		
+		reason isKindOfString ifTrue: [ ^reason ].
+		^[ reason messageText ifNil: [ reason printString ] ] on: Exception
+			do: [:e | [ reason printString ] on: Exception do: [:e2 | 'an error' ] ]
 	)
 	public namespaceKeyForClassNamed: className <String | Symbol> ^<String> = (
 		(* The module category (the '<key>' second line of a .ns file) a class
@@ -5560,28 +4873,20 @@ The header provides the following buttons:
 		^'Root'
 	)
 	public persistRepository: repo <Repository> = (
-		(* Append or replace the repo's config in the persisted list, keyed
-	   by name. *)
+		(* Add the repo's config to the persisted ones, or replace the one of its name. *)
 		
-		| existing newArr len i cfg keptOne replaced |
-		existing:: loadPersistedConfigs.
-		newArr:: JSON parse: '[]'.
+		| configs replaced |
+		configs:: List new.
 		replaced:: false.
-		existing isNil ifFalse: [
-				len:: existing at: 'length'.
-				i:: 0.
-				[ i < len ] whileTrue: [
-						keptOne:: existing at: i.
-						(keptOne at: 'name') = repo name asString ifTrue: [
-								newArr push: (configFromRepository: repo).
-								replaced:: true
-							]
-							ifFalse: [ newArr push: keptOne ].
-						i:: i + 1
+		(loadPersistedConfigs ifNil: [ List new ]) do: [:cfg |
+				(cfg at: 'name') = repo name asString ifTrue: [
+						configs add: (configFromRepository: repo).
+						replaced:: true
 					]
+					ifFalse: [ configs add: cfg ]
 			].
-		replaced ifFalse: [ newArr push: (configFromRepository: repo) ].
-		savePersistedConfigs: newArr
+		replaced ifFalse: [ configs add: (configFromRepository: repo) ].
+		savePersistedConfigs: configs
 	)
 	phantomBuilderFromSource: src <String | Nil> = (
 		(* Safe parse of a .ns source into a ClassDeclarationBuilder.
@@ -5602,11 +4907,10 @@ The header provides the following buttons:
 		
 		^{'Eurasia'. 'JS'. 'PrimordialSoup'. }
 	)
-	promise: jsPromise <Alien[Promise]> then: fulfilled <[:Object | Object]> onError: broken <[:Object | Object]> = (
-		(* jsPromise then: fulfilled onError: broken, with reactions that let go of each other when one runs (js once:or:), since the host calls at most one: on Eurasia a reaction the host keeps would otherwise keep all it reaches alive for good (EURASIA_EXPAT_LIFETIME_DESIGN_2026-12-02.md, section 3.3). *)
+	promise: p <Promise> then: fulfilled <[:Object | Object]> onError: broken <[:Object | Object]> = (
+		(* What fulfilled makes of what p is fulfilled with, or broken of why it is broken. *)
 		
-		| reactions = js once: fulfilled or: broken. |
-		^jsPromise then: reactions first onError: reactions last
+		^Promise when: p fulfilled: fulfilled broken: broken
 	)
 	public repositoriesForNamespaceKey: key <String> ^<List[Repository]> = (
 		(* Reverse lookup: every Repository registered in Root whose
@@ -5638,13 +4942,12 @@ The header provides the following buttons:
 	   Errors are swallowed per-entry: one bad config shouldn't
 	   prevent the rest from restoring. *)
 		
-		| configs len i cfg name namespaceKey ns repo |
+		| configs i name namespaceKey ns repo |
 		configs:: loadPersistedConfigs.
 		configs isNil ifTrue: [ ^self ].
-		len:: configs at: 'length'.
 		i:: 0.
-		[ i < len ] whileTrue: [
-				cfg:: configs at: i.
+		configs do: [:cfg |
+				i:: i + 1.
 				[
 					name:: cfg at: 'name'.
 					namespaceKey:: cfg at: 'namespaceKey'.
@@ -5671,9 +4974,10 @@ The header provides the following buttons:
 								remoteUrl: ((cfg at: 'remoteUrl') isEmpty ifTrue: [ nil ]
 									ifFalse: [ cfg at: 'remoteUrl' ])
 								storeNamed: (cfg at: 'storeName')
-								defaultBranch: (cfg at: 'defaultBranch')
-								corsProxyUrl: ((cfg at: 'corsProxyUrl') isEmpty ifTrue: [ nil ]
-									ifFalse: [ cfg at: 'corsProxyUrl' ]).
+								defaultBranch: (cfg at: 'defaultBranch').
+							(cfg at: 'checkoutPath' ifAbsent: [ '' ]) isEmpty ifFalse: [
+									repo checkoutPath: (cfg at: 'checkoutPath')
+								].
 							
 							(* Deliberately leave cloneStatus_slot nil on restored
 					   repos. The presenter shows an explicit "Load
@@ -5688,31 +4992,25 @@ The header provides the following buttons:
 						]
 				] on: Exception
 					do: [:e |
-						('Repositories: failed to restore config #' , i printString , ': ' , e messageText) out
-					].
-				i:: i + 1
+						('Repositories: failed to restore config #' , i printString , ': ' , (messageOf: e)) out
+					]
 			]
 	)
 	public saveAuthorName: name <String> email: email <String> = (
-		(* Persist a {name, email} JS object under ns_vcs_author so every
-	   Repository's commits use the same identity. A failed write is logged:
-	   swallowing it silently would let the user believe it was saved. *)
+		(* Keep {name, email} as every Repository's commit identity. A failed write is logged: swallowing it silently would let the user believe it was saved. *)
 		
-		| obj |
-		obj:: JSON parse: '{}'.
-		obj at: 'name' put: name.
-		obj at: 'email' put: email.
-		[ settings at: 'author' put: (JSON stringify: obj) ] on: Exception
+		[
+			settings at: 'author'
+				put: (ide json encode: (Map new at: 'name' put: name;
+						at: 'email' put: email;
+						yourself))
+		] on: Exception
 			do: [:e | ide noteSwallowed: e in: 'saving the commit author (NOT saved)' ]
 	)
-	savePersistedConfigs: jsArr <Alien> = (
-		(* Stringify and write a JS array of configs back to localStorage. A failed
-	   write is logged: swallowing it silently would lose repository
-	   registrations without notice. *)
+	savePersistedConfigs: configs <List[Map]> = (
+		(* Keep configs (as JSON, in this module's settings). A failed write is logged: swallowing it silently would lose repository registrations without notice. *)
 		
-		| str |
-		str:: JSON stringify: jsArr.
-		[ settings at: 'repos' put: str ] on: Exception
+		[ settings at: 'repos' put: (ide json encode: configs) ] on: Exception
 			do: [:e | ide noteSwallowed: e in: 'saving repository configs (NOT saved)' ]
 	)
 	public saveStoredPATForHost: host <String> value: pat <String> = (
@@ -5731,24 +5029,23 @@ The header provides the following buttons:
 		
 		^RepositorySetupSubject new
 	)
-	public storedAuthor ^<Alien | Nil> = (
-		(* Pull the user's commit identity from localStorage. Returns a JS
-	   {name, email} object on success, nil if not configured or
-	   parse-failed. Shared across every Repository. A missing entry reads as
-	   nil without error; a storage failure or corrupt entry is logged. *)
+	public storedAuthor ^<Map | Nil> = (
+		(* The commit identity every Repository uses, a Map of name and email; nil if none is kept or it cannot be read. A missing entry reads as nil without error; a storage failure or corrupt entry is logged. *)
 		
-		| raw |
+		| raw author |
 		raw:: [ settings at: 'author' ] on: Exception
 			do: [:e |
 				ide noteSwallowed: e in: 'reading the commit author'.
 				nil
 			].
 		(raw isNil or: [ raw isKindOfString not ]) ifTrue: [ ^nil ].
-		^[ JSON parse: raw ] on: Exception
+		author:: [ ide json decode: raw ] on: Exception
 			do: [:e |
 				ide noteSwallowed: e in: 'parsing the commit author (corrupt entry?)'.
 				nil
-			]
+			].
+		(author isNil or: [ author isKindOfMap not ]) ifTrue: [ ^nil ].
+		^author
 	)
 	public storedAuthorEmail ^<String | Nil> = (
 		| a |
@@ -5782,21 +5079,18 @@ The header provides the following buttons:
 		^raw
 	)
 	public unpersistRepositoryNamed: name <Symbol | String> = (
-		(* Drop the named repo's config from the persisted list. No-op if
-	   absent. *)
+		(* Drop the named repo's config from the persisted ones. No-op if absent. *)
 		
-		| existing newArr len i keptOne nameStr |
+		| existing |
 		existing:: loadPersistedConfigs.
 		existing isNil ifTrue: [ ^self ].
-		nameStr:: name asString.
-		newArr:: JSON parse: '[]'.
-		len:: existing at: 'length'.
-		i:: 0.
-		[ i < len ] whileTrue: [
-				keptOne:: existing at: i.
-				(keptOne at: 'name') = nameStr ifFalse: [ newArr push: keptOne ].
-				i:: i + 1
-			].
-		savePersistedConfigs: newArr
+		savePersistedConfigs: (existing reject: [:cfg |
+					(cfg at: 'name') = name asString
+				])
+	)
+	when: promise <Promise> do: block <[:Object | Object]> ^<Promise> = (
+		(* What block makes of what promise is fulfilled with; broken as promise is (a reason that is a String cannot be signalled, so Promise when:fulfilled: alone cannot pass it on). *)
+		
+		^Promise when: promise fulfilled: block broken: [:why | Promise broken: why ]
 	)
 ) : ()

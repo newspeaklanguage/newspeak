@@ -2049,6 +2049,66 @@ activation or loop turn).
     profile, also 1.1M calls at megamorphic sites with one argument
     whose method is the identity native, and 126K at megamorphic sites
     with no arguments and a selector not numbered.
+- **Where the time is, and the frame pushed in line again: tried and
+  not kept** (2026-12-10).
+  - **CD's helper calls are not its time.** A run makes 217 thousand,
+    at about 1.1 runs a second.
+  - **Sampled** (macOS `sample` on the running VM, the main thread, a
+    few seconds of each benchmark, one run). In the compiled code
+    itself: 54% (Havlak) to 99% (Mandelbrot). In the runtime's push of
+    a frame for a call in line (`jit_invoke`, its own time): List 40%,
+    Towers 27%, Json 22%, Storage 18%, Permute 16%, Queens 14%, Bounce
+    and Richards 13%, Havlak 12%, CD 11%, DeltaBlue 8%; none in
+    Mandelbrot, NBody and Sieve. In full collections: Havlak 24% and 5%
+    more evacuating, DeltaBlue 11% and 3%, CD 2%. The interpreter and
+    the helper do not show.
+  - **Tried.** The frame written by the compiled code, as before the
+    thirty-first step (`call_at` with the number of locals known),
+    against the runtime's push, three rounds interleaved. Better:
+    Permute 5880 to 6610, Towers 1880 to 1990, Storage 4430 to 4610,
+    Queens 3240 to 3300. Worse: RichardsTon80 1530 to 1335, List 3380
+    to 3060, CD 1.16 to 1.09, Richards 107 to 102, Json 803 to 765,
+    Havlak 1.80 to 1.72, DeltaBlueTon80 1540 to 1510. Bounce and
+    DeltaBlue the same.
+  - **Why.** The routine is about seventy instructions with nothing
+    idle in it; its samples fall on the loads of the limits, the first
+    store into the new frame, the count of room, and the return from
+    the callee. Its time is the push, wherever the push is done.
+  - **Not kept.** What makes a call cheaper is not where its frame is
+    written but a smaller frame, or no call.
+- **A full collection passes the dead in runs** (2026-12-11; the
+  collector's, found by the profile above).
+  - **What a full collection cost.** About 17 ms each, whatever
+    survived: Storage's one, with 15 thousand objects live, 7.1 ms
+    planning, 4.1 ms following references and 6.6 ms sliding; Havlak's
+    fifty, with 120 thousand live, 6.4, 4.6 and 6.4 ms, against 1 ms of
+    marking. Each of the three walks goes through every object, the
+    dead ones too, header by header, and a full collection comes when
+    the old objects have doubled: most of what it walks is dead.
+  - **Not the schedule.** A larger nursery (2, 4, 8 million
+    allocations) promotes as much in Havlak and leaves the time
+    compacting where it was or higher; the memory held goes from 74 MB
+    to 164, 279 and 544 MB. What is walked in all is what was promoted
+    and died, however it is divided among collections.
+  - **The code** (`Chunks::plan`). The plan, which walks every object
+    once to give the live ones their places, makes of each run of two
+    or more dead objects one piece of filler, written over the first
+    one's header. The following of references and the slide then pass
+    the run in a step. The filler's mark bit is the one that means not
+    marked: the tables still ask of a dead class whether it was marked.
+  - **Measured.** Havlak's compacting 905 ms to 411 ms in a run that
+    does more (71 full collections for 50); a collection 17 ms to
+    about 5.5 (the plan 4.3 ms, following 0.8, the slide 0.3). Three
+    runs each, medians: Havlak 1.80 to 2.07, DeltaBlue 11.40 to 11.87,
+    CD 1.16 to 1.19; the rest within a run's noise.
+  - **Control.** With the filler given the bit that means marked, the
+    kernel tests under collector stress with the heap verified stop at
+    the first full collection: "class id 366 is not its class's".
+  - **Checked.** In the worktree: the nine native scripts, lint, 110
+    unit tests, the agreement gate with the compiler and the IDE
+    session, the collector script, the sixteen Are We Fast Yet results,
+    and the kernel tests and those results compiled under collector
+    stress.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

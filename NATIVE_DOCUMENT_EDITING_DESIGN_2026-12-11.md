@@ -696,3 +696,40 @@ control) and a check in a native window.
   modules, each host keeping only selection↔points, drawing and events.
 - **Checks:** the six native editing probes on all three VMs; the gates on
   every changed file.
+
+### Sharing what the two hosts had copied (2026-12-12, uncommitted)
+
+The web and native editors had each grown copies of logic that does not depend
+on the host. It now lives once; each host keeps only selection↔points,
+drawing and events.
+
+- **EmmanuelEditSession, Session:** the editor commands over points.
+  - Menus: `citableEntries`, `labelledTargets`, `nextAmpletLabel`.
+  - Sources from the toolbar's structural commands, as strings:
+    `sourceAligning:from:to:`, `sourceListing:closing:from:to:`,
+    `sourceOpeningSectionAt:`, `sourceEndingSectionAt:`, `sourceWithPage:`.
+  - Insertion edits: `noteEditAt:`, `refEditTo:at:`, `citeEditOf:at:`,
+    `mediaEditOf:at:` (each medium `{name. type}`), and `isMediaType:`.
+  - AmpleforthEditor's EditorFragment (with a new `selectionPoints`) and
+    AmpleforthScene's LiveEditor answer them through their selection.
+- **EmmanuelEditSession, the module:** what a page's toolbar puts in, for both
+  pages (Ampleforth's EmmanuelEditorPresenter, AmpleforthScene's
+  EditorPresenter): `headingItems:`, `linkItemsTo:text:`, `doItButtonCode:`,
+  `showItCode:`, `colorLiteral:`, and the refusals (`alignRefusal`,
+  `listRefusal`, `openSectionRefusal`, `endSectionRefusal`). The pages keep
+  their glue: how they ask for a URL, show a refusal, update the raw view.
+- **EmmanuelBlocks:** what a ref or citation shows, as `authorsLabelOf:`
+  already was.
+  - Ref `textOf:` and `goesTo:`.
+  - Cite `byNumber:` and `labelOf:unresolved:` (the parts; each host renders
+    an unresolved key its own way).
+  - CiteAuthor `labelOf:unresolved:`. Natively citeAuthor: now shows the
+    authors, as on the web; it used to show the number.
+  - The module's `dotted:`.
+  - Both presenter libraries' RefPresenter and CitePresenter delegate to
+    these. The HTML library's `yearOf:`, `headingTextOf:` and `textOfTree:`
+    are gone, and so is Ampleforth's `stringLiteral:` (Session `quoted:`).
+- **Already shared, left alone:** the amplet runner (cache, kept subjects,
+  `adopt:`, `refresh`). Each host's refresh adoption is two calls into it.
+- **Not shared:** the page presenters' bodies. They are on different Presenter
+  hierarchies, and the remaining per-responder code is the glue above.

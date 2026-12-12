@@ -471,3 +471,61 @@ control) and a check in a native window.
   - undo and redo;
   - input methods' marked text;
   - following between the views.
+
+### Step 6, second part: undo, string fields, notes in place (2026-12-12, uncommitted)
+
+- **Undo and redo, in the shared Session.**
+  - Every change of source records the source as it was and the caret's
+    offset (`remember:at:typing:`). A run of typing is one step, broken by a
+    move, a press or a command (`breakTyping`).
+  - `undoFrom:` and `redoFrom:` restore a source, tell the `changeHandler`,
+    and answer the caret's offset.
+  - In the LiveEditor, `undo:` and `redo:` (Command-Z, Shift-Command-Z) call
+    them. A command's new source (`source:offset:`) is remembered too.
+  - The web editor has no undo; it could use these.
+- **String fields** (a block's field holding a string, such as a subtitle,
+  an author or a section's name) are edited in place, as the web does.
+  - EmmanuelScenePresenters gives their text an Origin of its own
+    (`addString:look:steps:field:`, Origin `field:chars:`, `isStringField`).
+    It has no point of the source; `stringFieldIn:at:` and
+    `offsetIn:ofField:steps:at:` map it.
+  - In the LiveEditor, a key whose selection is in one string field
+    (`stringFieldKey:`) makes the new string and applies a `#setString` edit
+    at once: typing and the deletes do; Return and the styles do nothing.
+  - String fields were 4 of the 23 paragraphs of the probe's sample that had
+    no origin; now only bullets and numbers have none.
+- **Notes open in place**, as the web's NotePresenter opens them.
+  - A plain click on the number shows the note's text after it, on a pale
+    yellow (Look `highlighted:`, a background), and closes it again. Its
+    text is editable while it is open.
+  - A piece `{string. style. action. true}` runs its action even in an
+    editor, and takes the press so that the caret stays. A link's action,
+    without the `true`, needs Command-Shift in an editor.
+  - The native AmpletRunner has `refresh`, the way to show the view again:
+    the LiveEditor's `reshow` keeps its caret. With none set, every window is
+    shown again.
+- **Found and fixed: a reconciled RichTextFragment kept showing its old
+  text.** Its `updateVisualsFromSameKind:` answered its own new box, which
+  the reconciling parent never put in its tree: the same trap as the image
+  button's (2ad521dc). It now puts the new box in the old one's place. Any
+  `updateGUI:` that changed a paragraph's text natively showed the old text
+  until then.
+- **Probes:**
+  - **EastasiaEmmanuelNotesProbeApp** (headless, the live editor and a
+    read-only view, each in its own window). It passes on Eastasia
+    (interpreted and compiled) and on Eurasia: a press opens the note, the
+    caret stays, typing in the note edits its source, a second press closes
+    it, and in the read-only view the reconciled paragraph is in the
+    window's boxes.
+    - **Negative control** (presses a line low): it goes red.
+    - **Against the old `updateVisualsFromSameKind:`** (a scratch copy of
+      HopscotchForScenes): both read-only checks fail.
+  - **The typing probe** gained undo and redo (a run of three keys undone
+    as one, redo, two undos and two redos across the paste) and string
+    fields (subtitle, section name).
+  - The points and caret probes count 19 editable paragraphs, not 15.
+- **Step 6 still to do:**
+  - refs and cites opening in place (#113);
+  - dropped media;
+  - input methods' marked text;
+  - following between the views.

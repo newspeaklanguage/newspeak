@@ -316,6 +316,36 @@ committing.
    images byte for byte, or same census where timestamps differ); all suites
    pass. Then hand the same switch to the Eastasia session for its 13 scripts.
 
+   **Step 3 status (2026-12-12): done in eurasia, uncommitted; Eastasia's
+   scripts to follow.**
+   - `eurasia/stage0/`: the wasm VM, `eurasia.mjs`, `run-node.mjs` and
+     `packager.eus` (the packager with the compiler), with a README of
+     provenance and hashes. Portable: genesis on wasm under Node gives the
+     same base image as the native VM.
+   - The packager the scripts run is the current one, built by stage 0 and
+     cached in `target/packager/` (`tool-image.py`); `scripts/packager.sh
+     ARGS` is the drop-in for `primordialsoup EurasiaPackager.vfuel ARGS`.
+     `scripts/refresh-stage0.sh` replaces stage 0 only if the new pair
+     rebuilds its own packager byte for byte.
+   - Equivalence: the Eurasia-run packager, over its own sources, writes a
+     genesis image byte-identical to psoup's; so does it for the kernel
+     tests' `--entry-in-kernel` packaging. Stage 0 was seeded by psoup and
+     then refreshed once (the generated entry's comment changed), passing
+     the fixpoint check.
+   - Every eurasia script that packaged on psoup (genesis, first-light,
+     kernel/reflection/web/replay tests, benchmarks, `tool-image.py`, hence
+     `build.sh`, `ide.sh`, `site-runtime.sh`) uses it; `benchmarks.sh` lost
+     its `PSOUP=1` comparison. With `PRIMORDIALSOUP=/nonexistent` all of
+     them pass; the old `genesis.sh` fails that way (negative control).
+   - All 11 applications of the build list, built from one frozen snapshot
+     of newspeak (934c06a0, `git archive`) with EurasiaBuild's image made by
+     psoup and then by stage 0: byte-identical, every one. (Builds from the
+     live tree differ in the IDE family only because other sessions commit
+     to it meanwhile.)
+   - Left for step 8: `build.sh`/`ide.sh`/`site-runtime.sh` still hand
+     `EurasiaBuild` a primordialsoup directory (its unused fallback), and
+     `fork-kernel.sh`/`generate-ide-entry.py` still name it.
+
 4. **Gate scripts on Eurasia.** `parse-validate.sh`, `pretty-print.sh`,
    `round-trip-check.sh`, `run-tests.sh`, `attachment-diff.sh` keep their
    interface and output but run Eurasia images under Node. Images are built by

@@ -198,86 +198,86 @@ Every other source equation and named rule remains explicitly `pending`.
 | [eq:lib-sheet](../emmanuel-semantics.tex#L2133) | converted | [stylespec](library/07-library.spectec#L591), [$sheetStyled(text,](library/07-library.spectec#L627) |
 | [eq:lib-presentation](../emmanuel-semantics.tex#L2176) | pending | — |
 | [eq:lib-domains](../emmanuel-semantics.tex#L2186) | pending | — |
-| [eq:lib-look](../emmanuel-semantics.tex#L2217) | pending | — |
-| [eq:lib-with](../emmanuel-semantics.tex#L2237) | converted | [$depth(blockstate)](library/07-library.spectec#L651), [$lresume(text,](library/07-library.spectec#L667) |
-| [eq:lib-errors](../emmanuel-semantics.tex#L2280) | converted | [$libErrors(tree)](library/07-library.spectec#L854) |
-| [eq:provenance](../emmanuel-semantics.tex#L2365) | converted | [srcentry](08-edit.spectec#L11), [$prov(srcentry*,](08-edit.spectec#L32) |
-| [eq:fields](../emmanuel-semantics.tex#L2415) | converted | [field](08-edit.spectec#L46) |
-| [eq:points](../emmanuel-semantics.tex#L2457) | converted | [step](08-edit.spectec#L176) |
-| [eq:path](../emmanuel-semantics.tex#L2467) | converted | [$nav(markup,](08-edit.spectec#L200) |
-| [eq:point-ok](../emmanuel-semantics.tex#L2483) | converted | [$isPoint(markup,](08-edit.spectec#L227) |
-| [eq:op-cl](../emmanuel-semantics.tex#L2498) | converted | [$opOf(tree)](08-edit.spectec#L680), [$clOf(tree)](08-edit.spectec#L684) |
-| [eq:col](../emmanuel-semantics.tex#L2523) | converted | [$col(char*,](08-edit.spectec#L265) |
-| [eq:loc](../emmanuel-semantics.tex#L2537) | converted | [$locRun(char*,](08-edit.spectec#L301), [$rangesOf(node*,](08-edit.spectec#L316) |
-| [eq:anchors](../emmanuel-semantics.tex#L2579) | converted | [anchor](08-edit.spectec#L324) |
-| [eq:anchor-items](../emmanuel-semantics.tex#L2588) | converted | [$ixA(anchor)](08-edit.spectec#L391) |
-| [eq:anchor-after](../emmanuel-semantics.tex#L2605) | converted | [$afterStmt(node*,](08-edit.spectec#L328) |
-| [eq:anchor-before](../emmanuel-semantics.tex#L2613) | converted | [$beforeStmt(node*,](08-edit.spectec#L345) |
-| [eq:anchor-end](../emmanuel-semantics.tex#L2622) | converted | [$endOf(node*,](08-edit.spectec#L363) |
-| [eq:anchor-point](../emmanuel-semantics.tex#L2637) | converted | [$anchor(node*,](08-edit.spectec#L379) |
-| [eq:carets](../emmanuel-semantics.tex#L2690) | converted | [caret](08-edit.spectec#L496), [$caretPt(caret)](08-edit.spectec#L500), [$caretAnchor(node*,](08-edit.spectec#L505) |
-| [eq:caret-anchor](../emmanuel-semantics.tex#L2705) | converted | [$lenU(char*)](08-edit.spectec#L511), [$anchorAt(node*,](08-edit.spectec#L523) |
-| [eq:caret-resolve](../emmanuel-semantics.tex#L2721) | converted | [$findText(titem*,](08-edit.spectec#L560), [$gapAfter(titem*,](08-edit.spectec#L602), [$place(node*,](08-edit.spectec#L635) |
-| [eq:caret-ok](../emmanuel-semantics.tex#L2759) | converted | [$caretOK(node*,](08-edit.spectec#L670) |
-| [eq:splice-bounds](../emmanuel-semantics.tex#L2797) | converted | [$mctx(srcentry*,](08-edit.spectec#L431), [$lpos(node*,](08-edit.spectec#L439), [$rpos(node*,](08-edit.spectec#L445) |
-| [eq:splice](../emmanuel-semantics.tex#L2810) | converted | [$left(char*,](08-edit.spectec#L454), [$right(char*,](08-edit.spectec#L460) |
-| [eq:out](../emmanuel-semantics.tex#L2822) | converted | [$out(char*,](08-edit.spectec#L466) |
-| [eq:splice-def](../emmanuel-semantics.tex#L2830) | converted | [spliced](08-edit.spectec#L479) |
-| [eq:splice-items](../emmanuel-semantics.tex#L2859) | pending | — |
-| [eq:tidy-neighbours](../emmanuel-semantics.tex#L2911) | converted | [litem](08-edit.spectec#L776), [$leftNb(nav,](08-edit.spectec#L813), [$rightNb(nav,](08-edit.spectec#L829) |
-| [eq:tidy-cancel](../emmanuel-semantics.tex#L2928) | converted | [$cancels(litem,](08-edit.spectec#L853), [$cancel(litem*,](08-edit.spectec#L873) |
-| [eq:tidy-caret](../emmanuel-semantics.tex#L2935) | converted | [litem](08-edit.spectec#L776), [$cancelsOver(litem,](08-edit.spectec#L865), [$beforeCaret(litem*)](08-edit.spectec#L925), [$afterCaret(litem*)](08-edit.spectec#L932) |
-| [eq:tidy](../emmanuel-semantics.tex#L2942) | converted | [$dropEmpty(litem*)](08-edit.spectec#L890), [$written(litem*)](08-edit.spectec#L914), [$tidy(char*,](08-edit.spectec#L957), [$widenL(node*,](08-edit.spectec#L973), [$widenR(node*,](08-edit.spectec#L980) |
-| [eq:edits](../emmanuel-semantics.tex#L3015) | converted | [aftercaret](08-edit.spectec#L1208), [edit](08-edit.spectec#L1210) |
-| [eq:edit-blocks](../emmanuel-semantics.tex#L3027) | converted | [$commonLen(nat*,](08-edit.spectec#L705) |
-| [eq:edit-muts](../emmanuel-semantics.tex#L3037) | converted | [$loAt(nat*,](08-edit.spectec#L716), [$hiAt(nat*,](08-edit.spectec#L725), [$mutsIn(titem*,](08-edit.spectec#L735), [$mLeft(tree*,](08-edit.spectec#L758) |
-| [eq:edit-join](../emmanuel-semantics.tex#L3050) | converted | [$join(tree,](08-edit.spectec#L701), [$mJoin(nav,](08-edit.spectec#L1028), [$joinDepth(nav,](08-edit.spectec#L1038), [$canJoin(nav,](08-edit.spectec#L1045) |
-| [eq:edit-replace](../emmanuel-semantics.tex#L3065) | converted | [$replace(srcentry*,](08-edit.spectec#L993), [Edit/edit-replace:](08-edit.spectec#L1255) |
-| [eq:edit-keys](../emmanuel-semantics.tex#L3078) | converted | [$typeText(caret,](08-edit.spectec#L1193) |
-| [eq:edit-split](../emmanuel-semantics.tex#L3125) | converted | [$split(srcentry*,](08-edit.spectec#L1052), [$closedFrom(tree*,](08-edit.spectec#L1059), [Edit/edit-split:](08-edit.spectec#L1270) |
-| [eq:style-ok](../emmanuel-semantics.tex#L3168) | converted | [$canStyle(nav,](08-edit.spectec#L1181) |
-| [eq:edit-unstyle](../emmanuel-semantics.tex#L3183) | converted | [$vstyleB(I*,](08-edit.spectec#L1120) |
-| [eq:edit-replace-style](../emmanuel-semantics.tex#L3198) | converted | [$vstyleB(I*,](08-edit.spectec#L1132) |
-| [eq:edit-restyle](../emmanuel-semantics.tex#L3212) | converted | [$vstyleB(I*,](08-edit.spectec#L1106) |
-| [eq:edit-vstyle](../emmanuel-semantics.tex#L3222) | converted | [$vstyle(srcentry*,](08-edit.spectec#L1098) |
-| [eq:edit-style](../emmanuel-semantics.tex#L3229) | converted | [$style(srcentry*,](08-edit.spectec#L1084), [Edit/edit-style:](08-edit.spectec#L1283) |
-| [eq:edit-unstyle-any](../emmanuel-semantics.tex#L3234) | converted | [$unstyle(srcentry*,](08-edit.spectec#L1091) |
-| [eq:edit-string](../emmanuel-semantics.tex#L3303) | converted | [Edit/edit-set-string:](08-edit.spectec#L1327), [Edit/edit-detach:](08-edit.spectec#L1340) |
-| [eq:detachable](../emmanuel-semantics.tex#L3316) | converted | [$detachable(srcentry*,](08-edit.spectec#L1231), [$offers(srcentry*,](08-edit.spectec#L1237) |
-| [eq:edit-results](../emmanuel-semantics.tex#L3334) | converted | [offer](08-edit.spectec#L1219), [$result(srcentry*,](08-edit.spectec#L1226) |
-| [Document](../emmanuel-semantics.tex#L3353) | converted | [Document:](08-edit.spectec#L1246) |
-| [Edit-Replace](../emmanuel-semantics.tex#L3366) | converted | [Edit/edit-replace:](08-edit.spectec#L1255) |
-| [Edit-Split](../emmanuel-semantics.tex#L3372) | converted | [Edit/edit-split:](08-edit.spectec#L1270) |
-| [Edit-Style](../emmanuel-semantics.tex#L3378) | converted | [Edit/edit-style:](08-edit.spectec#L1283) |
-| [Edit-Vstyle](../emmanuel-semantics.tex#L3384) | converted | [Edit/edit-vstyle:](08-edit.spectec#L1297) |
-| [Edit-Unstyle](../emmanuel-semantics.tex#L3390) | converted | [Edit/edit-unstyle:](08-edit.spectec#L1311) |
-| [Edit-Set-String](../emmanuel-semantics.tex#L3396) | converted | [Edit/edit-set-string:](08-edit.spectec#L1327) |
-| [Edit-Detach](../emmanuel-semantics.tex#L3403) | converted | [Edit/edit-detach:](08-edit.spectec#L1340) |
-| [Refuse-Trees](../emmanuel-semantics.tex#L3415) | converted | [Edit/refuse-trees:](08-edit.spectec#L1352) |
-| [Refuse-Computed](../emmanuel-semantics.tex#L3422) | converted | [Edit/refuse-computed:](08-edit.spectec#L1359) |
-| [Refuse-Split](../emmanuel-semantics.tex#L3426) | converted | [Edit/refuse-split:](08-edit.spectec#L1368) |
-| [Refuse-Style](../emmanuel-semantics.tex#L3432) | converted | [Edit/refuse-style:](08-edit.spectec#L1376), [Edit/refuse-vstyle:](08-edit.spectec#L1384), [Edit/refuse-unstyle:](08-edit.spectec#L1392) |
-| [Refuse-String](../emmanuel-semantics.tex#L3439) | converted | [Edit/refuse-string:](08-edit.spectec#L1400) |
-| [Refuse-Detach](../emmanuel-semantics.tex#L3445) | converted | [Edit/refuse-detach:](08-edit.spectec#L1410) |
-| [Caret](../emmanuel-semantics.tex#L3487) | converted | [Caret:](08-edit.spectec#L1454) |
-| [eq:law-locality](../emmanuel-semantics.tex#L3528) | pending | — |
-| [eq:law-identity](../emmanuel-semantics.tex#L3536) | pending | — |
-| [eq:edit-typing](../emmanuel-semantics.tex#L3547) | pending | — |
-| [eq:lib-fields](../emmanuel-semantics.tex#L3578) | converted | [$selOf(stmt)](library/07-library.spectec#L896), [$joins(STATE](library/07-library.spectec#L948), [$styleOpen("emphasis")](library/07-library.spectec#L953) |
-| [eq:lib-templates](../emmanuel-semantics.tex#L3611) | converted | [$closerOf(text)](library/07-library.spectec#L974), [$templateAfter(text)](library/07-library.spectec#L1003), [$insertAt(markup,](library/07-library.spectec#L1009) |
-| [eq:lib-enter](../emmanuel-semantics.tex#L3633) | converted | [$enter(markup,](library/07-library.spectec#L1016) |
-| [eq:view-keys](../emmanuel-semantics.tex#L3679) | converted | [key](library/07-library.spectec#L1042), [$key(markup,](library/07-library.spectec#L1058), [ViewKey:](library/07-library.spectec#L1212), [ViewKey/view-key:](library/07-library.spectec#L1216), [ViewKey/view-no-key:](library/07-library.spectec#L1224) |
-| [eq:view-backspace](../emmanuel-semantics.tex#L3714) | converted | [$isLeafKid(titem)](library/07-library.spectec#L1098), [$bsAt(markup,](library/07-library.spectec#L1130) |
-| [eq:view-delete](../emmanuel-semantics.tex#L3743) | converted | [$delAt(markup,](library/07-library.spectec#L1172) |
-| [eq:view-spaces](../emmanuel-semantics.tex#L3767) | converted | [$lastC(char*)](08-edit.spectec#L1471), [$nb(char*,](08-edit.spectec#L1485), [$keepSpaces(char*,](08-edit.spectec#L1536) |
-| [eq:view-spaces-next](../emmanuel-semantics.tex#L3775) | converted | [$nextC(char*)](08-edit.spectec#L1500) |
-| [eq:view-spaces-back](../emmanuel-semantics.tex#L3784) | converted | [$endsText(char*)](08-edit.spectec#L1511), [$endsNbsp(char*)](08-edit.spectec#L1519), [$back(char*,](08-edit.spectec#L1527) |
-| [eq:view-edit](../emmanuel-semantics.tex#L3803) | converted | [viewresult](08-edit.spectec#L1555), [ViewEdit/view-edit:](08-edit.spectec#L1564), [ViewEdit/view-refused:](08-edit.spectec#L1574), [ViewEdit/view-elsewhere:](08-edit.spectec#L1580), [ViewEdit/view-unlexable:](08-edit.spectec#L1587), [ViewEdit/view-unparsable:](08-edit.spectec#L1595), [ViewEdit/view-raises:](08-edit.spectec#L1603) |
-| [View-Edit](../emmanuel-semantics.tex#L3804) | converted | [ViewEdit/view-edit:](08-edit.spectec#L1564) |
-| [View-Refused](../emmanuel-semantics.tex#L3809) | converted | [ViewEdit/view-refused:](08-edit.spectec#L1574) |
-| [View-Elsewhere](../emmanuel-semantics.tex#L3812) | converted | [ViewEdit/view-elsewhere:](08-edit.spectec#L1580) |
-| [View-Unlexable](../emmanuel-semantics.tex#L3815) | converted | [ViewEdit/view-unlexable:](08-edit.spectec#L1587) |
-| [View-Unparsable](../emmanuel-semantics.tex#L3815) | converted | [ViewEdit/view-unparsable:](08-edit.spectec#L1595) |
-| [View-Raises](../emmanuel-semantics.tex#L3816) | converted | [ViewEdit/view-raises:](08-edit.spectec#L1603) |
-| [View-Key](../emmanuel-semantics.tex#L3828) | converted | [ViewKey/view-key:](library/07-library.spectec#L1216) |
-| [View-No-Key](../emmanuel-semantics.tex#L3831) | converted | [ViewKey/view-no-key:](library/07-library.spectec#L1224) |
+| [eq:lib-look](../emmanuel-semantics.tex#L2218) | pending | — |
+| [eq:lib-with](../emmanuel-semantics.tex#L2238) | converted | [$depth(blockstate)](library/07-library.spectec#L651), [$lresume(text,](library/07-library.spectec#L667) |
+| [eq:lib-errors](../emmanuel-semantics.tex#L2281) | converted | [$libErrors(tree)](library/07-library.spectec#L854) |
+| [eq:provenance](../emmanuel-semantics.tex#L2366) | converted | [srcentry](08-edit.spectec#L11), [$prov(srcentry*,](08-edit.spectec#L32) |
+| [eq:fields](../emmanuel-semantics.tex#L2416) | converted | [field](08-edit.spectec#L46) |
+| [eq:points](../emmanuel-semantics.tex#L2458) | converted | [step](08-edit.spectec#L176) |
+| [eq:path](../emmanuel-semantics.tex#L2468) | converted | [$nav(markup,](08-edit.spectec#L200) |
+| [eq:point-ok](../emmanuel-semantics.tex#L2484) | converted | [$isPoint(markup,](08-edit.spectec#L227) |
+| [eq:op-cl](../emmanuel-semantics.tex#L2499) | converted | [$opOf(tree)](08-edit.spectec#L680), [$clOf(tree)](08-edit.spectec#L684) |
+| [eq:col](../emmanuel-semantics.tex#L2524) | converted | [$col(char*,](08-edit.spectec#L265) |
+| [eq:loc](../emmanuel-semantics.tex#L2538) | converted | [$locRun(char*,](08-edit.spectec#L301), [$rangesOf(node*,](08-edit.spectec#L316) |
+| [eq:anchors](../emmanuel-semantics.tex#L2580) | converted | [anchor](08-edit.spectec#L324) |
+| [eq:anchor-items](../emmanuel-semantics.tex#L2589) | converted | [$ixA(anchor)](08-edit.spectec#L391) |
+| [eq:anchor-after](../emmanuel-semantics.tex#L2606) | converted | [$afterStmt(node*,](08-edit.spectec#L328) |
+| [eq:anchor-before](../emmanuel-semantics.tex#L2614) | converted | [$beforeStmt(node*,](08-edit.spectec#L345) |
+| [eq:anchor-end](../emmanuel-semantics.tex#L2623) | converted | [$endOf(node*,](08-edit.spectec#L363) |
+| [eq:anchor-point](../emmanuel-semantics.tex#L2638) | converted | [$anchor(node*,](08-edit.spectec#L379) |
+| [eq:carets](../emmanuel-semantics.tex#L2691) | converted | [caret](08-edit.spectec#L496), [$caretPt(caret)](08-edit.spectec#L500), [$caretAnchor(node*,](08-edit.spectec#L505) |
+| [eq:caret-anchor](../emmanuel-semantics.tex#L2706) | converted | [$lenU(char*)](08-edit.spectec#L511), [$anchorAt(node*,](08-edit.spectec#L523) |
+| [eq:caret-resolve](../emmanuel-semantics.tex#L2722) | converted | [$findText(titem*,](08-edit.spectec#L560), [$gapAfter(titem*,](08-edit.spectec#L602), [$place(node*,](08-edit.spectec#L635) |
+| [eq:caret-ok](../emmanuel-semantics.tex#L2760) | converted | [$caretOK(node*,](08-edit.spectec#L670) |
+| [eq:splice-bounds](../emmanuel-semantics.tex#L2798) | converted | [$mctx(srcentry*,](08-edit.spectec#L431), [$lpos(node*,](08-edit.spectec#L439), [$rpos(node*,](08-edit.spectec#L445) |
+| [eq:splice](../emmanuel-semantics.tex#L2811) | converted | [$left(char*,](08-edit.spectec#L454), [$right(char*,](08-edit.spectec#L460) |
+| [eq:out](../emmanuel-semantics.tex#L2823) | converted | [$out(char*,](08-edit.spectec#L466) |
+| [eq:splice-def](../emmanuel-semantics.tex#L2831) | converted | [spliced](08-edit.spectec#L479) |
+| [eq:splice-items](../emmanuel-semantics.tex#L2860) | pending | — |
+| [eq:tidy-neighbours](../emmanuel-semantics.tex#L2912) | converted | [litem](08-edit.spectec#L776), [$leftNb(nav,](08-edit.spectec#L813), [$rightNb(nav,](08-edit.spectec#L829) |
+| [eq:tidy-cancel](../emmanuel-semantics.tex#L2929) | converted | [$cancels(litem,](08-edit.spectec#L853), [$cancel(litem*,](08-edit.spectec#L873) |
+| [eq:tidy-caret](../emmanuel-semantics.tex#L2936) | converted | [litem](08-edit.spectec#L776), [$cancelsOver(litem,](08-edit.spectec#L865), [$beforeCaret(litem*)](08-edit.spectec#L925), [$afterCaret(litem*)](08-edit.spectec#L932) |
+| [eq:tidy](../emmanuel-semantics.tex#L2943) | converted | [$dropEmpty(litem*)](08-edit.spectec#L890), [$written(litem*)](08-edit.spectec#L914), [$tidy(char*,](08-edit.spectec#L957), [$widenL(node*,](08-edit.spectec#L973), [$widenR(node*,](08-edit.spectec#L980) |
+| [eq:edits](../emmanuel-semantics.tex#L3016) | converted | [aftercaret](08-edit.spectec#L1208), [edit](08-edit.spectec#L1210) |
+| [eq:edit-blocks](../emmanuel-semantics.tex#L3028) | converted | [$commonLen(nat*,](08-edit.spectec#L705) |
+| [eq:edit-muts](../emmanuel-semantics.tex#L3038) | converted | [$loAt(nat*,](08-edit.spectec#L716), [$hiAt(nat*,](08-edit.spectec#L725), [$mutsIn(titem*,](08-edit.spectec#L735), [$mLeft(tree*,](08-edit.spectec#L758) |
+| [eq:edit-join](../emmanuel-semantics.tex#L3051) | converted | [$join(tree,](08-edit.spectec#L701), [$mJoin(nav,](08-edit.spectec#L1028), [$joinDepth(nav,](08-edit.spectec#L1038), [$canJoin(nav,](08-edit.spectec#L1045) |
+| [eq:edit-replace](../emmanuel-semantics.tex#L3066) | converted | [$replace(srcentry*,](08-edit.spectec#L993), [Edit/edit-replace:](08-edit.spectec#L1255) |
+| [eq:edit-keys](../emmanuel-semantics.tex#L3079) | converted | [$typeText(caret,](08-edit.spectec#L1193) |
+| [eq:edit-split](../emmanuel-semantics.tex#L3126) | converted | [$split(srcentry*,](08-edit.spectec#L1052), [$closedFrom(tree*,](08-edit.spectec#L1059), [Edit/edit-split:](08-edit.spectec#L1270) |
+| [eq:style-ok](../emmanuel-semantics.tex#L3169) | converted | [$canStyle(nav,](08-edit.spectec#L1181) |
+| [eq:edit-unstyle](../emmanuel-semantics.tex#L3184) | converted | [$vstyleB(I*,](08-edit.spectec#L1120) |
+| [eq:edit-replace-style](../emmanuel-semantics.tex#L3199) | converted | [$vstyleB(I*,](08-edit.spectec#L1132) |
+| [eq:edit-restyle](../emmanuel-semantics.tex#L3213) | converted | [$vstyleB(I*,](08-edit.spectec#L1106) |
+| [eq:edit-vstyle](../emmanuel-semantics.tex#L3223) | converted | [$vstyle(srcentry*,](08-edit.spectec#L1098) |
+| [eq:edit-style](../emmanuel-semantics.tex#L3230) | converted | [$style(srcentry*,](08-edit.spectec#L1084), [Edit/edit-style:](08-edit.spectec#L1283) |
+| [eq:edit-unstyle-any](../emmanuel-semantics.tex#L3235) | converted | [$unstyle(srcentry*,](08-edit.spectec#L1091) |
+| [eq:edit-string](../emmanuel-semantics.tex#L3304) | converted | [Edit/edit-set-string:](08-edit.spectec#L1327), [Edit/edit-detach:](08-edit.spectec#L1340) |
+| [eq:detachable](../emmanuel-semantics.tex#L3317) | converted | [$detachable(srcentry*,](08-edit.spectec#L1231), [$offers(srcentry*,](08-edit.spectec#L1237) |
+| [eq:edit-results](../emmanuel-semantics.tex#L3335) | converted | [offer](08-edit.spectec#L1219), [$result(srcentry*,](08-edit.spectec#L1226) |
+| [Document](../emmanuel-semantics.tex#L3354) | converted | [Document:](08-edit.spectec#L1246) |
+| [Edit-Replace](../emmanuel-semantics.tex#L3367) | converted | [Edit/edit-replace:](08-edit.spectec#L1255) |
+| [Edit-Split](../emmanuel-semantics.tex#L3373) | converted | [Edit/edit-split:](08-edit.spectec#L1270) |
+| [Edit-Style](../emmanuel-semantics.tex#L3379) | converted | [Edit/edit-style:](08-edit.spectec#L1283) |
+| [Edit-Vstyle](../emmanuel-semantics.tex#L3385) | converted | [Edit/edit-vstyle:](08-edit.spectec#L1297) |
+| [Edit-Unstyle](../emmanuel-semantics.tex#L3391) | converted | [Edit/edit-unstyle:](08-edit.spectec#L1311) |
+| [Edit-Set-String](../emmanuel-semantics.tex#L3397) | converted | [Edit/edit-set-string:](08-edit.spectec#L1327) |
+| [Edit-Detach](../emmanuel-semantics.tex#L3404) | converted | [Edit/edit-detach:](08-edit.spectec#L1340) |
+| [Refuse-Trees](../emmanuel-semantics.tex#L3416) | converted | [Edit/refuse-trees:](08-edit.spectec#L1352) |
+| [Refuse-Computed](../emmanuel-semantics.tex#L3423) | converted | [Edit/refuse-computed:](08-edit.spectec#L1359) |
+| [Refuse-Split](../emmanuel-semantics.tex#L3427) | converted | [Edit/refuse-split:](08-edit.spectec#L1368) |
+| [Refuse-Style](../emmanuel-semantics.tex#L3433) | converted | [Edit/refuse-style:](08-edit.spectec#L1376), [Edit/refuse-vstyle:](08-edit.spectec#L1384), [Edit/refuse-unstyle:](08-edit.spectec#L1392) |
+| [Refuse-String](../emmanuel-semantics.tex#L3440) | converted | [Edit/refuse-string:](08-edit.spectec#L1400) |
+| [Refuse-Detach](../emmanuel-semantics.tex#L3446) | converted | [Edit/refuse-detach:](08-edit.spectec#L1410) |
+| [Caret](../emmanuel-semantics.tex#L3488) | converted | [Caret:](08-edit.spectec#L1454) |
+| [eq:law-locality](../emmanuel-semantics.tex#L3529) | pending | — |
+| [eq:law-identity](../emmanuel-semantics.tex#L3537) | pending | — |
+| [eq:edit-typing](../emmanuel-semantics.tex#L3548) | pending | — |
+| [eq:lib-fields](../emmanuel-semantics.tex#L3579) | converted | [$selOf(stmt)](library/07-library.spectec#L896), [$joins(STATE](library/07-library.spectec#L948), [$styleOpen("emphasis")](library/07-library.spectec#L953) |
+| [eq:lib-templates](../emmanuel-semantics.tex#L3612) | converted | [$closerOf(text)](library/07-library.spectec#L974), [$templateAfter(text)](library/07-library.spectec#L1003), [$insertAt(markup,](library/07-library.spectec#L1009) |
+| [eq:lib-enter](../emmanuel-semantics.tex#L3634) | converted | [$enter(markup,](library/07-library.spectec#L1016) |
+| [eq:view-keys](../emmanuel-semantics.tex#L3680) | converted | [key](library/07-library.spectec#L1042), [$key(markup,](library/07-library.spectec#L1058), [ViewKey:](library/07-library.spectec#L1212), [ViewKey/view-key:](library/07-library.spectec#L1216), [ViewKey/view-no-key:](library/07-library.spectec#L1224) |
+| [eq:view-backspace](../emmanuel-semantics.tex#L3715) | converted | [$isLeafKid(titem)](library/07-library.spectec#L1098), [$bsAt(markup,](library/07-library.spectec#L1130) |
+| [eq:view-delete](../emmanuel-semantics.tex#L3744) | converted | [$delAt(markup,](library/07-library.spectec#L1172) |
+| [eq:view-spaces](../emmanuel-semantics.tex#L3768) | converted | [$lastC(char*)](08-edit.spectec#L1471), [$nb(char*,](08-edit.spectec#L1485), [$keepSpaces(char*,](08-edit.spectec#L1536) |
+| [eq:view-spaces-next](../emmanuel-semantics.tex#L3776) | converted | [$nextC(char*)](08-edit.spectec#L1500) |
+| [eq:view-spaces-back](../emmanuel-semantics.tex#L3785) | converted | [$endsText(char*)](08-edit.spectec#L1511), [$endsNbsp(char*)](08-edit.spectec#L1519), [$back(char*,](08-edit.spectec#L1527) |
+| [eq:view-edit](../emmanuel-semantics.tex#L3804) | converted | [viewresult](08-edit.spectec#L1555), [ViewEdit/view-edit:](08-edit.spectec#L1564), [ViewEdit/view-refused:](08-edit.spectec#L1574), [ViewEdit/view-elsewhere:](08-edit.spectec#L1580), [ViewEdit/view-unlexable:](08-edit.spectec#L1587), [ViewEdit/view-unparsable:](08-edit.spectec#L1595), [ViewEdit/view-raises:](08-edit.spectec#L1603) |
+| [View-Edit](../emmanuel-semantics.tex#L3805) | converted | [ViewEdit/view-edit:](08-edit.spectec#L1564) |
+| [View-Refused](../emmanuel-semantics.tex#L3810) | converted | [ViewEdit/view-refused:](08-edit.spectec#L1574) |
+| [View-Elsewhere](../emmanuel-semantics.tex#L3813) | converted | [ViewEdit/view-elsewhere:](08-edit.spectec#L1580) |
+| [View-Unlexable](../emmanuel-semantics.tex#L3816) | converted | [ViewEdit/view-unlexable:](08-edit.spectec#L1587) |
+| [View-Unparsable](../emmanuel-semantics.tex#L3816) | converted | [ViewEdit/view-unparsable:](08-edit.spectec#L1595) |
+| [View-Raises](../emmanuel-semantics.tex#L3817) | converted | [ViewEdit/view-raises:](08-edit.spectec#L1603) |
+| [View-Key](../emmanuel-semantics.tex#L3829) | converted | [ViewKey/view-key:](library/07-library.spectec#L1216) |
+| [View-No-Key](../emmanuel-semantics.tex#L3832) | converted | [ViewKey/view-no-key:](library/07-library.spectec#L1224) |

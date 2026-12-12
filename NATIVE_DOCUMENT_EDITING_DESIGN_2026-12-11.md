@@ -569,3 +569,41 @@ control) and a check in a native window.
   - refs and cites opening in place (#113);
   - dropped media;
   - hiding the raw view.
+
+### Step 6, fourth part: refs and cites in place, hiding the raw view (2026-12-12, uncommitted)
+
+- **RefPresenter** (native), as the HTML library's: a click on a ref (in an
+  editor too, as a note's number) shows a figure or a table in place, in the
+  middle of the sentence, and hides it again. On a section or an amplet it
+  goes to it.
+  - What it shows is the target's presenter (TreeSubject, transcluded, the
+    view's transclusion runner for the ref). It is framed on a pale blue and
+    added as an inline fragment, which the editor does not edit (it finds
+    only the paragraphs of its own tree).
+  - An unresolved ref is `?? label`, in error.
+- **CitePresenter** (native): the citation's numbers in order (`[1, 3]`,
+  `, p. 12`), or author and year when the stylesheet cites by author, and
+  `?? key` for a key no entry has; a click shows the entries in place. With
+  no bibliography, it shows its keys, as the web does.
+- **Going to a target:** the AmpletRunner's `goTo:` calls `goToHandler`.
+  - The LiveEditor's `goToPath:` puts the caret at the start of the first
+    paragraph in the block, and keeps it in view.
+  - A read-only view (`viewOf:`) scrolls to the block (EmmanuelScenePresenters
+    `scrollToPath:within:`).
+- **Hiding the raw view** (Toggle Raw View): the raw view is in a holder,
+  emptied and filled again. No page command says "not yet available
+  natively" any more.
+- **Probe:** EastasiaEmmanuelNotesProbeApp's sample gains a ref to the table
+  and a citation. The probe checks that the refs show the section's heading,
+  "Table 1" and `[nobody]`; that a press on the section's ref puts the caret
+  in its heading; and that one on the table's ref shows the table in place
+  and a second hides it. It passes on Eastasia (interpreted and compiled)
+  and on Eurasia, and its negative control goes red.
+- **Native IDE:** Toggle Raw View in About leaves the live view the whole
+  page.
+- **Checks:**
+  - The six native editing probes pass on all three VMs.
+  - The Emmanuel window probe passes.
+  - The typechecker suite is at 339/342.
+- **Step 6 still to do:** dropped media (dragging from the Finder needs the
+  scene view to be a drag destination, which is new FFI work).

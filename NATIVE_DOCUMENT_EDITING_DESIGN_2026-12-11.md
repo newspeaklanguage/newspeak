@@ -361,3 +361,64 @@ control) and a check in a native window.
     would be faster);
   - a click on a link follows it;
   - the view does not scroll to the caret.
+
+### Step 5: the toolbar's edits (2026-12-12, uncommitted)
+
+- **EmmanuelEditSession** makes the items an editor's commands put in:
+  `ampletItem:label:`, `codeItem:code:`, `hostCode:`, `markupItem:text:`,
+  `sendItem:argument:`, `textItem:` and `unaryItem:`, with `quoted:` and
+  `isIdentifier:`. AmpleforthEditor's own versions delegate to them, and
+  Ampleforth's `editors codeItem:…` is unchanged.
+- **AmpleforthScene LiveEditor** has the web EditorFragment's command
+  protocol, on its selection:
+  - styling: `styleSelection:`, `styleSelection:value:`, `sizeSelection:`;
+  - structure (each answers `{source. offset}` or nil): `sourceAligning:`,
+    `sourceListing:closing:`, `sourceOpeningSection`, `sourceEndingSection`,
+    `sourceWithPage:`;
+  - insertion: `replaceSelectionWith:after:`, `insertNote`, `insertRef:`,
+    `insertCite:`;
+  - queries: `selectedText`, `selectedCode`, `selectWordAtCaret`,
+    `nextAmpletLabel`, `labelledTargets`, `citableEntries`;
+  - adopting a new source: `source:offset:`.
+  - Each edit goes through `edit:typed:`; `applyKey:` is one of them.
+- **The document page (EditorPresenter)** answers every toolbar and menu
+  command through the LiveEditor (`editing:`), in place of "not yet
+  available natively":
+  - styles, colours and sizes;
+  - alignment and lists;
+  - sections, page, heading;
+  - a link, its URL asked for in a field shown in place above the page;
+  - a note; the Reference and Cite menus;
+  - amplets, Make DoIt Button, Show It, Define It.
+  - **A refusal is said in place** above the page (`say:`), not in an alert.
+  - **A command that answers a new source** is adopted (`adopt:refusal:`): the
+    document (`sourceFromLiveView:from:`), the raw view, and the editor, with
+    the caret at the offset.
+  - Still not native: following between the views, and hiding the raw view.
+- **HopscotchForScenes `colorPicker:action:`** (ColorPickerFragment): a row of
+  swatches in place (the initial colour, then eight), a press choosing one;
+  `commitOnChange`. The document toolbar raised `colorPicker:action:` natively
+  before this.
+- **Probe: EastasiaEmmanuelCommandsProbeApp (headless).** It passes on Eastasia
+  (interpreted and compiled) and on Eurasia:
+  - a text colour, a size and its removal;
+  - centring (`[\align: 'center'. paragraph\]`) and a list;
+  - a new section, its heading selected;
+  - a section ended, whose source still interprets;
+  - the page set;
+  - a link, a note, a ref, the labelled targets, an amplet;
+  - the incremental reparse equal to a whole parse.
+  - **Negative control** (presses a line low): it goes red.
+- **Native IDE:** the toolbar shows, swatches included. B on "this" gives
+  `About [\strong\]this[\endStrong\] Site` in the raw view. Centring with the
+  caret in the heading says, above the page, "a heading cannot be aligned on
+  its own".
+- **Checks:**
+  - The typechecker suite is at 339/342; EmmanuelSyncTesting passes 43/43.
+  - The points, caret and typing probes pass.
+  - The web editor probe could not run: `out/primordialsoup.html` now boots
+    Eurasia's deck probe. The Emmanuel session was asked to check the web
+    side.
+- **Found: the toolbar does not wrap natively.** `wrappingRow:` is a plain
+  row, so List, Link, the section buttons and the amplet buttons are past the
+  window's right edge. Rows need to wrap in SceneLayout.

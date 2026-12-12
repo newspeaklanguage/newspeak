@@ -2167,6 +2167,63 @@ activation or loop turn).
     `target/jit/thin-frames-not-kept.patch` in the compiler's
     worktree. With the frame in line (above), this closes the push of
     a frame as a place to gain: what is left is not making the call.
+- **Against the other virtual machines** (2026-12-11). Until now the
+  sixteen Are We Fast Yet benchmarks were measured on Eastasia against
+  its own earlier builds only. Measured the same day on ns-next
+  (`6f4f49ea`) and, for thirteen of them, SOMns
+  (`~/newspeak/dev/ns-next-bench/RESULTS_2026-11-24.md`, "Are We Fast
+  Yet"): Eastasia's geometric mean was 0.65 of ns-next's and 0.16 of
+  SOMns's; furthest behind ns-next on List (0.26), Towers (0.36), CD
+  (0.40), Mandelbrot (0.41) and Queens (0.42), ahead on Sieve,
+  DeltaBlueTon80 and Havlak. List and Mandelbrot were taken apart:
+  the compiled code written out (`EASTASIA_JIT_DUMP`, a switch kept
+  as `target/jit/jit-dump-switch.patch` and not in the tree),
+  disassembled, and each instruction given its share of a time
+  profile's samples.
+- **Compiler step 37: a method with no sends of its own is inlined**
+  (2026-12-11).
+  - **What was wrong.** A method was offered for inlining only if it
+    had feedback, and feedback is made when a send in the method is
+    first recorded. A method with no sends (`isNil`, one that answers
+    `true`, `false`, `nil` or a literal) never has any, so the
+    cheapest methods to inline were the ones never inlined. List's
+    loop sends `isNil` twice a turn: each pushed a frame and called
+    88 bytes of code that answer `false`, some 37 thousand calls a
+    run beside the 5,600 the benchmark is about. The 38% of List in
+    `jit_invoke` was those.
+  - **The change.** `jit_sites`, asked for a method to inline, answers
+    no sites for one without feedback where it answered nothing. A
+    method without feedback that does have sends has run none of
+    them: they are compiled as sites not reached are, and go to the
+    interpreter if they are.
+  - **What it gives.** Three rounds interleaved, medians, runs a
+    second: List 3356 to 9786, RichardsTon80 1509 to 2143, Towers
+    1860 to 2417, Richards 107 to 129, Json 798 to 876, Queens 3222
+    to 3515, DeltaBlueTon80 1476 to 1568, Bounce 6525 to 6922, CD
+    1.15 to 1.21, DeltaBlue 12.24 to 12.68; Havlak, NBody, Permute,
+    Sieve and Storage within 1%, Mandelbrot 1.56 and 1.50. The mean
+    against ns-next goes from 0.64 to 0.74. In List 51 methods are
+    inlined where 32 were.
+  - **Checked.** The kernel tests compiled at thresholds 1, 5, 30 and
+    1000 and under collector stress, and the full gate: the nine
+    native scripts, lint, the unit tests, agreement with Eurasia (620
+    tests, replay, the recorded IDE session), the collector, and both
+    runs compiled under stress. The gate's benchmark script could not
+    build psoup's packager (its source moved under the run, psoup
+    being retired): its comparison was run by hand on the image
+    already packaged, sixteen results right, interpreted and
+    compiled.
+  - **Mandelbrot is another matter.** One compiled function, no
+    calls. About three quarters of it is Float arithmetic: each
+    operation checks both operands, checks that there is room, writes
+    a header and stores a fresh Float, some 35 instructions and an
+    allocation (1,400 minor collections a run, which cost 4 ms). The
+    other quarter is the inner loop's condition, `notDone and:
+    [iteration < 50]`: at every turn all sixteen slots are stored, a
+    frame is pushed and a closure allocated for a block whose body is
+    inlined, and the slots are read back. ns-next keeps Floats
+    unboxed since 2026-12-10, to which it credits 75% on Mandelbrot,
+    51% on NBody and 23% on CD. Neither is done here.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

@@ -422,3 +422,52 @@ control) and a check in a native window.
 - **Found: the toolbar does not wrap natively.** `wrappingRow:` is a plain
   row, so List, Link, the section buttons and the amplet buttons are past the
   window's right edge. Rows need to wrap in SceneLayout.
+
+### Step 6, first part: links, the sync with the raw view, the caret in view (2026-12-12, uncommitted)
+
+- **Links.** In an editor (an EditingSurfaceFragment around it), a
+  RichTextFragment runs a piece's action, a link's, only on
+  Command-Shift-click (`followsActionOn:`). A plain click falls through to
+  the editor, which puts the caret in the link's text. Outside an editor, a
+  click follows as before.
+- **Presses carry their modifiers.** EditingSurfaceFragment's handler gets
+  `pressAt:clicks:modifiers:` (AppKit's flags: Shift 131072, Command 1048576);
+  Shift extends the selection.
+- **Sync (#114), by Command-click both ways:**
+  - **Live to raw:** the LiveEditor puts the caret, then tells `syncHandler`
+    the source offset. The page puts the raw view's caret there
+    (`showInRawView:`, code points converted to UTF-8 bytes) and gives it the
+    focus.
+  - **Raw to live:** TextEditorView sends `respondToCommandClick` to its
+    fragment. CodeEditorFragment tells `jumpResponse`, and the page gives
+    the LiveEditor the caret's source offset (`showSourceOffset:`).
+  - Following, where every move syncs, is not native yet.
+- **The caret kept in view.** After every move, edit and jump,
+  `keepCaretInView` scrolls the boxes around the caret, innermost first, each
+  as little as it must.
+- **Probe: EastasiaEmmanuelSyncProbeApp (headless, a window lower than the
+  document).** It passes on Eastasia (interpreted and compiled) and on
+  Eurasia:
+  - a press on a link puts the caret in it;
+  - Command-Shift-press leaves the caret;
+  - Command-press gives the sync the source offset of the character pressed;
+  - `showSourceOffset:` puts the caret on the character;
+  - a move to the end scrolls the window to the caret, and one to the start
+    scrolls back.
+  - **Negative control** (presses a line low): 2 checks fail.
+- **Checks:**
+  - The points, caret, typing and commands probes pass on all three VMs.
+  - native-ide.sh workspace and browse pass, after the change to the code
+    editor's presses.
+  - In About, typing, then moveToEndOfDocument:, scrolls the window to the
+    last line, the caret there.
+  - The typechecker suite is at 339/342.
+- **Not checked natively:** Command-click itself. The test hooks' `--click=`
+  sends no modifiers; the probe covers it headless.
+- **Step 6 still to do:**
+  - notes, refs and cites opening in place;
+  - string fields of blocks (a title's, a section's) edited in place;
+  - dropped media;
+  - undo and redo;
+  - input methods' marked text;
+  - following between the views.

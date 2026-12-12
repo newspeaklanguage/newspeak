@@ -411,19 +411,20 @@ roundtrip('lib-background-roundtrip', W12,
           "[\\background: nil\\][\\background: 'Hamlet'\\][\\background: 'x := 1'\\][\\title: [\\A\\]\\]"
           "[\\paragraph\\]a[\\background: 'Hamlet'\\][\\endParagraph\\]")
 
-# The stylesheet (the fixture's: the default template's). A style with an
-# argument takes a string; an inline style is not understood in flow
-# content, nor a flow style (align:) in a paragraph.
-W14 = ("[\\paragraph\\]a[\\textColor: 'Hamlet'\\]b[\\endTextColor\\]c[\\textColor: nil. align: 'Hamlet'\\]d[\\endParagraph\\]"
+# The stylesheet (the fixture's: the default template's). A style takes
+# any arguments (whether they fit is its look's to say, in the view), so
+# textColor: nil is a style all the same; an inline style is not understood
+# in flow content, nor a flow style (align:) in a paragraph.
+W14 = ("[\\paragraph\\]a[\\textColor: 'Hamlet'\\]b[\\endTextColor\\]c[\\textColor: nil\\]x[\\endTextColor. align: 'Hamlet'\\]d[\\endParagraph\\]"
        "[\\align: 'Hamlet'. paragraph\\]e[\\endParagraph. endAlign. textColor: 'Hamlet'\\]")
 s_co, s_cn, s_al = S('textColor:', C("'Hamlet'")), S('textColor:', C('nil')), S('align:', C("'Hamlet'"))
 tree('lib-sheet', W14, doc(DOCF, [
     para(run('a'), sub(T(st('textColor:', strv('Hamlet')), [run('b')], [s_co, S('endTextColor')])), run('c'),
-         refused(s_cn), dnu(s_al), run('d')),
+         sub(T(st('textColor:', NIL), [run('x')], [s_cn, S('endTextColor')])), dnu(s_al), run('d')),
     sub(T(st('align:', strv('Hamlet')), [para(run('e'))], [s_al, S('endAlign')])),
     dnu(s_co)]))
 roundtrip('lib-sheet-roundtrip', W14,
-          "[\\paragraph\\]a[\\textColor: 'Hamlet'\\]b[\\endTextColor\\]c[\\textColor: nil\\][\\align: 'Hamlet'\\]d[\\endParagraph\\]"
+          "[\\paragraph\\]a[\\textColor: 'Hamlet'\\]b[\\endTextColor\\]c[\\textColor: nil\\]x[\\endTextColor\\][\\align: 'Hamlet'\\]d[\\endParagraph\\]"
           "[\\align: 'Hamlet'\\][\\paragraph\\]e[\\endParagraph\\][\\endAlign\\][\\textColor: 'Hamlet'\\]")
 
 # The page: a string, set once, only on the document.

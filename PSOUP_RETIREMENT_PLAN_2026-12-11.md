@@ -390,6 +390,41 @@ committing.
    (§2.3); the migration tool's 40-test spec passes on Eurasia; the IDE commit
    view (Repositories.ns) no longer meets those files at all.
 
+   **Step 5 status (2026-12-12): done, uncommitted.**
+   - Ported to `platform/Eurasia/` (file pragmas → the natives comment; rows
+     in `eurasia/kernel/natives.tsv`, `EurasiaNatives.ns` regenerated):
+     `NewspeakLazySlotMigrationApp`, `ClassSourceProbeApp`, `BodyPrintProbe`
+     (was `tool/`), `CombParseCheck` (was untracked; now tracked). Run with
+     `tool/eurasia-tool.sh lazyslots|classsource|bodyprint|combparse`;
+     `migrate-lazy-slots.sh` and `fix-classbody-syntax.py` use them,
+     `build-migration-app.sh` is gone. Output identical to the psoup vfuels
+     (lazyslots: report and migrated file, on a file it migrates;
+     classsource; combparse on a valid and a broken file); bodyprint, which
+     had no vfuel, prints a body.
+   - Deleted: the top-level psoup apps (`NewspeakParser`,
+     `NewspeakTestRunner`, `NewspeakPrettyPrintApp`,
+     `NewspeakRoundTripCheckApp`, `NewspeakAttachmentDiffApp`, the ported
+     four), top-level `EurasiaPackager.ns`, `EurasiaKernelTestReference.ns`;
+     `tool/build.sh` steps 4a-4e (their vfuels); `eurasia/kernel/fork-apps.py`
+     and its check in `scripts/check.sh` (the forks are the sources now).
+   - Pragmas (Gilad: kill them): the pragma tests are gone
+     (`Newspeak2JSDualEmissionTesting` 23 → 21 tests,
+     `Newspeak2V5BytecodeCompilationTesting` 6 → 5, run with their modules
+     as extra arguments); `NewspeakPrettyPrinterTesting`'s metadata test
+     uses `(* :note: kept *)` (124/124); `platform/Eurasia/Mirrors.ns`'s two
+     inert `:pragma: primitive:` comments are plain comments. Left, as
+     planned: `DeploymentManager.ns` and `platform/PrimordialSoup/` (step 7),
+     the packagers' pragma detection (step 8). The JS compiler's
+     `rejectPragmas:` option stays (a guard, not a pragma).
+   - All 38 test configurations through `run-tests.sh`, psoup's runner vs
+     Eurasia's: 35 print identical output (many fail identically for want of
+     modules the script does not pass); two V5 configurations differ only in
+     which missing module is named first. **JSTestingConfiguration differs:**
+     it asks `platform operatingSystem`, which Eurasia's command-line
+     platform (base `Runtime`) does not implement (only `WebRuntime` 'web'
+     and `NativeRuntime` 'macOS' do); on psoup it answered the host and the
+     configuration skipped itself (0/0). Open question for Gilad.
+
 6. **Probes and corpus tools.** Port the emmanuel probes,
    `code-editor-web-probe.sh`, `build-*-test-vfuel.sh` to Eurasia images and
    pages, or delete the ones no longer used (Gilad's call per tool).

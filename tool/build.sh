@@ -36,52 +36,11 @@ cd ${PRIMORDIALSOUP} || exit 1
 # which it relies on having produced the files it saves.
 ./build-croquet.sh os=emscripten arch=wasm
 
-# 4a. Build NewspeakParser.vfuel for parse-validate.sh script
-./out/ReleaseX64/primordialsoup \
-  ./out/snapshots/WebCompiler.vfuel \
-  ./newspeak/*.ns \
-  ./newspeak/platform/PrimordialSoup/*.ns \
-  ${NEWSPEAK}/NewspeakParser.ns \
-  PrimordialSoup/RuntimeWithMirrors NewspeakParser ./out/snapshots/NewspeakParser.vfuel
-
-# 4b. Build NewspeakTestRunner.vfuel for run-tests.sh script
-./out/ReleaseX64/primordialsoup \
-  ./out/snapshots/WebCompiler.vfuel \
-  ./newspeak/*.ns \
-  ./newspeak/platform/PrimordialSoup/*.ns \
-  ${NEWSPEAK}/NewspeakTestRunner.ns \
-  PrimordialSoup/RuntimeWithMirrors NewspeakTestRunner ./out/snapshots/NewspeakTestRunner.vfuel
-
-# 4c. Build NewspeakPrettyPrintApp.vfuel for tool/pretty-print.sh script
-./out/ReleaseX64/primordialsoup \
-  ./out/snapshots/WebCompiler.vfuel \
-  ./newspeak/*.ns \
-  ./newspeak/platform/PrimordialSoup/*.ns \
-  ${NEWSPEAK}/NewspeakASTs.ns \
-  ${NEWSPEAK}/NewspeakPrettyPrinter.ns \
-  ${NEWSPEAK}/NewspeakPrettyPrintApp.ns \
-  PrimordialSoup/RuntimeWithMirrors NewspeakPrettyPrintApp ./out/snapshots/NewspeakPrettyPrintApp.vfuel
-
-# 4d. Build NewspeakRoundTripCheckApp.vfuel for tool/round-trip-check.sh script
-./out/ReleaseX64/primordialsoup \
-  ./out/snapshots/WebCompiler.vfuel \
-  ./newspeak/*.ns \
-  ./newspeak/platform/PrimordialSoup/*.ns \
-  ${NEWSPEAK}/NewspeakASTs.ns \
-  ${NEWSPEAK}/NewspeakPrettyPrinter.ns \
-  ${NEWSPEAK}/NewspeakRoundTripCheckApp.ns \
-  PrimordialSoup/RuntimeWithMirrors NewspeakRoundTripCheckApp ./out/snapshots/NewspeakRoundTripCheckApp.vfuel
-
-# 4e. Build NewspeakAttachmentDiffApp.vfuel for tool/attachment-diff.sh script
-./out/ReleaseX64/primordialsoup \
-  ./out/snapshots/WebCompiler.vfuel \
-  ./newspeak/*.ns \
-  ./newspeak/platform/PrimordialSoup/*.ns \
-  ${NEWSPEAK}/NewspeakASTs.ns \
-  ${NEWSPEAK}/NewspeakPrettyPrinter.ns \
-  ${NEWSPEAK}/NewspeakRoundTripCheckApp.ns \
-  ${NEWSPEAK}/NewspeakAttachmentDiffApp.ns \
-  PrimordialSoup/RuntimeWithMirrors NewspeakAttachmentDiffApp ./out/snapshots/NewspeakAttachmentDiffApp.vfuel
+# 4a-4e. (Gone 2026-12-12.) The command-line tools' vfuels (NewspeakParser,
+#     NewspeakTestRunner, NewspeakPrettyPrintApp, NewspeakRoundTripCheckApp,
+#     NewspeakAttachmentDiffApp) were built here for the tool/ gate scripts,
+#     which now run the platform/Eurasia/ apps on Eurasia (tool/eurasia-tool.sh;
+#     PSOUP_RETIREMENT_PLAN_2026-12-11.md, steps 4-5).
 
 # Back to 'newspeak'.
 cd ${NEWSPEAK} || exit 1

@@ -529,3 +529,43 @@ control) and a check in a native window.
   - dropped media;
   - input methods' marked text;
   - following between the views.
+
+### Step 6, third part: input methods, following (2026-12-12, uncommitted)
+
+- **Input methods' marked text.**
+  - The first `markText:selected:` remembers the source and the selection's
+    offsets (`markBase`). Each composition restores them
+    (`restoreMarkBase`) and types the composed text there, so it shows in
+    the document, underlined.
+  - `insertText:` while composing commits; `unmarkText` keeps what is shown.
+    The composition is one undo step, as a run of typing is.
+  - `answer:` tells the input system `hasMarkedText`, `markedRange`,
+    `selectedRange` and `caretRect` (in the view's coordinates, for the
+    candidate window).
+- **Following between the views (#114).**
+  - `toggleFollowing` turns it on and off.
+  - **Live to raw:** the LiveEditor tells `caretHandler` the caret's source
+    offset after every press, move and edit (`noteCaretMoved`). The page
+    puts the raw view's caret there without the focus (`revealInRawView:`).
+  - **Raw to live:** TextEditorView tells its fragment each time it shows
+    (`respondToCaretShown`); CodeEditorFragment tells `caretResponse`, and the
+    page puts the live view's caret there (LiveEditor `revealSourceOffset:`,
+    without the focus).
+  - A `syncing` flag keeps the two from echoing each other.
+  - Only "Hiding the raw view" is still not native.
+- **Probe:** EastasiaEmmanuelSyncProbeApp gained a composition (typed in, a
+  second one replacing the first, committed, undone as one) and following on
+  the live editor's side (a press and a move tell the source offset;
+  `revealSourceOffset:` leaves the focus). It passes on Eastasia (interpreted
+  and compiled) and on Eurasia, and its negative control fails 5 checks.
+  - The raw view's side of following needs a document page, so it is checked
+    only by reading the code.
+- **Checks:**
+  - The six native editing probes pass on all three VMs.
+  - scene.sh's headless Hopscotch probes pass.
+  - native-ide.sh workspace and browse pass.
+  - The typechecker suite is at 339/342.
+- **Step 6 still to do:**
+  - refs and cites opening in place (#113);
+  - dropped media;
+  - hiding the raw view.

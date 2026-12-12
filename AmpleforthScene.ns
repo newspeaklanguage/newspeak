@@ -46,6 +46,8 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			
 			(* Set when a newer generation takes this one's place: a retired presenter does not update. *)
 			public retired ::= false.
+			following ::= false.
+			syncing ::= false.
 		|
 	) (
 		adopt: r refusal: why <String> = (
@@ -90,6 +92,17 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 					incoming = doc contents ifFalse: [ takeSource: incoming ].
 					nil
 				].
+			raw caretResponse: [:ed |
+					| ld = liveEditor. |
+					(following and: [ syncing not and: [ ld isNil not ] ]) ifTrue: [
+							syncing:: true.
+							[
+								ld revealSourceOffset: (codePointsIn: ed text
+										before: ed editor model caret)
+							] ensure: [ syncing:: false ]
+						].
+					nil
+				].
 			raw jumpResponse: [:ed |
 					| ld = liveEditor. |
 					ld isNil ifFalse: [
@@ -119,9 +132,9 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			ed lastProblem isNil ifFalse: [ say: 'Not done: ' , ed lastProblem ]
 		)
 		public isFollowing = (
-			(* Whether a caret in one view follows to the other: never natively yet. *)
+			(* Whether a caret in one view follows to the other (toggleFollowing). *)
 			
-			^false
+			^following
 		)
 		public isKindOfAmpleforthSceneEditorPresenter ^<Boolean> = (
 			^true
@@ -150,7 +163,8 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 							doc sourceFromLiveView: src from: self.
 							raw isNil ifFalse: [ raw text: src ]
 						].
-					surface handler syncHandler: [:k | showInRawView: k ]
+					surface handler syncHandler: [:k | showInRawView: k ].
+					wireFollowing: surface handler
 				].
 			^surface
 		)
@@ -340,6 +354,15 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 		public respondToUnderline = (
 			^editing: [:ed | ed styleSelection: 'underline' ]
 		)
+		revealInRawView: k <Integer> = (
+			(* While following: the raw view's caret at the offset k (in code points) of the source, shown, without taking the focus. *)
+			
+			| ed |
+			(raw isNil or: [ raw hasVisual not ]) ifTrue: [ ^self ].
+			ed:: raw editor.
+			ed model collapseTo: (bytesOf: raw text first: k).
+			ed show
+		)
 		say: message <String> = (
 			(* Say message in place, above the page. *)
 			
@@ -372,7 +395,10 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			showView
 		)
 		public toggleFollowing = (
-			^notYet: 'Following between the views'
+			(* Follow, or stop following: while the views follow each other, a click, a move or an edit in either shows the place of its caret in the other, which keeps its focus where it was (issue #114). *)
+			
+			following:: following not.
+			liveEditor isNil ifFalse: [ wireFollowing: liveEditor ]
 		)
 		public toggleRawView = (
 			^notYet: 'Hiding the raw view'
@@ -385,6 +411,19 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			oldPresenter retired: true.
 			oldPresenter detachContentsOutlet.
 			^result
+		)
+		wireFollowing: ld = (
+			(* While following, the live editor ld tells the raw view where its caret goes; otherwise it does not. *)
+			
+			ld caretHandler: (following ifTrue: [
+						[:k |
+							syncing ifFalse: [
+									syncing:: true.
+									[ revealInRawView: k ] ensure: [ syncing:: false ]
+								]
+						]
+					]
+					ifFalse: [ nil ])
 		)
 	) : ()
 	public class LiveEditor session: s = (
@@ -401,6 +440,10 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			pendingPoint ::= nil.
 			public lastProblem ::= nil.
 			public syncHandler <[:Integer | Object]> ::= nil.
+			public caretHandler <[:Integer | Object]> ::= nil.
+			markBase ::= nil.
+			markStartOffset ::= nil.
+			public markedText ::= nil.
 		|
 		surface:: hopscotch EditingSurfaceFragment content: (viewOf: s) handler: self.
 		s amplets refresh: [ reshow ].
@@ -412,6 +455,28 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 				after: (anchor isNil not and: [ place: anchor isBefore: caret ])
 		)
 		public answer: question <String> = (
+			(* An input method's question: whether text is being composed, the ranges (in characters, from what is composed), and where the caret is (in the view's coordinates), so that a candidate window shows beside it. *)
+			
+			| f r o |
+			'hasMarkedText' = question ifTrue: [ ^markedText isNil not ].
+			'markedRange' = question ifTrue: [
+					markedText isNil ifTrue: [ ^nil ].
+					^{0. (emmanuel codePointsOf: markedText) size. }
+				].
+			'selectedRange' = question ifTrue: [
+					^{markedText isNil ifTrue: [ 0 ]
+						ifFalse: [ (emmanuel codePointsOf: markedText) size ]. 0. }
+				].
+			'caretRect' = question ifTrue: [
+					caret isNil ifTrue: [ ^nil ].
+					f:: paragraphs at: (caret at: 1).
+					r:: f laidOutParagraph caretRectAt: (caret at: 2).
+					o:: f visual viewOrigin.
+					^hopscotch sceneTree Rect x: o x + r x
+						y: o y + r y
+						width: 1
+						height: r height
+				].
 			^nil
 		)
 		applyKey: ky = (
@@ -491,6 +556,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			extend ifFalse: [ anchor:: target ].
 			drawMarks.
 			keepCaretInView.
+			noteCaretMoved.
 			^true
 		)
 		copySelection = (
@@ -539,6 +605,20 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 												g: 0.62 asFloat
 												b: 1
 												a: 0.45 asFloat))
+								]
+						]
+				].
+			(markStartOffset isNil not and: [ markedText isNil not ]) ifTrue: [
+					| ms = placeOfOffset: markStartOffset. |
+					(ms isNil not and: [
+							(ms at: 1) = (caret at: 1) and: [ (ms at: 2) < (caret at: 2) ]
+						]) ifTrue: [
+							| f = paragraphs at: (caret at: 1). origin = surface originOf: f. |
+							(f laidOutParagraph rectsFrom: (ms at: 2) to: (caret at: 2)) do: [:r |
+									marks add: ((tree Shape path: (tree Path rect: (tree Rect x: origin x + r x
+													y: origin y + r y + r height - 1
+													width: r width
+													height: 1))) fill: (caretColorAt: caret))
 								]
 						]
 				].
@@ -702,8 +782,13 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 				typed: nil
 		)
 		public insertText: s <String> = (
-			(* Typing s: it replaces the selection, if there is one. *)
+			(* Typing s: it replaces the selection, if there is one; or, while an input method composes, what it composed (the composition ends, s committed). *)
 			
+			markBase isNil ifFalse: [
+					restoreMarkBase.
+					markBase:: nil.
+					markedText:: nil
+				].
 			applyKey: (edits Key kind: #type chars: (emmanuel codePointsOf: s) style: nil)
 		)
 		isWordByte: b <Integer> ^<Boolean> = (
@@ -771,6 +856,20 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			drawMarks
 		)
 		public markText: s <String> selected: range = (
+			(* An input method's text being composed, s: shown in the document, typed in place of the selection (or of what it composed before), and underlined. The source as it was when composing began (markBase) is what each new composition is typed into; the whole composition is one undo step, as a run of typing is. *)
+			
+			| ks |
+			caret isNil ifTrue: [ ^self ].
+			markBase isNil ifTrue: [
+					ks:: selectionOffsets.
+					ks isNil ifTrue: [ ^self ].
+					markBase:: {session source. ks at: 1. ks at: 2. }
+				]
+				ifFalse: [ restoreMarkBase ].
+			markStartOffset:: markBase at: 2.
+			markedText:: s.
+			s isEmpty ifTrue: [ ^drawMarks ].
+			applyKey: (edits Key kind: #type chars: (emmanuel codePointsOf: s) style: nil)
 		)
 		next: place = (
 			(* The place after the character after place; the next paragraph's start at a paragraph's end; place at the document's end. *)
@@ -785,6 +884,14 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			
 			session tree isNil ifTrue: [ ^'a1' ].
 			^blocks nextAmpletLabelIn: session tree
+		)
+		noteCaretMoved = (
+			(* The caret moved (a press, a move, an edit): caretHandler, while the views follow each other, is told the offset of the source it shows. *)
+			
+			| k |
+			caretHandler isNil ifTrue: [ ^self ].
+			k:: caretOffset.
+			k isNil ifFalse: [ caretHandler value: k ]
 		)
 		public paragraphs = (
 			(* The paragraphs of the view that show runs of the source and are laid out, in document order. *)
@@ -852,6 +959,17 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 				].
 			pendingPoint:: pt
 		)
+		placeOfOffset: k <Integer> = (
+			(* The place that shows the offset k of the source, or nil. *)
+			
+			| pt = session pointAtSourceOffset: k. |
+			pt isNil ifTrue: [ ^nil ].
+			paragraphs keysAndValuesDo: [:i :f |
+					| off = session presentersLibrary offsetIn: f of: pt. |
+					off isNil ifFalse: [ ^{i. off. } ]
+				].
+			^nil
+		)
 		pointOf: place after: after <Boolean> = (
 			place isNil ifTrue: [ ^nil ].
 			(place at: 1) > paragraphs size ifTrue: [ ^nil ].
@@ -890,7 +1008,8 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			(command and: [ syncHandler isNil not ]) ifTrue: [
 					| k = session sourceOffsetAt: caretPoint. |
 					k isNil ifFalse: [ syncHandler value: k ]
-				]
+				].
+			noteCaretMoved
 		)
 		previous: place = (
 			(* The place before the character before place; the previous paragraph's end at a paragraph's start; place at the document's start. *)
@@ -918,6 +1037,24 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			pt isNil ifFalse: [ placeCaretAt: pt ].
 			drawMarks
 		)
+		restoreMarkBase = (
+			(* The source as it was when the composition began, and its selection, shown again: what is composed next is typed there. *)
+			
+			| base = markBase. |
+			session reinterpret: (base at: 1).
+			surface content: (viewOf: session).
+			paragraphsShown:: nil.
+			selectFromOffset: (base at: 2) to: (base at: 3)
+		)
+		public revealSourceOffset: k <Integer> = (
+			(* While following: the caret at the offset k of the source, shown, without the focus (as the browser's revealSourceOffset:). *)
+			
+			| pt = session pointAtSourceOffset: k. |
+			pt isNil ifTrue: [ ^self ].
+			placeCaretAt: pt.
+			drawMarks.
+			keepCaretInView
+		)
 		public selectedCode = (
 			(* The selected text as code: its no-break spaces (which keep typed spaces shown) are spaces. *)
 			
@@ -940,6 +1077,26 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 					text:: text , (s copyFrom: a + 1 to: b)
 				].
 			^text
+		)
+		selectFromOffset: a <Integer> to: b <Integer> = (
+			(* The selection from the offset a of the source to b (the caret at b): the places that show them. *)
+			
+			| pa pb |
+			pa:: placeOfOffset: a.
+			pb:: placeOfOffset: b.
+			(pa isNil or: [ pb isNil ]) ifTrue: [ ^self ].
+			anchor:: pa.
+			caret:: pb
+		)
+		selectionOffsets = (
+			(* {the offset of the source of the selection's start. that of its end}, or nil. *)
+			
+			| pts = selectionPoints. a b |
+			pts isNil ifTrue: [ ^nil ].
+			a:: session sourceOffsetAt: (pts at: 1).
+			b:: session sourceOffsetAt: (pts at: 2).
+			(a isNil or: [ b isNil ]) ifTrue: [ ^nil ].
+			^{a. b. }
 		)
 		selectionPoints = (
 			(* {the point of the selection's start. that of its end}, or nil when there is no selection in the view. *)
@@ -979,7 +1136,8 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			goalX:: nil.
 			pt isNil ifFalse: [ placeCaretAt: pt ].
 			drawMarks.
-			keepCaretInView
+			keepCaretInView.
+			noteCaretMoved
 		)
 		sizeOf: i <Integer> ^<Integer> = (
 			^(textOf: i) string size
@@ -1198,6 +1356,12 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			^(paragraphs at: i) laidOutParagraph text
 		)
 		public unmarkText = (
+			(* The input method stopped composing: what it composed stays, as typed. *)
+			
+			markBase:: nil.
+			markStartOffset:: nil.
+			markedText:: nil.
+			drawMarks
 		)
 		vertical: direction <Integer> = (
 			(* The place a line up (direction -1) or down (1) from the caret, nearest the column the caret keeps while it moves up and down (goalX, in the surface's coordinates); the previous or next paragraph's last or first line beyond its paragraph's; the caret where there is none. *)

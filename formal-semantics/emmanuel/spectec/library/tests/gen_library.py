@@ -414,17 +414,17 @@ roundtrip('lib-background-roundtrip', W12,
 # The stylesheet (the fixture's: the default template's). A style with an
 # argument takes a string; an inline style is not understood in flow
 # content, nor a flow style (align:) in a paragraph.
-W14 = ("[\\paragraph\\]a[\\color: 'Hamlet'\\]b[\\endColor\\]c[\\color: nil. align: 'Hamlet'\\]d[\\endParagraph\\]"
-       "[\\align: 'Hamlet'. paragraph\\]e[\\endParagraph. endAlign. color: 'Hamlet'\\]")
-s_co, s_cn, s_al = S('color:', C("'Hamlet'")), S('color:', C('nil')), S('align:', C("'Hamlet'"))
+W14 = ("[\\paragraph\\]a[\\textColor: 'Hamlet'\\]b[\\endTextColor\\]c[\\textColor: nil. align: 'Hamlet'\\]d[\\endParagraph\\]"
+       "[\\align: 'Hamlet'. paragraph\\]e[\\endParagraph. endAlign. textColor: 'Hamlet'\\]")
+s_co, s_cn, s_al = S('textColor:', C("'Hamlet'")), S('textColor:', C('nil')), S('align:', C("'Hamlet'"))
 tree('lib-sheet', W14, doc(DOCF, [
-    para(run('a'), sub(T(st('color:', strv('Hamlet')), [run('b')], [s_co, S('endColor')])), run('c'),
+    para(run('a'), sub(T(st('textColor:', strv('Hamlet')), [run('b')], [s_co, S('endTextColor')])), run('c'),
          refused(s_cn), dnu(s_al), run('d')),
     sub(T(st('align:', strv('Hamlet')), [para(run('e'))], [s_al, S('endAlign')])),
     dnu(s_co)]))
 roundtrip('lib-sheet-roundtrip', W14,
-          "[\\paragraph\\]a[\\color: 'Hamlet'\\]b[\\endColor\\]c[\\color: nil\\][\\align: 'Hamlet'\\]d[\\endParagraph\\]"
-          "[\\align: 'Hamlet'\\][\\paragraph\\]e[\\endParagraph\\][\\endAlign\\][\\color: 'Hamlet'\\]")
+          "[\\paragraph\\]a[\\textColor: 'Hamlet'\\]b[\\endTextColor\\]c[\\textColor: nil\\][\\align: 'Hamlet'\\]d[\\endParagraph\\]"
+          "[\\align: 'Hamlet'\\][\\paragraph\\]e[\\endParagraph\\][\\endAlign\\][\\textColor: 'Hamlet'\\]")
 
 # The page: a string, set once, only on the document.
 W15 = "[\\page: nil. page: 'Hamlet'. page: 'x := 1'\\]"

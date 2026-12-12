@@ -356,6 +356,31 @@ committing.
    tracked `.ns` set for pretty-print; typechecker suite 339/342.
    Update both CLAUDE.md files (§4) in the same step.
 
+   **Step 4 status (2026-12-12): done, uncommitted.**
+   - `tool/eurasia-tool.sh NAME ARGS` runs parser, prettyprinter, roundtrip,
+     attachmentdiff or testrunner (the `platform/Eurasia/` forks) on
+     eurasia's **native** VM (typechecker suite 4.7 s, vs 5.4 s under Node;
+     same output). Images come from the tree the script is in (worktrees
+     check their own sources), live in `eurasia/target/ns-tools/<tree>/`,
+     and are rebuilt when any input or the VM is newer:
+     `tool-image.py --stale` compares nanosecond times (sh's `-nt` compares
+     whole seconds and missed an edit made in the build's second), an image
+     is dated by its build's start, and is moved into place whole.
+   - `parse-validate.sh`, `pretty-print.sh`, `round-trip-check.sh`,
+     `run-tests.sh`, `attachment-diff.sh`: same interface and output, no
+     psoup. `pretty-print.sh` now refuses to write output that is not
+     Newspeak source, so an unparsable file is no longer overwritten by the
+     error text.
+   - Checked: pretty-print output byte-identical to psoup's on all 411
+     tracked `.ns` files; parse-validate, round-trip and pretty-print each go
+     red on a broken file (the file left intact); run-tests 339/342 with
+     psoup's three failures; attachment-diff identical to psoup's on three
+     files since HEAD~40, and reports a deliberately moved comment; images
+     rebuild on a source or VM change and not otherwise.
+   - Both CLAUDE.md files (local, untracked) and the gate memory notes name
+     the Eurasia tools. `webide-ai-access` gets the scripts when master is
+     mirrored there.
+
 5. **The remaining command-line apps.** Fork `NewspeakLazySlotMigrationApp`,
    `ClassSourceProbeApp`, `tool/BodyPrintProbe`, `CombParseCheck` for Eurasia
    (or delete per §5 Q3); switch `migrate-lazy-slots.sh`,

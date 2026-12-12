@@ -40,12 +40,6 @@ if [ "$#" -lt 2 ]; then
     exit 1
 fi
 
-if [ ! -f "${PRIMORDIALSOUP}/out/snapshots/NewspeakAttachmentDiffApp.vfuel" ]; then
-    printf "ERROR: NewspeakAttachmentDiffApp.vfuel not found.\n"
-    printf "Build it with: cd %s/tool && ./build.sh\n\n" "${NEWSPEAK}"
-    exit 1
-fi
-
 TMP_DIR="$(mktemp -d)"
 TMP_OUT="$(mktemp)"
 trap 'rm -rf "$TMP_DIR" "$TMP_OUT"' EXIT
@@ -81,9 +75,7 @@ fi
 [ -n "$ARGS" ] || exit 0
 
 # shellcheck disable=SC2086
-${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup \
-    ${PRIMORDIALSOUP}/out/snapshots/NewspeakAttachmentDiffApp.vfuel \
-    $ARGS > "$TMP_OUT" 2>&1
+./eurasia-tool.sh attachmentdiff $ARGS > "$TMP_OUT" 2>&1
 
 cat "$TMP_OUT"
 

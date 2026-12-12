@@ -20,12 +20,6 @@ if [ "$#" -lt 1 ]; then
     exit 1
 fi
 
-if [ ! -f "${PRIMORDIALSOUP}/out/snapshots/NewspeakRoundTripCheckApp.vfuel" ]; then
-    printf "ERROR: NewspeakRoundTripCheckApp.vfuel not found.\n"
-    printf "Build it with: cd %s/tool && ./build.sh\n\n" "${NEWSPEAK}"
-    exit 1
-fi
-
 # Resolve every argument to an absolute path before invocation.
 ABS_ARGS=""
 for f in "$@"; do
@@ -43,9 +37,7 @@ TMP_OUT="$(mktemp)"
 trap 'rm -f "$TMP_OUT"' EXIT
 
 # shellcheck disable=SC2086
-${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup \
-    ${PRIMORDIALSOUP}/out/snapshots/NewspeakRoundTripCheckApp.vfuel \
-    $ABS_ARGS > "$TMP_OUT" 2>&1
+./eurasia-tool.sh roundtrip $ABS_ARGS > "$TMP_OUT" 2>&1
 
 cat "$TMP_OUT"
 

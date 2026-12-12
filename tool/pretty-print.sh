@@ -44,29 +44,23 @@ fi
 OUT_DIR="$(cd "$OUT_DIR_RAW" && pwd)"
 OUT="${OUT_DIR}/$(basename "$OUT_RAW")"
 
-# 5. Ensure primordialsoup is built
-if [ ! -f "${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup" ]; then
-    printf "ERROR: primordialsoup not found at %s\n" "${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup"
-    printf "Please check newspeak_env.sh and ensure the system is built.\n\n"
-    exit 1
-fi
-
-if [ ! -f "${PRIMORDIALSOUP}/out/snapshots/NewspeakPrettyPrintApp.vfuel" ]; then
-    printf "ERROR: NewspeakPrettyPrintApp.vfuel not found.\n"
-    printf "Build it with: cd %s/tool && ./build.sh\n\n" "${NEWSPEAK}"
-    exit 1
-fi
-
-# 6. Run the app, capture stdout to a temp file in the same dir as OUT.
+# 5. Run the app (NewspeakPrettyPrintApp on Eurasia; eurasia-tool.sh builds
+# its image from this tree's sources when it is stale), capture stdout to a temp file in the same dir as OUT.
 # Using a sibling temp file (rather than /tmp) means the final 'mv' is a
 # rename within the same filesystem (atomic, no copy). Clean up the temp
 # on failure so we don't litter the output directory.
 TMP="$(mktemp "${OUT_DIR}/.pretty-print.XXXXXX")"
 trap 'rm -f "$TMP"' EXIT
 
-${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup \
-    ${PRIMORDIALSOUP}/out/snapshots/NewspeakPrettyPrintApp.vfuel \
-    "$IN" > "$TMP"
+./eurasia-tool.sh prettyprinter "$IN" > "$TMP"
+
+# 6. A file that does not parse prints an error instead of source: refuse to
+# write that over the output (it used to overwrite an unparsable input).
+if [ "$(head -c 9 "$TMP")" != "Newspeak3" ]; then
+    printf "\nERROR: %s was not pretty-printed; %s is unchanged:\n" "$IN" "$OUT" >&2
+    cat "$TMP" >&2
+    exit 1
+fi
 
 mv "$TMP" "$OUT"
 trap - EXIT

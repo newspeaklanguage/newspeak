@@ -1,0 +1,169 @@
+# Native document editing: design (2026-12-11, draft)
+
+Editing an Emmanuel document in its view, natively, as AmpleforthEditor does
+in the browser. Today AmpleforthScene shows the read-only view beside the raw
+source in the code editor; edits go only through the raw source.
+
+## 1. What the web editor is made of
+
+AmpleforthEditor has two halves.
+
+- **Session** (about 700 lines): the source, its tree and the edits. It applies
+  an EmmanuelEdit edit (`apply:typed:`), reinterprets (incrementally when it
+  can), and answers the caret after the edit. It also does the toolbar's
+  structural edits: `align:from:to:`, `list:closer:from:to:`,
+  `openSectionAt:`, `endSectionAt:`, and the raw-view sync
+  (`pointAtSourceOffset:`, `sourceOffsetAt:`). It is host-neutral except for a
+  `clock` used for timings.
+- **EditorFragment** (about 1200 lines): the browser half. It is a
+  contenteditable element. Each block's rendering is marked with its path
+  (`data-steps`) and each child with its index (`data-item`).
+  - `pointAt:offset:` maps a DOM position to an edit point, and `place:` maps
+    back.
+  - `keyFor:event:` turns `beforeinput` events into edit keys (type, enter,
+    newline, backspace, delete, style).
+  - The editor also handles clicks, drops, string fields inside amplets,
+    notes, refs and cites.
+
+An **edit point** is either inside a run (`edits in: steps at: item offset:
+k`, with k counted in code points) or a gap between items (`edits gap: steps
+at: item`).
+
+## 2. Proposal
+
+**Share the Session.** Move it into a module that both editors use (for
+example EmmanuelEditSession.ns), with the clock passed in. AmpleforthEditor
+keeps EditorFragment; AmpleforthScene gets its own native EditorFragment. No
+behaviour changes on the web. (Asked of the Emmanuel session, whose code it
+is.)
+
+**Points in the scene.** The native presenters already know each block's
+steps (`TreeSubject steps`) and each item's index (`addItems:to:look:`). The
+Gatherer records, for each piece of a RichTextFragment, its origin `{steps.
+item. firstCodePoint}`, or that the piece is decoration (a bullet, an error
+note, a number) and has no point. A paragraph then maps both ways:
+
+- a byte offset in its TextBlock → a point;
+- a point → the paragraph and byte offset that show it.
+
+TextLayout counts UTF-8 bytes and edit points count code points, so the
+conversion is made per piece.
+
+**The native EditorFragment.** It wraps the view. It keeps a selection of two
+points, an anchor and a focus, and draws the caret and selection rectangles
+over the paragraphs' scene nodes, using TextBlock's `caretRectAt:` and
+`rectsFrom:to:`.
+
+- **Mouse:** a press places the caret, a drag extends the selection, a double
+  click selects a word, and a triple click selects a paragraph. All of it goes
+  through the Dispatcher and `offsetAt:`.
+- **Arrows:** inside a paragraph they use `offsetAbove:atX:` and
+  `offsetBelow:atX:`; across paragraphs, the next or previous paragraph in
+  document order. Shift extends the selection.
+- **Keys and text input:** the Dispatcher's `focus:`, `text:` and `command:`
+  (NSTextInputClient) feed the same edit keys as the web's `keyFor:`:
+  - typing, Return (enter), Shift-Return (newline), Delete and forward
+    delete;
+  - Cmd-B, Cmd-I, Cmd-U, Cmd-Shift-X, Cmd-comma and Cmd-period (styles);
+  - Cmd-V pastes plain text, and Cmd-X is a delete after a copy.
+  - Marked text (input methods) is shown and committed as typing.
+- **After an edit:** the Session reinterprets, the view is presented again and
+  reconciled (TextBlock `reuseParagraphsOf:` keeps unchanged lines), and the
+  caret is placed at the point the edit answered.
+
+**The toolbar.** AmpleforthScene's `respondTo*` methods currently say "not yet
+available natively". Most of them become Session calls over the selection:
+alignment, lists, headings, sections, styles and size. Links, colours and
+notes need input; they will use in-place fields (no modal dialogs).
+
+**Raw-view sync (#114).** Cmd-click goes both ways
+(`sourceOffsetAtX:y:` / `showSourceOffset:`), and the view follows raw-view
+edits as it does today.
+
+**The Emmanuel session agreed (2026-12-11)** and asked this session to do
+the move. Nothing of theirs is in flight on Session, EmmanuelEdit or
+EmmanuelIncremental. Their notes:
+
+- **The module's parameters.**
+  - Session uses blocks, emmanuel, edits, presenters, hosts and parsing.
+  - The presenters class is per host, so it is a parameter (AmpletRunner,
+    and presentersLibrary's fallback).
+  - The clock is passed in, or kept in a lazy slot.
+- **Loading it.**
+  - Register the new module wherever AmpleforthEditor is registered: the
+    HopscotchWebIDE imports, the build manifests and the Eurasia app lists.
+  - AmpleforthEditor's slot for it is lazy, so the editor still hot-loads.
+  - Gilad still rebuilds afterwards, since a nested class moves out.
+- **Keys.** The reference for what a key does is `edits key:markup:tree:caret:caret:`
+  (the spec's Editing section). keyFor:event: is only the web's translation
+  of input events into Key kinds. `keyEdit:from:to:` keeps what was typed,
+  for the view's spaces, so it moves into Session.
+- **Checks.** Their View, Library and FromHTML suites do not load
+  AmpleforthEditor. So the web editor is checked headless: open a document
+  with the deck probe, then make a typed edit and a style.
+
+## 3. Steps
+
+Each step comes with a headless probe (Eastasia and Eurasia, with a negative
+control) and a check in a native window.
+
+1. **Share the Session** (with the Emmanuel session); the web editor is
+   unchanged and its tests pass.
+2. **Point maps:** origins in the Gatherer and RichTextFragment. Checked
+   headless: every run's offset maps to a point and back.
+3. **Caret and selection:** clicks, drags, arrows, word and paragraph
+   selection, drawn.
+4. **Typing:** type, enter, newline, backspace, delete, paste, styles, input
+   methods; reinterpret and place the caret. The timing per key is measured
+   on a large document.
+5. **The toolbar's edits:** structure, styles and alignment; then the
+   in-place fields for links, colours and notes.
+6. **The rest:** amplet string fields, refs, cites and notes, dropped media,
+   and following links with Cmd-Shift-click.
+
+## 4. Open
+
+- Whether the native EditorFragment shares more than the Session with the
+  web one, such as the key → edit-key table, which could move into the
+  Session's module as well.
+- The cost of re-presenting the whole document on every key. On the web it
+  is fast enough; natively, measure in step 4 before optimizing.
+
+## 5. As built
+
+### Step 1: the shared Session (2026-12-11, uncommitted)
+
+- **EmmanuelEditSession.ns (new)** holds AmpleforthEditor's Session, moved
+  whole.
+  - Its factory, `usingPlatform:emmanuel:blocks:presenters:edits:incremental:hosts:now:`,
+    takes the editor's own module instances, so that a session's trees are
+    that editor's trees. `now` is a block answering milliseconds: the
+    browser passes `[ clock now ]` (performance, as before); natively it is
+    the platform clock's `now`, or 0 when there is none.
+  - It gains `markup` and `editForKey:from:to:` (`edits key:` in the
+    document's markup). EditorFragment's `keyEdit:from:to:` calls it and still
+    keeps what was typed itself.
+- **AmpleforthEditor and AmpleforthScene** take `editSession: SessionClass`
+  last in their factories, make `sessions`, and answer `Session` (Documents'
+  `editors Session` and EmmanuelSyncTesting's `editor Session` are
+  unchanged).
+  - AmpleforthScene's own Session is gone. Its view of a session is
+    `viewOf:`.
+- **Callers:**
+  - Ampleforth takes `editSession:` after `liveEditor:` and passes it on.
+  - Documents passes `(at value: #EmmanuelEditSession)`.
+  - HopscotchWebIDE has a manifest slot and Root entries for the module.
+  - EmmanuelSyncTestingConfiguration and EmmanuelEditorProbeApp pass it too.
+- **Needs a rebuild:** the factories changed and a manifest slot was added.
+  Hot-loading is not enough.
+- **Checked:**
+  - Gates pass on all eight files.
+  - The typechecker suite is at 339/342 (the known 3).
+  - EmmanuelSyncTesting passes 43/43.
+  - The web editor probe (`tool/emmanuel-editor-probe.py`) gives the same 41
+    results before (on a HEAD worktree) and after. Its two failures, "two
+    spaces are kept" and "a space before a space is kept", fail at HEAD
+    too.
+  - In the native IDE (native-ide.sh check, About loaded from the folder
+    and navigated to from a workspace), About shows with its picture, and
+    nothing raised.

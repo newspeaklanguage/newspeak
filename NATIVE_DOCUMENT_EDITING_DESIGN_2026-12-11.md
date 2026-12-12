@@ -213,3 +213,76 @@ control) and a check in a native window.
     are what the IDE alone gives (`ide`, objectPresenter:) or archives
     without their .ems.
   - The typechecker suite is at 339/342.
+
+### Step 3: caret and selection (2026-12-12, uncommitted)
+
+- **HopscotchForScenes:**
+  - **EditingSurfaceFragment** (`editingSurface:handler:`) is a HolderComposer.
+    It shows its content with `marks` (a Group) in its box's overlay, and takes
+    the focus on a press.
+  - Its handler gets: `pressAt:clicks:extending:`, `dragTo:`, `command:`,
+    `insertText:`, `markText:selected:`, `unmarkText`, `answer:`, `focused:`,
+    and `laidOut` (after each layout pass, through `layout afterLayout:`).
+  - `originOf:` gives a content fragment's place in the surface's
+    coordinates. A newer generation reinstalls its marks and handlers on the
+    old box.
+  - **RichTextFragment `laidOutParagraph`** answers the TextLayout Paragraph,
+    or nil before layout.
+  - **HopscotchWindow `pressText:`** is a test hook: it presses at the first
+    occurrence of a text in laid-out rich text. NativeRuntime's `--click=`
+    tries a label first, then rich text.
+- **AmpleforthScene:**
+  - **LiveEditor**, the handler. Its places are `{paragraph index. byte
+    offset}` over the paragraphs that show runs, in document order; `caret`
+    and `anchor` are places.
+  - **Presses:** one puts the caret, two select a word, three a paragraph.
+    Shift extends the selection, and a drag extends it.
+  - **Commands:** AppKit's moves, as TextEditing names them, each with
+    `AndModifySelection:` to extend:
+    - left and right, crossing paragraph ends;
+    - word left and right;
+    - line start and end;
+    - paragraph start and end;
+    - document start and end;
+    - up and down, keeping a goal column across paragraphs;
+    - `selectAll:`.
+  - **Drawing:** the selection is translucent over the text, so the text shows
+    through on any page. The caret takes its text's colour (white on the
+    site's black pages), and is shown only while the surface has the focus.
+  - **`caretPoint` and `anchorPoint`** map places to source points. At a
+    boundary between pieces, a selection's start belongs to the piece after
+    it, and its end and a collapsed caret to the piece before.
+    EmmanuelScenePresenters gained `pointIn:at:edits:after:` for this.
+    Without it, double-clicking "strong" selected `strong\]strong`.
+  - **`editorOn:evaluator:`** answers the surface. The document page
+    (EditorPresenter) shows `doc newLiveEditor` beside the raw source, where it
+    showed the read-only view.
+- **Probe: EastasiaEmmanuelCaretProbeApp (headless, through the scene's
+  Dispatcher).** It passes on Eastasia (interpreted and compiled) and on
+  Eurasia. Each check is against the source:
+  - a press in a word puts the caret on the right character;
+  - three moves right advance three source characters;
+  - Shift-right twice selects "is";
+  - a move left collapses the selection to its start;
+  - a double press selects "strong";
+  - a triple press selects the whole paragraph, multi-byte characters
+    included;
+  - right at a paragraph's end goes to the next paragraph's start;
+  - down keeps the column;
+  - the document's start and end;
+  - the caret goes when the focus does.
+  - **Negative control** (presses land a line low): 5 checks fail.
+- **Native IDE:**
+  - About opens in the live editor, and a press in "About this Site" puts the
+    caret there.
+  - Shift-word-right twice selects "About this", drawn translucent; the
+    caret is white on the black page.
+  - All native-ide.sh modes I ran (check, workspace, drafts, history, browse,
+    restore, lastresort) pass, also with psoup absent.
+- **Not yet:**
+  - typing (step 4);
+  - a plain click on a link in the editor still follows it (the browser
+    editor needs Cmd-Shift-click);
+  - a gap between blocks with no run beside it has no place;
+  - the view does not scroll to keep the caret in sight;
+  - a change of source makes a new editor, losing the caret.

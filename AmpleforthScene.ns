@@ -90,6 +90,13 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 					incoming = doc contents ifFalse: [ takeSource: incoming ].
 					nil
 				].
+			raw jumpResponse: [:ed |
+					| ld = liveEditor. |
+					ld isNil ifFalse: [
+							ld showSourceOffset: (codePointsIn: ed text before: ed editor model caret)
+						].
+					nil
+				].
 			view:: (holder: [ liveEditorOf: doc ]) elasticity: 1.
 			notice:: holder: [ nothing ].
 			^column: {notice. (row: {raw. view. }) crossAxisAlignToStart;
@@ -142,7 +149,8 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 					surface handler session changeHandler: [:src |
 							doc sourceFromLiveView: src from: self.
 							raw isNil ifFalse: [ raw text: src ]
-						]
+						].
+					surface handler syncHandler: [:k | showInRawView: k ]
 				].
 			^surface
 		)
@@ -338,6 +346,16 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			notice isNil ifTrue: [ ^self ].
 			notice content: (label: message)
 		)
+		showInRawView: k <Integer> = (
+			(* Sync, a jump from the live view: the raw view's caret at the offset k (in code points) of the source, shown, with the focus. *)
+			
+			| ed |
+			(raw isNil or: [ raw hasVisual not ]) ifTrue: [ ^self ].
+			ed:: raw editor.
+			ed model collapseTo: (bytesOf: raw text first: k).
+			raw focus.
+			ed show
+		)
 		showView = (
 			view isNil ifTrue: [ ^self ].
 			view content: (liveEditorOf: subject document)
@@ -382,6 +400,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			pressClicks ::= 1.
 			pendingPoint ::= nil.
 			public lastProblem ::= nil.
+			public syncHandler <[:Integer | Object]> ::= nil.
 		|
 		surface:: hopscotch EditingSurfaceFragment content: (viewOf: s) handler: self.
 	) (
@@ -461,6 +480,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			caret:: target.
 			extend ifFalse: [ anchor:: target ].
 			drawMarks.
+			keepCaretInView.
 			^true
 		)
 		copySelection = (
@@ -673,6 +693,35 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 						]
 				]
 		)
+		public keepCaretInView = (
+			(* Scroll the boxes around the caret, innermost first, each as little as it must, so that the caret's line is within its frame. *)
+			
+			| f r top bottom box |
+			(caret isNil or: [ paragraphs isEmpty ]) ifTrue: [ ^self ].
+			f:: paragraphs at: (caret at: 1).
+			r:: f laidOutParagraph caretRectAt: (caret at: 2).
+			top:: f visual viewOrigin y + r y.
+			bottom:: top + r height.
+			box:: f visual parent.
+			[ box isNil ] whileFalse: [
+					(box scrolls and: [ box frame isNil not ]) ifTrue: [
+							| visTop visBottom delta |
+							visTop:: box viewOrigin y.
+							visBottom:: visTop + box frame height.
+							delta:: 0.
+							bottom > visBottom ifTrue: [ delta:: bottom - visBottom ].
+							top - delta < visTop ifTrue: [ delta:: top - visTop ].
+							(delta ~= 0 and: [ box scrollY + delta >= 0 ]) ifTrue: [
+									box scrollY: box scrollY + delta.
+									box relayout.
+									top:: top - delta.
+									bottom:: bottom - delta
+								]
+						].
+					box:: box parent
+				].
+			drawMarks
+		)
 		public labelledTargets = (
 			(* The document's labelled sections, figures, tables and amplets, in document order, as a Reference menu offers them: {label. what it is, as Figure 2, Section 1.2, or Amplet}. *)
 			
@@ -791,10 +840,13 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 				edits: edits
 				after: after
 		)
-		public pressAt: p clicks: n <Integer> extending: extend <Boolean> = (
-			(* A press at p: the caret there (the selection extended to it with Shift); two presses select the word there, three its paragraph. *)
+		public pressAt: p clicks: n <Integer> modifiers: modifiers <Integer> = (
+			(* A press at p: the caret there (the selection extended to it with Shift); two presses select the word there, three its paragraph. Command-click is the sync with the raw view (issue #114): the caret there, and syncHandler told the source offset of it; Command-Shift-click is a link's, which follows it (RichTextFragment), and leaves the caret. *)
 			
-			| place |
+			| place extend command |
+			command:: 0 ~= (modifiers bitAnd: 1048576).
+			extend:: 0 ~= (modifiers bitAnd: 131072).
+			(command and: [ extend ]) ifTrue: [ ^self ].
 			place:: placeAt: p.
 			place isNil ifTrue: [ ^self ].
 			pressClicks:: n.
@@ -813,7 +865,11 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 							(extend and: [ anchor isNil not ]) ifFalse: [ anchor:: place ]
 						]
 				].
-			drawMarks
+			drawMarks.
+			(command and: [ syncHandler isNil not ]) ifTrue: [
+					| k = session sourceOffsetAt: caretPoint. |
+					k isNil ifFalse: [ syncHandler value: k ]
+				]
 		)
 		previous: place = (
 			(* The place before the character before place; the previous paragraph's end at a paragraph's start; place at the document's start. *)
@@ -874,6 +930,16 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			caret:: {caret at: 1. wordRightOf: (caret at: 2) in: (caret at: 1). }.
 			drawMarks
 		)
+		public showSourceOffset: k <Integer> = (
+			(* Sync, a jump from the raw view: put the caret where this view shows the offset k (in code points) of the source, take the focus, and keep the caret in view. *)
+			
+			| pt = session pointAtSourceOffset: k. |
+			pt isNil ifTrue: [ ^self ].
+			placeCaretAt: pt.
+			surface focus.
+			drawMarks.
+			keepCaretInView
+		)
 		showWithCaretAt: pt = (
 			(* Show the session's tree again, after an edit, and the caret at the point pt. *)
 			
@@ -881,7 +947,8 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			paragraphsShown:: nil.
 			goalX:: nil.
 			placeCaretAt: pt.
-			drawMarks
+			drawMarks.
+			keepCaretInView
 		)
 		sizeOf: i <Integer> ^<Integer> = (
 			^(textOf: i) string size
@@ -1119,6 +1186,27 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			^model
 		)
 	) : ()
+	bytesOf: s <String> first: n <Integer> ^<Integer> = (
+		(* How many bytes the first n code points of s take (UTF-8). *)
+		
+		| i ::= 0. count ::= 0. |
+		[ count < n and: [ i < s size ] ] whileTrue: [
+				i:: i + 1.
+				[ i < s size and: [ 128 = ((s at: i + 1) bitAnd: 192) ] ] whileTrue: [
+						i:: i + 1
+					].
+				count:: count + 1
+			].
+		^i
+	)
+	codePointsIn: s <String> before: b <Integer> ^<Integer> = (
+		(* How many code points of s begin in its first b bytes (UTF-8). *)
+		
+		| count ::= 0. |
+		1 to: (b min: s size)
+			do: [:i | 128 = ((s at: i) bitAnd: 192) ifFalse: [ count:: count + 1 ] ].
+		^count
+	)
 	public editorOn: source evaluator: ev = (
 		(* The live editor of a source, for a document's page (Document>>newLiveEditor): its surface, whose handler is the LiveEditor. *)
 		

@@ -607,3 +607,92 @@ control) and a check in a native window.
   - The typechecker suite is at 339/342.
 - **Step 6 still to do:** dropped media (dragging from the Finder needs the
   scene view to be a drag destination, which is new FFI work).
+
+### Step 6, last part: dropped media (2026-12-12, uncommitted)
+
+- **SceneTree:** Dispatcher `drop:at:` sends a `drop` event (its files in
+  `items`, each `{name. type. bytes}`) to the topmost node under the point,
+  bubbling as presses do. SceneEvent has `items`.
+- **SceneTreeCoreGraphics:** the scene view is an AppKit drag destination for
+  file URLs:
+  - `registerForDraggedTypes:` with `public.file-url`;
+  - `draggingEntered:` and `draggingUpdated:` answer copy;
+  - `performDragOperation:` reads each file (`droppedFilesOf:`: NSURL,
+    NSData, `asByteArray`), types it by its extension (`mimeTypeOf:`), and
+    gives the files to the Dispatcher at the drop's point.
+- **HopscotchForScenes:** EditingSurfaceFragment gives a drop to its handler
+  (`dropFiles:at:`), which answers whether it took it.
+- **AmpleforthScene LiveEditor `dropFiles:at:`**, as the browser's
+  `handleDrop:`: images, videos and audio go into the document's media
+  (Session `addMedia:named:`), and each becomes an amplet
+  (`mediaFromFileNamed:type:`, the next free labels) at the drop's place.
+  Other files are left alone.
+- **Probe:** EastasiaEmmanuelCommandsProbeApp drops a text file, which
+  changes nothing, and an image, which becomes
+  `[\amplet: [mediaFromFileNamed: 'pic.png' type: 'image/png'] label: #a2\]`
+  where it was dropped. It passes on Eastasia (interpreted and compiled) and
+  on Eurasia.
+- **Native IDE:** it starts and runs (check, workspace) with the view as a
+  drag destination.
+- **Not checked:** a real drag from the Finder. Neither the test hooks nor
+  the probes can make one, so the AppKit methods, their type encodings
+  (`Q@:@`, `B@:@`) and reading the pasteboard are unexercised. That is for a
+  person to try.
+- **This completes the plan's six steps.**
+
+### The Emmanuel manuals natively (2026-12-12, uncommitted)
+
+- **Opening a document's viewer natively failed** with a DNU of
+  `overlaying:on:` (Documents' DocumentViewerPresenter puts its controls
+  beside the content's top-right corner). HopscotchForScenes had never copied
+  HopscotchForHTML5's OverlayComposer. Its `overlaying:on:` is now a row of
+  the base and the control, aligned to their tops.
+  - Both manuals, Emmanuel_A_Users_E_Manual and
+    Emmanuel_A_Reference_E_Manual, open in their viewers natively, with the
+    controls beside the content and the live example editor shown.
+- **Bullets of items of several lines** were centred on the item, not beside
+  its first line. ListPresenter's rows now align to the top, the marker set
+  down 6 points (the item's and its paragraph's top margins).
+- **Checks:** both manuals in the native IDE; the points, caret and commands
+  probes on all three VMs; the Emmanuel window probe; the typechecker suite
+  at 339/342.
+
+### Gilad's four issues, and edits' speed (2026-12-12)
+
+- **Raw view hidden at first.** AmpleforthScene's EditorPresenter opens a
+  page with its raw view closed (`rawShown`), as on the web. Showing a place
+  in the raw view (Cmd-click) and turning following on open it first.
+  Checked natively in About.
+- **Background colour.** BlockPresenter `addTo:look:` dropped an inline
+  `backgroundColor:` style; the look is now `highlighted:` with it. The
+  commands probe checks it; its negative control (the old code) fails.
+- **ColorPickerFragment `updateVisualsFromSameKind:`** was missing, so a
+  refresh (the deck's Next) failed. It replaces the old box in its parent.
+- **Refreshes keep their state.** Natively each refresh made a new view and a
+  new live editor, losing a deck's slide and the editor's caret:
+  - EditingSurfaceFragment, when reconciled with itself, tells its handler
+    `refreshed`; LiveEditor reruns its amplets and reshows.
+  - EditorPresenter keeps its surface (`heldSurface`) and takes over the old
+    presenter's on reconciliation; `liveEditorOf:` rewires it.
+  - ViewerPresenter adopts the old view's amplets (`adopt:`) and refreshes.
+  - **Not checked:** that Next advances a deck natively. The test hook's
+    press does not land on a button inline in a paragraph; a real click
+    does.
+- **Edits' speed.** Each key re-laid out every paragraph. Now:
+  - LiveEditor reconciles the surface's content (HolderComposer
+    `reconcileContent:`) rather than replacing it;
+  - RichTextFragment, reconciled with one of the same text and styles and
+    no inline fragments, takes over its box (`install:`, `shownState`,
+    `sameTextAndStylesAs:`, `actionsOf:`) and draws only when its paragraph
+    or width changed.
+  - On a document of 166 paragraphs a key took about 830 ms interpreted (690
+    of it layout) and 140–180 ms compiled; it now takes about 180 ms
+    interpreted or on Eurasia (apply ~77, present ~65, layout ~34) and
+    70–90 ms compiled. EastasiaEmmanuelTimingProbeApp measures it
+    (LiveEditor `timings`).
+- **Duplication to remove next:** the editor commands over a selection, the
+  page's toolbar responders, refresh adoption and the ref/cite/note model
+  logic are copied between the web and native hosts; they belong in shared
+  modules, each host keeping only selection↔points, drawing and events.
+- **Checks:** the six native editing probes on all three VMs; the gates on
+  every changed file.

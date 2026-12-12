@@ -18,6 +18,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			blocks: blocks.
 		public edits = EditClass usingPlatform: p emmanuel: emmanuel library: blocks.
 		private incremental = IncrementalClass usingPlatform: p emmanuel: emmanuel.
+		private nowBlock = [ [ p clock now ] on: Exception do: [:x | 0 ] ].
 		public sessions = SessionClass usingPlatform: p
 			emmanuel: emmanuel
 			blocks: blocks
@@ -25,7 +26,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			edits: edits
 			incremental: incremental
 			hosts: hosts
-			now: [ [ p clock now ] on: Exception do: [:x | 0 ] ].
+			now: nowBlock.
 		private Presenter = p hopscotch Presenter.
 		private Subject = p hopscotch Subject.
 		private hopscotch = p hopscotch.
@@ -49,7 +50,8 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			following ::= false.
 			syncing ::= false.
 			rawHolder ::= nil.
-			rawShown ::= true.
+			rawShown ::= false.
+			heldSurface ::= nil.
 		|
 	) (
 		adopt: r refusal: why <String> = (
@@ -114,7 +116,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 				].
 			view:: (holder: [ liveEditorOf: doc ]) elasticity: 1.
 			notice:: holder: [ nothing ].
-			rawHolder:: holder: raw.
+			rawHolder:: holder: nothing.
 			^column: {notice. (row: {rawHolder. view. }) crossAxisAlignToStart;
 					yourself. }
 		)
@@ -158,9 +160,12 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			^s handler
 		)
 		liveEditorOf: doc = (
-			(* A new live editor of the document, whose changes become the document's (sourceFromLiveView:from:, which publishes them to its other presentations) and are shown in the raw view. *)
+			(* The page's live editor of the document: the one an older generation of the page showed, if any (so that its caret, selection, undo and amplets survive a refresh of the GUI), or a new one; its changes become the document's (sourceFromLiveView:from:, which publishes them to its other presentations) and are shown in the raw view, through this page. *)
 			
-			| surface = doc newLiveEditor. |
+			| surface |
+			surface:: heldSurface isNil ifTrue: [ doc newLiveEditor ]
+				ifFalse: [ heldSurface ].
+			heldSurface:: surface.
 			surface isKindOfEditingSurfaceFragment ifTrue: [
 					surface handler session changeHandler: [:src |
 							doc sourceFromLiveView: src from: self.
@@ -170,6 +175,11 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 					wireFollowing: surface handler
 				].
 			^surface
+		)
+		public liveSurface = (
+			(* The live editor's surface this page shows, or nil: what a newer generation of the page takes over. *)
+			
+			^heldSurface
 		)
 		notYet: what <String> = (
 			(* Say in place, above the page, that what was asked is not yet available natively. *)
@@ -376,14 +386,21 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			(* Sync, a jump from the live view: the raw view's caret at the offset k (in code points) of the source, shown, with the focus. *)
 			
 			| ed |
-			(raw isNil or: [ raw hasVisual not ]) ifTrue: [ ^self ].
+			raw isNil ifTrue: [ ^self ].
+			rawShown ifFalse: [ toggleRawView ].
+			raw hasVisual ifFalse: [ ^self ].
 			ed:: raw editor.
 			ed model collapseTo: (bytesOf: raw text first: k).
 			raw focus.
 			ed show
 		)
 		showView = (
+			(* The document's source changed elsewhere: the live editor takes it. *)
+			
 			view isNil ifTrue: [ ^self ].
+			(heldSurface isNil not and: [ heldSurface isKindOfEditingSurfaceFragment ]) ifTrue: [
+					^heldSurface handler sourceChanged: subject document contents
+				].
 			view content: (liveEditorOf: subject document)
 		)
 		public syncFrom: ev jump: jump = (
@@ -401,6 +418,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			(* Follow, or stop following: while the views follow each other, a click, a move or an edit in either shows the place of its caret in the other, which keeps its focus where it was (issue #114). *)
 			
 			following:: following not.
+			(following and: [ rawShown not ]) ifTrue: [ toggleRawView ].
 			liveEditor isNil ifFalse: [ wireFollowing: liveEditor ]
 		)
 		public toggleRawView = (
@@ -414,6 +432,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			(* A newer generation takes the old one's place: the old one is retired, and its outlet detached, so that only the live generation updates. *)
 			
 			| result |
+			heldSurface isNil ifTrue: [ heldSurface:: oldPresenter liveSurface ].
 			result:: super updateVisualsFromSameKind: oldPresenter.
 			oldPresenter retired: true.
 			oldPresenter detachContentsOutlet.
@@ -448,6 +467,9 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			public lastProblem ::= nil.
 			public syncHandler <[:Integer | Object]> ::= nil.
 			public caretHandler <[:Integer | Object]> ::= nil.
+			public clock <[Number]> ::= nowBlock.
+			public timings <String> ::= ''.
+			applyMs ::= 0.
 			markBase ::= nil.
 			markStartOffset ::= nil.
 			public markedText ::= nil.
@@ -640,6 +662,37 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 									height: r height))) fill: (caretColorAt: caret))
 				]
 		)
+		public dropFiles: files at: p = (
+			(* Files dropped at p: the images, videos and audio among them (each {name. type. bytes}) are added to the document's media, and each becomes an amplet that shows it (mediaFromFileNamed:type:) at the place of the drop, as the browser's editor has it. Answers whether it took any. *)
+			
+			| media place n |
+			media:: files select: [:f |
+					((f at: 2) startsWith: 'image/') or: [
+							((f at: 2) startsWith: 'video/') or: [ (f at: 2) startsWith: 'audio/' ]
+						]
+				].
+			media isEmpty ifTrue: [ ^false ].
+			place:: placeAt: p.
+			place isNil ifTrue: [ ^false ].
+			session breakTyping.
+			caret:: anchor:: place.
+			media do: [:f | session addMedia: (f at: 3) named: (f at: 1) ].
+			n:: Integer parse: (nextAmpletLabel copyFrom: 2 to: nextAmpletLabel size)
+				radix: 10.
+			edit: [:a :b :collapsed |
+					edits replace: a
+						to: a
+						items: (media collect: [:f |
+								| item = sessions ampletItem: '[mediaFromFileNamed: ' , (sessions quoted: (f at: 1)) , ' type: ' , (sessions quoted: (f at: 2)) , ']'
+									label: 'a' , n printString. |
+								n:: n + 1.
+								item
+							]) asArray
+						after: {}
+				]
+				typed: nil.
+			^true
+		)
 		edit: makeEdit <[:Object :Object :Boolean | Object]> typed: typed = (
 			(* Make the edit makeEdit makes from the selection (its start's caret, its end's, and whether it is collapsed), apply it to the source (typed: the code points typed, if it types them), and show the document again, the caret where the edit put it. An edit the edit layer refuses, or that would leave a source that does not interpret, changes nothing (its reason in lastProblem). *)
 			
@@ -664,11 +717,13 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 					nil
 				].
 			e isNil ifTrue: [ ^self ].
+			applyMs:: clock value.
 			result:: [ session apply: e typed: typed ] on: Error
 				do: [:x |
 					lastProblem:: x messageText.
 					nil
 				].
+			applyMs:: clock value - applyMs.
 			result isNil ifTrue: [ ^self ].
 			showWithCaretAt: result point
 		)
@@ -1043,6 +1098,13 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			i > 1 ifTrue: [ ^{i - 1. sizeOf: i - 1. } ].
 			^place
 		)
+		public refreshed = (
+			(* A refresh of the GUI reached this editor (its page kept it): its amplets are run again and reconciled, its source interpreted again (a change to the document's code, its template's blocks or presenters, is live), and it is shown again, the caret where it was; as the browser's editor does. *)
+			
+			session amplets refresh.
+			session refresh.
+			reshow
+		)
 		public replaceSelectionWith: items after: afterItems = (
 			(* Replace the selection with items, the caret after them and before afterItems: for commands, such as a toolbar's. *)
 			
@@ -1055,7 +1117,7 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			(* Show the document again, as it now is (a note opened or closed in it), the caret at the same place of the source. *)
 			
 			| k = caretOffset. pt |
-			surface content: (viewOf: session).
+			surface reconcileContent: (viewOf: session).
 			paragraphsShown:: nil.
 			pt:: k isNil ifTrue: [ nil ] ifFalse: [ session pointAtSourceOffset: k ].
 			pt isNil ifFalse: [ placeCaretAt: pt ].
@@ -1153,15 +1215,22 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			keepCaretInView
 		)
 		showWithCaretAt: pt = (
-			(* Show the session's tree again, after an edit, and the caret at the point pt. *)
+			(* Show the session's tree again, after an edit, and the caret at the point pt. How long each part took is in timings: the session's (edit, interpret, caret), then presenting the tree (present), laying it out (layout), and placing and drawing the caret (place), in milliseconds. *)
 			
-			surface content: (viewOf: session).
+			| t0 t1 t2 v |
+			t0:: clock value.
+			v:: viewOf: session.
+			v visual.
+			t1:: clock value.
+			surface reconcileContent: v.
+			t2:: clock value.
 			paragraphsShown:: nil.
 			goalX:: nil.
 			pt isNil ifFalse: [ placeCaretAt: pt ].
 			drawMarks.
 			keepCaretInView.
-			noteCaretMoved
+			noteCaretMoved.
+			timings:: 'apply ' , applyMs printString , ' (' , session timings , '), present ' , (t1 - t0) printString , ', layout ' , (t2 - t1) printString , ', place ' , (clock value - t2) printString
 		)
 		sizeOf: i <Integer> ^<Integer> = (
 			^(textOf: i) string size
@@ -1204,6 +1273,14 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			r:: [ op value: (pts at: 1) ] on: Error do: [:x | nil ].
 			r isNil ifTrue: [ ^nil ].
 			^{emmanuel stringOfCodePoints: (r at: 1). r at: 2. }
+		)
+		public sourceChanged: src <String> = (
+			(* The document's source became src elsewhere (an Accept in the raw view, another presentation of it): take it, remembered for undo, and show it, the caret at the same offset. *)
+			
+			src = session sourceString ifTrue: [ ^self ].
+			session remember: session source at: caretOffset typing: false.
+			session reinterpret: (emmanuel codePointsOf: src).
+			reshow
 		)
 		public sourceEndingSection = (
 			(* The source with the section the caret is in ended after the caret's block, and the offset of what now follows it (Session endSectionAt:); nil when there is none. *)
@@ -1461,6 +1538,15 @@ Every editor answers what Documents' toolbar and menu ask of a page (formatting,
 			subject notice: 'Printing is not yet available natively: this is the document as it would be printed.'.
 			hasVisual ifTrue: [ ^notice content: (label: subject notice) ].
 			HopscotchWindow openSubject: subject
+		)
+		updateVisualsFromSameKind: oldPresenter = (
+			(* A refresh of the GUI makes a new view, of a new session: it takes over the amplet results and subjects of the one it replaces, runs them again and reconciles them (AmpletRunner refresh), so that a presenter in an amplet (a presentation's deck) keeps its state and shows its changes (its next slide), as the browser's ViewFragment does. *)
+			
+			| result |
+			subject session amplets adopt: oldPresenter subject session amplets.
+			result:: super updateVisualsFromSameKind: oldPresenter.
+			subject session amplets refresh.
+			^result
 		)
 	) : ()
 	class ViewerSubject onModel: session = Subject onModel: session (

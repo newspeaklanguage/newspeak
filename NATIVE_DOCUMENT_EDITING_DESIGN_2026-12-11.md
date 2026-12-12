@@ -286,3 +286,78 @@ control) and a check in a native window.
   - a gap between blocks with no run beside it has no place;
   - the view does not scroll to keep the caret in sight;
   - a change of source makes a new editor, losing the caret.
+
+### Step 4: typing (2026-12-12, uncommitted)
+
+- **AmpleforthScene LiveEditor:**
+  - `insertText:` is a `#type` key.
+  - `command:` first tries `editCommand:`:
+    - `insertNewline:` is `#enter`;
+    - `insertLineBreak:`, and `evaluate:` (which is what Shift-Return arrives
+      as), are `#newline`;
+    - `deleteBackward:` is `#backspace` and `deleteForward:` is `#delete`;
+    - the word, line and paragraph deletes extend the selection over their
+      range, then `#delete`, as the browser's editor does;
+    - `copy:` copies the shown text, `cut:` copies and deletes, `paste:` types
+      the clipboard's text;
+    - `bold:`, `italic:`, `underline:`, `strikethrough:`, `subscript:` and
+      `superscript:` are `#style` keys (strong, emphasis, ...).
+  - **`applyKey:`** makes the edit at the selection, through Session
+    `editForKey:from:to:` and `apply:typed:`. The anchor's caret is the
+    session's when it is at the same point (`caretFor:`, as on the web). The
+    view is presented again (`surface content:`), and the caret goes to the
+    point the edit answered (`placeCaretAt:`, retried after the next layout
+    if no paragraph shows it yet). A refused edit changes nothing, and its
+    reason is kept in `lastProblem`.
+  - **Press placement** (`placeAt:`) now uses the horizontal distance too, so
+    a press in a table cell lands in that cell, not the first one on its row.
+  - **The document page** (`liveEditorOf:`) sends the editor's changes to
+    the document (`sourceFromLiveView:from:`) and shows them in the raw view.
+- **SceneTreeCoreGraphics** maps Command-B, I, U, Shift-X, comma and period
+  to those six commands. AppKit gives none for them, and the code editor
+  ignores them.
+- **EmmanuelScenePresenters:**
+  - The line after a line break begins with an empty piece (Gatherer
+    `addGapAt:item:look:`) whose origin is the gap after the break. The
+    caret has a place there after Shift-Return; before this, typing went in
+    before the newline.
+  - An Origin `isGap` maps only to its own gap in `offsetIn:of:`. Without
+    that, step 2's round trip broke.
+  - A newline at the end of a paragraph now shows an empty line natively.
+- **Probe: EastasiaEmmanuelTypingProbeApp (headless, through the
+  Dispatcher).** It passes on Eastasia (interpreted and compiled) and on
+  Eurasia. Each check is on the source after the edit:
+  - typing in a word, and deleting back;
+  - Return splitting a paragraph, and typing in the new one;
+  - typing over a selected word;
+  - Command-I on a selection;
+  - deleting a word back;
+  - a line break, then typing after it;
+  - cut, then paste in a table cell;
+  - the change handler told of all 13 edits;
+  - the incremental reparse equal to a whole parse.
+  - **Negative control** (the caret moved one character after each edit): 4
+    checks fail.
+  - The probe's first key took 33 ms on Eastasia interpreted and 32 ms on
+    Eurasia, on this small document, mostly in presenting it again.
+    Compiled, it took 385 ms, which is compile time: that run waits for each
+    method to compile (`EASTASIA_JIT_WAIT=1`). Steady-state compiled typing
+    is not measured yet. The same held on Eastasia e807549, where all three
+    probes pass.
+- **Native IDE:**
+  - In About, "really " typed before "this", then Command-B on "this": the
+    raw view shows `About really [\strong\]this[\endStrong\] Site`.
+  - The points and caret probes pass again, and so does the Emmanuel window
+    probe.
+  - native-ide.sh workspace and browse pass.
+  - The typechecker suite is at 339/342.
+- **Not yet:**
+  - undo and redo;
+  - input methods' marked text (`markText:selected:` is ignored; the
+    committed text is typed);
+  - transpose;
+  - a style collapses the selection;
+  - the whole document is presented again on each key (reconciling instead
+    would be faster);
+  - a click on a link follows it;
+  - the view does not scroll to the caret.

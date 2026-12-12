@@ -7,8 +7,8 @@ Run from tool/:
 DECKZIP is a Telescreen presentation as an Emmanuel document zip, as
 emmanuel-corpus-zips.py writes them (say docs/presentations/
 wgld-2025/WGLD_April_2025.zip); NAME defaults to its file name. The IDE is
-built with EmmanuelDeckProbeApp into out/EmmanuelDeckProbe.vfuel (the static
-server must be serving out/ on localhost:8080) and run in a headless Chrome
+built with EmmanuelDeckProbeApp on Eurasia (eurasia_probe.py: the probe
+deckprobe, served on a port of its own) and run in a headless Chrome
 by emmanuel-deck-probe.mjs, twice: with the presentation opened itself, and
 with it in the section toggle of another Emmanuel document (WORKDIR/Outer.zip,
 made here), whose viewer renders it. Each time Next is clicked three times,
@@ -27,6 +27,8 @@ TOOL = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("corpus", TOOL / "emmanuel-corpus.py")
 corpus = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(corpus)
+sys.path.insert(0, str(TOOL))
+import eurasia_probe
 
 OUTER_SOURCE = "[\\paragraph\\]Before[\\endParagraph\\][\\amplet: [section: '%s' titled: 'Deck']\\]"
 OUTER_CLASS = """() (
@@ -46,7 +48,7 @@ def outer_zip(path, deck, name):
         z.writestr("Outer/documents/%s.zip" % name, deck.read_bytes())
 
 
-def run(work, zip_path, name, toggle=None):
+def run(work, url, zip_path, name, toggle=None):
     """The slides shown, at the start and after each Next."""
     chrome = subprocess.Popen([corpus.CHROME, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
                                f"--remote-debugging-port={corpus.PORT}", f"--user-data-dir={work / 'chrome-profile'}",
@@ -54,7 +56,7 @@ def run(work, zip_path, name, toggle=None):
     try:
         corpus.wait_for_chrome()
         args = [corpus.NODE, str(TOOL / "emmanuel-deck-probe.mjs"), str(corpus.PORT),
-                "http://localhost:8080/primordialsoup.html?snapshot=EmmanuelDeckProbe.vfuel", str(zip_path), name]
+                url, str(zip_path), name]
         out = subprocess.run(args + ([toggle] if toggle else []), capture_output=True, text=True).stdout
     finally:
         chrome.terminate()
@@ -78,15 +80,17 @@ def main():
     name = sys.argv[3] if len(sys.argv) > 3 else deck.stem
     outer = work / "Outer.zip"
     outer_zip(outer, deck, name)
-    corpus.build("EmmanuelDeckProbeApp", "EmmanuelDeckProbe.vfuel", tree=("HopscotchForHTML5.ns", "Documents.ns"))
+    images = eurasia_probe.build("deckprobe")
     failed = False
-    for label, zip_path, doc, toggle in (("the presentation", deck, name, None),
-                                         ("the presentation in a toggle", outer, "Outer", "Deck")):
-        slides, shown = run(work, zip_path, doc, toggle)
-        ok = slides == [1, 2, 3, 4] and (background is None or background in shown)
-        failed = failed or not ok
-        print(("PASS " if ok else "FAIL ") + label + ": slides " + " ".join(str(s) for s in slides)
-              + ("" if background is None else "; background " + shown))
+    with eurasia_probe.serve(images) as base:
+        url = eurasia_probe.page(base, "deckprobe")
+        for label, zip_path, doc, toggle in (("the presentation", deck, name, None),
+                                             ("the presentation in a toggle", outer, "Outer", "Deck")):
+            slides, shown = run(work, url, zip_path, doc, toggle)
+            ok = slides == [1, 2, 3, 4] and (background is None or background in shown)
+            failed = failed or not ok
+            print(("PASS " if ok else "FAIL ") + label + ": slides " + " ".join(str(s) for s in slides)
+                  + ("" if background is None else "; background " + shown))
     sys.exit(1 if failed else 0)
 
 

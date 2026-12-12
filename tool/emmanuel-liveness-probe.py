@@ -8,9 +8,10 @@ Run from tool/:
 DOCZIP is an Emmanuel document zip; NAME defaults to its file name. Each
 variant is a version of Ampleforth.ns, and optionally of Documents.ns
 (FILE2; the source tree's by default; with no variant, both the tree's, labelled
-"tree"); the IDE is built with EmmanuelDeckProbeApp and those versions
-into out/EmmanuelLiveness-LABEL.vfuel (the static server must be serving out/
-on localhost:8080) and run in headless Chrome by emmanuel-liveness-probe.mjs,
+"tree"); the IDE is built with EmmanuelDeckProbeApp and those versions on
+Eurasia (eurasia_probe.py: the probe deckprobe, from a copy of the source tree
+holding them, WORKDIR/tree-LABEL; served on a port of its own) and run in
+headless Chrome by emmanuel-liveness-probe.mjs,
 in three scenarios: the editor alone; after a viewer of the document was shown
 (WORKDIR/Outer.zip, made here, transcludes it); and after five were. For each
 it prints the median time of a keystroke, until it returns and until the page
@@ -29,6 +30,8 @@ TOOL = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("corpus", TOOL / "emmanuel-corpus.py")
 corpus = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(corpus)
+sys.path.insert(0, str(TOOL))
+import eurasia_probe
 
 OUTER_SOURCE = "[\\paragraph\\]Before[\\endParagraph\\][\\amplet: [shown: '%s']\\]"
 OUTER_CLASS = """() (
@@ -48,30 +51,27 @@ def outer_zip(path, doc, name):
         z.writestr("Outer/documents/%s.zip" % name, doc.read_bytes())
 
 
-def build(snapshot, documents, docs=None):
-    """The probe IDE, with documents as its Ampleforth.ns and docs (the
-    tree's by default) as its Documents.ns."""
-    tree = ("HopscotchForHTML5.ns", "Documents.ns")
-    sources = [str(p) for p in sorted(corpus.OUT.glob("*.ns")) if not corpus.from_tree(p.name) and p.name not in tree]
-    sources += [str(p) for p in sorted(corpus.NEWSPEAK.glob("*.ns")) if corpus.from_tree(p.name) and p.name != "Ampleforth.ns"]
-    sources += [str(documents)]
-    sources += [str(corpus.NEWSPEAK / "HopscotchForHTML5.ns"), str(docs or corpus.NEWSPEAK / "Documents.ns")]
-    sources += [str(p) for p in sorted(corpus.OUT.glob("platform/*/*.ns"))]
-    images = [str(p) for p in sorted(corpus.OUT.glob("*.png"))]
-    subprocess.run([str(corpus.PRIMORDIALSOUP / "out/ReleaseX64/primordialsoup"),
-                    str(corpus.PRIMORDIALSOUP / "out/snapshots/WebCompiler.vfuel"),
-                    *sources, *images, "PrimordialSoup/WebRuntime", "EmmanuelDeckProbeApp",
-                    str(corpus.OUT / snapshot)], check=True, cwd=corpus.OUT)
+def build(work, label, documents, docs=None):
+    """The probe IDE's image, with documents as its Ampleforth.ns and docs (the
+    tree's by default) as its Documents.ns, kept as WORKDIR/LABEL.eus."""
+    replacements = {"Ampleforth.ns": documents}
+    if docs:
+        replacements["Documents.ns"] = docs
+    tree = eurasia_probe.variant_tree(work / f"tree-{label}", replacements)
+    image = eurasia_probe.build("deckprobe", newspeak=tree)["deckprobe"]
+    kept = work / f"{label}.eus"
+    kept.write_bytes(image.read_bytes())
+    return kept
 
 
-def run(work, snapshot, doc, name, outer, scenario):
+def run(work, url, doc, name, outer, scenario):
     chrome = subprocess.Popen([corpus.CHROME, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
                                f"--remote-debugging-port={corpus.PORT}", f"--user-data-dir={work / 'chrome-profile'}",
                                "about:blank"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         corpus.wait_for_chrome()
         args = [corpus.NODE, str(TOOL / "emmanuel-liveness-probe.mjs"), str(corpus.PORT),
-                f"http://localhost:8080/primordialsoup.html?snapshot={snapshot}", str(doc), name, str(outer), scenario]
+                url, str(doc), name, str(outer), scenario]
         result = subprocess.run(args, capture_output=True, text=True)
     finally:
         chrome.terminate()
@@ -100,12 +100,17 @@ def main():
     name = args[2] if len(args) > 2 else doc.stem
     outer = work / "Outer.zip"
     outer_zip(outer, doc, name)
+    images = {f"liveness-{label}": build(work, label, documents, docs) for label, documents, docs in variants}
+    with eurasia_probe.serve(images) as base:
+        measure(work, base, variants, doc, name, outer, runs)
+
+
+def measure(work, base, variants, doc, name, outer, runs):
     for label, documents, docs in variants:
-        snapshot = f"EmmanuelLiveness-{label}.vfuel"
-        build(snapshot, documents, docs)
+        url = eurasia_probe.page(base, f"liveness-{label}")
         for scenario in ("editor", "viewer", "viewers"):
             for k in range(runs):
-                out = run(work, snapshot, doc, name, outer, scenario)
+                out = run(work, url, doc, name, outer, scenario)
                 keys = re.search(r"^KEYS sync (.*) \| settled (.*)$", out, re.M)
                 outlets = re.search(r"^OUTLETS (.*)$", out, re.M)
                 typed = re.search(r"^TYPED (.*)$", out, re.M)

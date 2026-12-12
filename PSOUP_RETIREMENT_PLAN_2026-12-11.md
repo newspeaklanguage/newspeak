@@ -435,6 +435,70 @@ committing.
    `code-editor-web-probe.sh`, `build-*-test-vfuel.sh` to Eurasia images and
    pages, or delete the ones no longer used (Gilad's call per tool).
 
+   **Step 6 inventory (2026-12-12).** Tracked tools that still build psoup
+   vfuels or load `primordialsoup.html` (all through Gilad's :8080 server):
+   - *Emmanuel probe family*, sharing `emmanuel-corpus.py`'s `build()` (psoup
+     WebCompiler into `out/*.vfuel`) and headless-Chrome helpers:
+     `emmanuel-deck-probe` (last changed 12-08), `emmanuel-amplet-state-probe`
+     (12-08), `emmanuel-editor-probe` (11-18), `emmanuel-corpus` (the
+     HTML→Emmanuel corpus conversion, done with the Ampleforth/HTML removal),
+     `emmanuel-liveness-probe` (11-23, keystroke timing),
+     `emmanuel-slide-survey` (12-08, Telescreen decks; Telescreen is tabled).
+     Their `.mjs` drivers talk only to `window` hooks the probe apps set, so
+     a port changes how the app is built (EurasiaBuild, as an ad-hoc
+     `deckprobe` was on 12-10) and which page loads it (eurasia's own server,
+     not :8080).
+   - `code-editor-web-probe.sh` (+`.mjs`, 12-04): native text editing step 4
+     in a browser.
+   - Croquet on psoup: `croquet-probes/` (47 of 50 files; last changed
+     11-18, before Croquet moved to Eurasia), `build-croquet-test-vfuel.sh`,
+     `build-bugged-test-vfuel.sh` (its negative control).
+   - `configure-http-server/serve-newspeak.sh` (2024): prints psoup URLs.
+   - Comments only (fixed in the step-8 sweep): `cors-proxy.py`,
+     `configure-http-server/server3.py`, `croquet-glue-js/header.js`,
+     `fix-classbody-syntax.py`'s docstring.
+
+   **Decided (Gilad, 2026-12-12):** port all six Emmanuel probes and
+   `code-editor-web-probe`; update `serve-newspeak.sh`'s URLs; leave the
+   Croquet probes and their two build scripts as they are, to be ported
+   later. They stop working when step 8 moves the primordialsoup checkout
+   aside; step 8 must say so rather than fix them.
+
+   **Step 6 status (2026-12-12): done, uncommitted.**
+   - `tool/eurasia_probe.py`: `build(names, newspeak=)` (eurasia's
+     `scripts/build.sh`), `variant_tree()` (a tree of links with some
+     files replaced), `serve()` (stages `ide.html`, the VM, the libraries,
+     the icons and the probe images in a temporary directory and serves it
+     with eurasia's `serve-web.py` on a free port: no :8080), `page()`, and
+     `run NAME COMMAND...` on the command line.
+   - `EurasiaBuildList>>probesFor:` names `deckprobe`, `editorprobe`,
+     `corpus`, `codeeditorprobe`; `EurasiaBuild` builds them only when named.
+   - Ported: all six Emmanuel probes and `code-editor-web-probe.sh`.
+     Results on Eurasia: deck probe PASS both ways on a 4-slide deck made
+     from TelescreenTemplate.zip (the 1-slide template fails, the negative
+     control); amplet-state 9/9 PASS; editor probe 29 ok and 2 FAIL ("two
+     spaces are kept", "a space before a space is kept"), **the same
+     results line for line on psoup** (rebuilt in the scratchpad and served
+     on a port of its own): pre-existing; slide survey measures every slide
+     and reports an overfilled one (control); liveness runs every scenario
+     for two variants; corpus converts a 4-document sample cleanly;
+     code-editor probe 32 ok.
+   - Two pre-existing bugs fixed on the way: the deck, amplet-state and
+     liveness drivers handed `deckLoad` a JSZip object, though it takes the
+     document's bytes since 7e4bce0e (2026-12-10), so they failed on psoup
+     too; `code-editor-web-probe.sh`'s cleanup removed Chrome's profile
+     before Chrome had stopped, and its failure became the script's status.
+   - Not ours, found: `docs/presentations/wgld-2025/WGLD_April_2025.zip`'s
+     stored class still uses the JSZip folder API (`folder forEach:`), so it
+     does not load since 7e4bce0e (Telescreen decks outside the template
+     are unpatched; Telescreen is tabled).
+   - **Intermittent:** twice in some ten probe runs a check got no result
+     (amplet-state once; liveness once, `deckLoad is not defined` after
+     `deck-probe-ready`); reruns passed. The cause is not known; a stale
+     page target in a reused Chrome profile was ruled out. Whether psoup's
+     setup flaked too was not measured.
+   - `configure-http-server/serve-newspeak.sh` names the Eurasia pages.
+
 7. **The IDE and the sites.** The sites already default to Eurasia
    (2026-12-09); this step removes the fallback. Remove `#Psoup` from
    `DeploymentManager` (configurations, VictoryFuel snapshotting, string

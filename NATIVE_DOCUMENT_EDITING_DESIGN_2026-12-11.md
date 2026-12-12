@@ -167,3 +167,49 @@ control) and a check in a native window.
   - In the native IDE (native-ide.sh check, About loaded from the folder
     and navigated to from a workspace), About shows with its picture, and
     nothing raised.
+
+### Step 2: places in the text and points of the source (2026-12-12, uncommitted)
+
+- **EmmanuelScenePresenters:**
+  - **Origin** (new) says where a piece of rich text comes from: the run that
+    is item j of the block or field at a path (`'i3 f0'`), and, for each code
+    point shown, its offset in the run, then the run's size. White space is
+    collapsed, so one shown space may stand for several.
+  - **The Gatherer's `addRun:look:steps:item:`** collapses a run over its code
+    points and records its Origin. Text that is not a run's (marks, numbers,
+    errors) and inline fragments have none. Each paragraph's fragment gets
+    its origins.
+  - **`addItem:index:steps:to:look:`** and **`addItems:steps:to:look:`** carry
+    the path.
+- **A bug fixed on the way.** A block inside a field (the strong in a
+  section's heading, the emphasis in a title) had its block's path natively,
+  not the field's. Now `fieldSteps:` gives `… f0 i1`, as the HTML presenters
+  do. A ref to such a heading is still numbered and shown (window probe).
+- **`pointIn:at:edits:`** maps a byte offset in a paragraph to an
+  EmmanuelEdit Point. Inside a run it is `in: ss at: j offset: k`; at the
+  run's edges, `gap: ss at: j` or `j+1`, as the browser editor answers; at a
+  boundary between pieces, the run before wins.
+- **`offsetIn:of:`** is its inverse. A gap between two blocks that has no
+  run beside it has no place yet (step 3 will need one).
+- **HopscotchForScenes RichTextFragment** keeps `origins` without looking
+  into them, and answers `pieceStarts` (an inline fragment is one
+  objectCharacter).
+- **Probe: EastasiaEmmanuelPointsProbeApp (headless).** It runs a document
+  with inline blocks in paragraphs and fields, collapsed white space and
+  multi-byte characters, through Session, EmmanuelScenePresenters and a
+  hostless HopscotchWindow. It passes on Eastasia (interpreted and compiled)
+  and on Eurasia:
+  - 219 places inside runs, none without a point;
+  - 268 of 268 points map back to their place;
+  - the source, at Session `sourceOffsetAt:`, holds the shown character at
+    all 219 points, and all 49 gaps have offsets.
+  - **Negative control** (`negative`: each origin moved to the next run): the
+    source check fails.
+  - The runner is scratchpad points-probe.sh, which takes the moved psoup
+    modules from newspeak.
+- **Regressions:**
+  - The Emmanuel window probe passes 26/26.
+  - The native corpus over web/docs: 272 documents, 255 shown. All 17 errors
+    are what the IDE alone gives (`ide`, objectPresenter:) or archives
+    without their .ems.
+  - The typechecker suite is at 339/342.

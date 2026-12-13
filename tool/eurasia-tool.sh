@@ -3,11 +3,18 @@
 #
 #   tool/eurasia-tool.sh NAME ARGS...
 #
-# NAME is parser, prettyprinter, roundtrip, attachmentdiff or testrunner: the
-# Eurasia forks in platform/Eurasia/ of NewspeakParser, NewspeakPrettyPrintApp,
-# NewspeakRoundTripCheckApp, NewspeakAttachmentDiffApp and NewspeakTestRunner
-# (psoup ran the top-level ones until it was retired;
-# PSOUP_RETIREMENT_PLAN_2026-12-11.md, step 4). Their output is psoup's.
+# NAME is one of the command-line applications in platform/Eurasia/ (psoup ran
+# their top-level originals until it was retired; PSOUP_RETIREMENT_PLAN_2026-12-11.md,
+# steps 4 and 5); their output is psoup's:
+#   parser          NewspeakParser                (parse-validate.sh)
+#   prettyprinter   NewspeakPrettyPrintApp        (pretty-print.sh)
+#   roundtrip       NewspeakRoundTripCheckApp     (round-trip-check.sh)
+#   attachmentdiff  NewspeakAttachmentDiffApp     (attachment-diff.sh)
+#   testrunner      NewspeakTestRunner            (run-tests.sh)
+#   lazyslots       NewspeakLazySlotMigrationApp  (migrate-lazy-slots.sh)
+#   classsource     ClassSourceProbeApp           (a class as the IDE saves it)
+#   bodyprint       BodyPrintProbe                (a document class body, printed)
+#   combparse       CombParseCheck                (fix-classbody-syntax.py)
 #
 # The tool's image is built from THIS tree's sources (the tree this script is
 # in, so a worktree checks its own) by the eurasia checkout beside it
@@ -26,7 +33,7 @@ NSROOT=$(dirname "$HERE")
 EURASIA=$(cd "${EURASIA:-$NSROOT/../eurasia}" && pwd)
 E=$NSROOT/platform/Eurasia
 
-[ $# -ge 1 ] || { echo "usage: $0 parser|prettyprinter|roundtrip|attachmentdiff|testrunner ARGS..." >&2; exit 2; }
+[ $# -ge 1 ] || { echo "usage: $0 parser|prettyprinter|roundtrip|attachmentdiff|testrunner|lazyslots|classsource|bodyprint|combparse ARGS..." >&2; exit 2; }
 NAME=$1
 shift
 case "$NAME" in
@@ -35,6 +42,10 @@ case "$NAME" in
     roundtrip)      SOURCES="$E/NewspeakRoundTripCheckApp.ns $NSROOT/NewspeakPrettyPrinter.ns" ;;
     attachmentdiff) SOURCES="$E/NewspeakAttachmentDiffApp.ns $NSROOT/NewspeakPrettyPrinter.ns $E/NewspeakRoundTripCheckApp.ns" ;;
     testrunner)     SOURCES="$E/NewspeakTestRunner.ns $NSROOT/Minitest.ns" ;;
+    lazyslots)      SOURCES="$E/NewspeakLazySlotMigrationApp.ns $NSROOT/NewspeakLazySlotMigration.ns" ;;
+    classsource)    SOURCES="$E/ClassSourceProbeApp.ns" ;;
+    bodyprint)      SOURCES="$E/BodyPrintProbe.ns $NSROOT/NewspeakPrettyPrinter.ns" ;;
+    combparse)      SOURCES="$E/CombParseCheck.ns $NSROOT/CombinatorialParsing.ns $NSROOT/NewspeakGrammar.ns $NSROOT/NewspeakParsing.ns" ;;
     *) echo "$0: no tool named $NAME" >&2; exit 2 ;;
 esac
 

@@ -26,10 +26,9 @@ import argparse, hashlib, html, io, os, re, shutil, subprocess, sys, tempfile, z
 from html.parser import HTMLParser
 
 NEWSPEAK = '/Users/gbracha/newspeak/dev/web/newspeak'
-PSOUP    = '/Users/gbracha/newspeak/dev/web/primordialsoup'
 TOOL     = os.path.join(NEWSPEAK, 'tool')
-COMB     = os.path.join(PSOUP, 'out/snapshots/CombParseCheck.vfuel')
-VM       = os.path.join(PSOUP, 'out/ReleaseX64/primordialsoup')
+# CombParseCheck (platform/Eurasia/) on Eurasia; eurasia-tool.sh builds its image when stale.
+COMB     = [os.path.join(TOOL, 'eurasia-tool.sh'), 'combparse']
 
 ATTR = re.compile(r'(classBody\s*=\s*")([^"]*)(")', re.S)
 NAME = re.compile(r'name\s*=\s*"([^"]*)"')
@@ -69,7 +68,7 @@ def unwrap(printed):
     return None
 
 def comb_ok(path):
-    r = subprocess.run([VM, COMB, path], capture_output=True, text=True, timeout=180)
+    r = subprocess.run([*COMB, path], capture_output=True, text=True, timeout=180)
     return 'COMB PARSE OK' in r.stdout, r.stdout.strip().split('\n')[0]
 
 def pretty(path):

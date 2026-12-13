@@ -295,6 +295,16 @@ committing.
    *Check:* the script still passes; a deliberately altered expectation makes
    it fail (negative control).
 
+   **Step 2 status (2026-12-12): done, uncommitted.** psoup's outcomes are
+   `eurasia/kernel/tests/psoup-outcomes.txt` (620 tests: 594 success, 9
+   failure, 17 error; identical in four runs, primordialsoup b0ae5b9). The
+   script no longer builds or runs `EurasiaKernelTestReference` (it still
+   builds `EurasiaPackager.vfuel` on psoup until step 3). It passes; with one
+   recorded outcome flipped it fails, naming that test (negative control).
+   `docs/EXPECTED_DIFFERENCES.md` says where the reference comes from.
+   `newspeak/EurasiaKernelTestReference.ns` is now used by nothing: delete
+   it in step 5.
+
 3. **Stage 0: Eurasia builds Eurasia.** Make a Eurasia image of
    `platform/Eurasia/EurasiaPackager.ns` (its `main:args:`) and of
    `EurasiaBuild`; check them in with the pinned VM under `eurasia/stage0/`

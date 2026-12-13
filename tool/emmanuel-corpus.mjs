@@ -52,7 +52,7 @@ if (!(await waitFor(() => consoleLines.includes("emmanuel-corpus-ready"), 120000
 const results = [];
 for (const doc of docs) {
   const reply = await send("Runtime.evaluate", {
-    expression: `emmanuelConvert(${JSON.stringify(doc.html)}); emmanuelResult`,
+    expression: `emmanuelConvert(${JSON.stringify(doc.html)}, ${doc.slide === true}); emmanuelResult`,
     returnByValue: true,
     timeout: 120000,
   });

@@ -6,9 +6,9 @@ Run from tool/:
 
 Opens each Telescreen presentation under DECKDIR (default
 ~/newspeak/dev/web/docs/presentations), as emmanuel-corpus-zips.py
-writes them, in the IDE built with EmmanuelDeckProbeApp (out/
-EmmanuelDeckProbe.vfuel; the static server must be serving out/ on
-localhost:8080), in a headless Chrome with a 1440x900 window, and steps
+writes them, in the IDE built with EmmanuelDeckProbeApp on Eurasia
+(eurasia_probe.py: the probe deckprobe, served on a port of its own;
+--no-build reuses the last one built), in a headless Chrome with a 1440x900 window, and steps
 through its slides (emmanuel-deck-probe.mjs with SURVEY set). A slide is
 laid out on a canvas 1080 wide and at least 675 high; one whose content is
 taller grows longer than the canvas, and one whose content is wider is cut
@@ -26,6 +26,8 @@ TOOL = Path(__file__).resolve().parent
 spec = importlib.util.spec_from_file_location("corpus", TOOL / "emmanuel-corpus.py")
 corpus = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(corpus)
+sys.path.insert(0, str(TOOL))
+import eurasia_probe
 
 
 def is_deck(path):
@@ -36,7 +38,7 @@ def is_deck(path):
     return any(re.match(r"[^/]+/contents/[^/]+_slide_\d+\.zip$", n) for n in names)
 
 
-def survey(work, deck):
+def survey(work, url, deck):
     chrome = subprocess.Popen([corpus.CHROME, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
                                "--window-size=1440,900", f"--remote-debugging-port={corpus.PORT}",
                                f"--user-data-dir={work / 'chrome-profile'}", "about:blank"],
@@ -44,7 +46,7 @@ def survey(work, deck):
     try:
         corpus.wait_for_chrome()
         args = [corpus.NODE, str(TOOL / "emmanuel-deck-probe.mjs"), str(corpus.PORT),
-                "http://localhost:8080/primordialsoup.html?snapshot=EmmanuelDeckProbe.vfuel", str(deck), deck.stem]
+                url, str(deck), deck.stem]
         out = subprocess.run(args, capture_output=True, text=True, timeout=1200,
                              env=dict(os.environ, SURVEY="1")).stdout
     finally:
@@ -58,11 +60,18 @@ def main():
     work = Path(args[0]).resolve()
     work.mkdir(parents=True, exist_ok=True)
     decks = Path(args[1] if len(args) > 1 else Path.home() / "newspeak/dev/web/docs/presentations").resolve()
-    if "--no-build" not in sys.argv:
-        corpus.build("EmmanuelDeckProbeApp", "EmmanuelDeckProbe.vfuel", tree=("HopscotchForHTML5.ns", "Documents.ns"))
+    if "--no-build" in sys.argv:
+        images = {"deckprobe": eurasia_probe.EURASIA / "target" / "build" / "deckprobe" / "base.eus"}
+    else:
+        images = eurasia_probe.build("deckprobe")
+    with eurasia_probe.serve(images) as base:
+        survey_all(work, eurasia_probe.page(base, "deckprobe"), decks)
+
+
+def survey_all(work, url, decks):
     total = over = 0
     for deck in sorted(p for p in decks.glob("**/*.zip") if is_deck(p)):
-        fits, out = survey(work, deck)
+        fits, out = survey(work, url, deck)
         if not fits:
             print(f"{deck.relative_to(decks)}: no slides measured")
             print("  " + out.strip().replace("\n", "\n  ")[-600:])

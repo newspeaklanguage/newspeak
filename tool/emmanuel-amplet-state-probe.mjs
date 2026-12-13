@@ -44,7 +44,7 @@ await send("Page.navigate", { url });
 for (let i = 0; i < 1200 && !consoleLines.includes("deck-probe-ready"); i++) await sleep(100);
 if (!consoleLines.includes("deck-probe-ready")) { console.error("the IDE did not start:\n" + consoleLines.join("\n")); process.exit(1); }
 const b64 = readFileSync(zip).toString("base64");
-await js(`window.deckResult = null; JSZip.loadAsync(Uint8Array.from(atob(${JSON.stringify(b64)}), c => c.charCodeAt(0))).then(z => deckLoad(z, ${JSON.stringify(name)}))`);
+await js(`window.deckResult = null; deckLoad(Uint8Array.from(atob(${JSON.stringify(b64)}), c => c.charCodeAt(0)), ${JSON.stringify(name)})`);
 for (let i = 0; i < 600 && !(await js("window.deckResult")); i++) await sleep(100);
 console.log("LOAD " + (await js("window.deckResult")));
 await js(`deckOpen(${JSON.stringify(name)})`);

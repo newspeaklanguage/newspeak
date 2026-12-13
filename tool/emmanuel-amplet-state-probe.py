@@ -2,11 +2,11 @@
 """Check that the presenters in an Emmanuel document's amplets keep their
 state, and that a view never shows another view's presenter.
 
-Run from tool/, with the static server serving out/ on localhost:8080:
+Run from tool/:
   python3 emmanuel-amplet-state-probe.py WORKDIR
 
-The IDE is built with EmmanuelDeckProbeApp into out/EmmanuelDeckProbe.vfuel
-and run in a headless Chrome by emmanuel-amplet-state-probe.mjs, once for
+The IDE is built with EmmanuelDeckProbeApp on Eurasia (eurasia_probe.py: the
+probe deckprobe, served on a port of its own) and run in a headless Chrome by emmanuel-amplet-state-probe.mjs, once for
 each check, on documents of docs/:
 
 - HowIsAProgrammerLikeAPathologist, whose amplet shows a BankAccount
@@ -35,6 +35,8 @@ DOCS = TOOL.parent.parent / "docs"
 spec = importlib.util.spec_from_file_location("corpus", TOOL / "emmanuel-corpus.py")
 corpus = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(corpus)
+sys.path.insert(0, str(TOOL))
+import eurasia_probe
 
 CHECKS = (
     ("HowIsAProgrammerLikeAPathologist", "evaluate", False),
@@ -44,7 +46,7 @@ CHECKS = (
 )
 
 
-def run(work, name, check, split):
+def run(work, url, name, check, split):
     """The RESULT lines of one check."""
     chrome = subprocess.Popen([corpus.CHROME, "--headless=new", "--disable-gpu", "--no-sandbox", "--no-first-run",
                                f"--remote-debugging-port={corpus.PORT}", f"--user-data-dir={work / 'chrome-profile'}",
@@ -52,8 +54,7 @@ def run(work, name, check, split):
     try:
         corpus.wait_for_chrome()
         args = [corpus.NODE, str(TOOL / "emmanuel-amplet-state-probe.mjs"), str(corpus.PORT),
-                "http://localhost:8080/primordialsoup.html?snapshot=EmmanuelDeckProbe.vfuel",
-                str(DOCS / (name + ".zip")), name, check] + (["split"] if split else [])
+                url, str(DOCS / (name + ".zip")), name, check] + (["split"] if split else [])
         out = subprocess.run(args, capture_output=True, text=True, timeout=300).stdout
     finally:
         chrome.terminate()
@@ -64,19 +65,21 @@ def run(work, name, check, split):
 def main():
     work = Path(sys.argv[1]).resolve()
     work.mkdir(parents=True, exist_ok=True)
-    corpus.build("EmmanuelDeckProbeApp", "EmmanuelDeckProbe.vfuel", tree=("HopscotchForHTML5.ns", "Documents.ns"))
+    images = eurasia_probe.build("deckprobe")
     failed = False
-    for name, check, split in CHECKS:
-        out = run(work, name, check, split)
-        results = re.findall(r"^RESULT (PASS|FAIL) (.*)$", out, re.M)
-        if not results:
-            print(f"FAIL {name} {check}{' split' if split else ''}: no results\n{out}")
-            failed = True
-        for verdict, detail in results:
-            print(f"{verdict} {name} {check}{' split' if split else ''}: {detail}")
-            failed = failed or verdict == "FAIL"
-        if "ERRORS" in out:
-            print(out[out.index("ERRORS"):].rstrip())
+    with eurasia_probe.serve(images) as base:
+        url = eurasia_probe.page(base, "deckprobe")
+        for name, check, split in CHECKS:
+            out = run(work, url, name, check, split)
+            results = re.findall(r"^RESULT (PASS|FAIL) (.*)$", out, re.M)
+            if not results:
+                print(f"FAIL {name} {check}{' split' if split else ''}: no results\n{out}")
+                failed = True
+            for verdict, detail in results:
+                print(f"{verdict} {name} {check}{' split' if split else ''}: {detail}")
+                failed = failed or verdict == "FAIL"
+            if "ERRORS" in out:
+                print(out[out.index("ERRORS"):].rstrip())
     sys.exit(1 if failed else 0)
 
 

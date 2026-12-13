@@ -55,7 +55,7 @@ if (!consoleLines.includes("deck-probe-ready")) {
 
 async function load(path, docName) {
   const b64 = readFileSync(path).toString("base64");
-  await js(`window.deckResult = null; JSZip.loadAsync(Uint8Array.from(atob(${JSON.stringify(b64)}), c => c.charCodeAt(0))).then(z => deckLoad(z, ${JSON.stringify(docName)})), true`);
+  await js(`window.deckResult = null; deckLoad(Uint8Array.from(atob(${JSON.stringify(b64)}), c => c.charCodeAt(0)), ${JSON.stringify(docName)}), true`);
   for (let i = 0; i < 600 && !(await js("window.deckResult")); i++) await sleep(100);
   const loaded = await js("window.deckResult");
   console.log("LOAD " + loaded);

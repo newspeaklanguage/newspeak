@@ -16,10 +16,12 @@ nextStep="
 If you deployed a webIDE as Progressive Web App (PWA), access it on a URL such as
        'http://localhost:$port/webIDE'.
 
-If you deployed a vfuel file as a website, access the vfuel on a URL such as
-        'http://localhost:$port/primordialsoup.html?snapshot=HopscotchWebIDE.vfuel'
-        'http://localhost:$port/primordialsoup.html?snapshot=CounterApp.vfuel'
-         etc
+If you serve newspeak's out/ with the Eurasia pages staged in it
+(eurasia/scripts/ide.sh), open the IDE and the document viewer at URLs such as
+        'http://localhost:$port/eurasia-ide.html'
+        'http://localhost:$port/eurasia-viewer.html?docName=NewspeakHome'
+A site deployed with tool/deploy-site.sh opens at its own pages, which boot
+Eurasia through deploy-boot.js.
 "
 
 # Start the server

@@ -553,6 +553,47 @@ committing.
    on the three sites links into them). The other historic pages (group A)
    are kept for now and reviewed later.
 
+   **Decided (Gilad, 2026-12-12), the rest of the site half:** group B goes
+   (the fallback's runtime files). newspeaklanguage.org's three old
+   Ampleforth-HTML pages that load the root primordialsoup.js
+   (The_Newspeak_Programming_Language.html, Newspeak_Talks.html,
+   Newspeak_Papers.html; no page links to them) are deleted with it. The
+   three untracked psoup deploy scripts are copied to
+   newspeak/psoup-retired-tool-scripts/ (untracked) and deleted from tool/;
+   the tracked ones go. newspeak_util.sh's psoup deploy functions and the
+   tracked scripts that only deploy psoup builds go too.
+
+   **Status, site half (2026-12-12): done, uncommitted** (newspeak and the
+   three site checkouts; pushing is Gilad's).
+   - newspeak: `deploy-boot.js` boots Eurasia only (`?psoup` and
+     `data-ampleforth-runtime` ignored); `deploy-site.sh` has no
+     `PSOUP_RUNTIME`; deleted: `tool/deploy-ampleforth-site.sh`,
+     `deploy-webide-vfuel-as-pwa.sh`, `deploy-all-vfuels-as-website.sh`,
+     `updateApp.sh` (Electron on psoup) and `newspeak_util.sh`'s psoup deploy
+     functions; the three untracked psoup deploy scripts are in
+     `psoup-retired-tool-scripts/` (untracked). `Documents>>pageURL` still
+     carries `?psoup` along (inert); Documents.ns has another session's
+     uncommitted edits, so it waits.
+   - Sites, each redeployed with `deploy-site.sh` (runtime from today's
+     master): group B removed on all three; newspeaklanguage.org's three old
+     pages deleted, `webIDE/index.html` a plain redirect to
+     `webIDE/eurasia.html?jit`, `webIDE/sw.js` without psoup's files
+     (pwaVersion 934); gbracha.github.io's B2 folders removed (their untracked
+     `oprimordialsoup.*` copied to the scratchpad); AmpleforthSite's
+     `deploy.Home/deploy-boot.js` is the new one. Group A untouched.
+   *Checked* (each site served locally on its own port, headless Chrome):
+   before, `index.html?psoup` booted psoup on all three and
+   `webIDE/index.html?psoup` booted psoup's IDE (the negative control);
+   after, all of them, with and without `?psoup`, boot Eurasia (eurasia.mjs,
+   eurasia_web.wasm, base.eus fetched; no primordialsoup file), the webIDE
+   redirects to `eurasia.html?jit` and boots, gbracha.github.io's
+   `WYWIWYG.html` runs on Eurasia, and a kept historic page
+   (`samples/primordialsoup.html?snapshot=CounterApp.vfuel`) still runs on
+   psoup. `webIDE/sw.js`'s pre-cache list names only files that exist.
+   Found: AmpleforthSite's `deploy.Home/` (an unpacked bundle) has no
+   runtime beside its pages, so they cannot start; it was as broken before
+   (its old deploy-boot.js fetched a missing primordialsoup.html).
+
    **Status, IDE part (2026-12-12, not committed).** NSO cannot simply
    stay: psoup's serializer (PrimordialFuel) is built on psoup primitives
    and its object layout, and Eurasia has no serializer of live objects

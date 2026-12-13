@@ -6,38 +6,25 @@
 //     <script src="deploy-boot.js"></script>
 //
 // This script reads the document name, removes the static fallback once the
-// live UI mounts, and boots the document viewer on one of two runtimes
-// (EURASIA_WEB_PUBLISHING_DESIGN_2026-11-23.md, section 2.2):
-//
-// - psoup: points the URL at AmpleforthViewer.vfuel + <Name>.zip and replays
-//   the standard primordialsoup.html loader, fetched at run time, so there is
-//   no second copy of its pinned boot boilerplate.
-// - Eurasia: loads the libraries, then runs viewer/base.eus on eurasia_web.wasm
-//   through eurasia.mjs. The URL is left alone: the viewer reads the name from
-//   data-ampleforth-doc, or from ?docName= on a page without one
-//   (eurasia-viewer.html).
-//
-// The runtime is DEFAULT_RUNTIME, unless the page's body says otherwise
-// (data-ampleforth-runtime="psoup" or "eurasia"), and the URL overrides both
-// (?psoup or ?eurasia). On Eurasia, ?interpret runs without the compiler,
-// and Save Image keeps the image in the browser, to be offered at the next
-// load (?image=<name> opens one).
+// live UI mounts, and boots the document viewer on Eurasia
+// (EURASIA_WEB_PUBLISHING_DESIGN_2026-11-23.md, section 2.2): it loads the
+// libraries, then runs viewer/base.eus on eurasia_web.wasm through
+// eurasia.mjs. The URL is left alone: the viewer reads the name from
+// data-ampleforth-doc, or from ?docName= on a page without one
+// (eurasia-viewer.html). ?interpret runs without the compiler, and Save Image
+// keeps the image in the browser, to be offered at the next load
+// (?image=<name> opens one).
 //
 // Eurasia's files are fetched relative to this script, so a page in a
-// subdirectory that loads ../deploy-boot.js finds the runtime beside it;
-// psoup's, as before, relative to the page.
+// subdirectory that loads ../deploy-boot.js finds the runtime beside it.
+//
+// psoup booted here too, with ?psoup, until psoup was retired (2026-12-12,
+// newspeak/PSOUP_RETIREMENT_PLAN_2026-12-11.md); ?psoup and
+// data-ampleforth-runtime are now ignored.
 (function () {
-  // Eurasia since the sites swapped (2026-12-09); ?psoup still boots psoup,
-  // whose runtime the sites keep beside Eurasia's.
-  var DEFAULT_RUNTIME = 'eurasia';
-
   var script = document.currentScript;
   var base = new URL('.', script ? script.src : window.location.href);
   var here = new URL(window.location);
-  var docName = document.body.getAttribute('data-ampleforth-doc') || '';
-  var runtime = here.searchParams.has('eurasia') ? 'eurasia'
-    : here.searchParams.has('psoup') ? 'psoup'
-    : document.body.getAttribute('data-ampleforth-runtime') || DEFAULT_RUNTIME;
 
   var ssr = document.getElementById('ampleforth-ssr');
   if (ssr) {
@@ -153,37 +140,5 @@
     });
   }
 
-  // psoup. Replay the standard loader's <script>/<link>/<style>. IMPORTANT:
-  // load primordialsoup.js (the WASM runtime) LAST. It boots as soon as it
-  // loads and immediately runs main: -> loadFromServerNamed: -> JSZip
-  // loadAsync:, so every vendor lib it reaches for (jszip, isomorphic-git, ...)
-  // must already be present. Replaying in document order raced the WASM boot
-  // against jszip.min.js (loaded later in the chain), intermittently DNU-ing on
-  // an undefined JSZip. Deferring primordialsoup.js to the end guarantees the
-  // libs are loaded before boot.
-  function bootPsoup() {
-    var url = new URL(window.location), changed = false;
-    if (!url.searchParams.get('snapshot')) { url.searchParams.set('snapshot', 'AmpleforthViewer.vfuel'); changed = true; }
-    if (!url.searchParams.get('docName') && docName) { url.searchParams.set('docName', docName); changed = true; }
-    if (changed) history.replaceState(null, '', url);
-    fetch('primordialsoup.html').then(function (r) { return r.text(); }).then(function (html) {
-      var loaded = new DOMParser().parseFromString(html, 'text/html');
-      var nodes = Array.prototype.slice.call(loaded.querySelectorAll('script, link, style'));
-      var boot = nodes.filter(function (n) { return n.tagName === 'SCRIPT' && (n.getAttribute('src') || '').indexOf('primordialsoup.js') !== -1; });
-      nodes = nodes.filter(function (n) { return boot.indexOf(n) === -1; }).concat(boot);
-      (function next(i) {
-        if (i >= nodes.length) return;
-        var src = nodes[i];
-        if (src.tagName === 'SCRIPT') {
-          var s = document.createElement('script');
-          for (var a = 0; a < src.attributes.length; a++) s.setAttribute(src.attributes[a].name, src.attributes[a].value);
-          s.async = false;
-          if (src.getAttribute('src')) { s.onload = s.onerror = function () { next(i + 1); }; document.body.appendChild(s); }
-          else { s.textContent = src.textContent; document.body.appendChild(s); next(i + 1); }
-        } else { document.head.appendChild(src.cloneNode(true)); next(i + 1); }
-      })(0);
-    });
-  }
-
-  if (runtime === 'eurasia') bootEurasia(); else bootPsoup();
+  bootEurasia();
 })();

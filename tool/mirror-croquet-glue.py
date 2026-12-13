@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Generate the Croquet glue that a JS deploy ships from the canonical copy.
 
-The Croquet integration script exists twice: primordialsoup/meta/croquet-post.js,
+The Croquet integration script exists twice: tool/croquet-glue-js/croquet-post.js (once primordialsoup/meta/),
 linked into the psoup build by emscripten, and a Newspeak string literal in
 DeploymentManager.ns (JSPackager>>croquetSupportScript), written out beside a
 Croquet JS deploy as <name>.croquet.js. The second used to be kept in step by
@@ -26,8 +26,8 @@ import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 NEWSPEAK = os.path.dirname(HERE)
-PSOUP = os.environ.get('PRIMORDIALSOUP') or os.path.join(os.path.dirname(NEWSPEAK), 'primordialsoup')
-META = os.path.join(PSOUP, 'meta', 'croquet-post.js')
+# The canonical copy, formerly primordialsoup/meta/croquet-post.js (PSOUP_RETIREMENT_PLAN_2026-12-11.md step 1).
+META = os.path.join(HERE, 'croquet-glue-js', 'croquet-post.js')
 DM = os.path.join(NEWSPEAK, 'DeploymentManager.ns')
 HEADER = os.path.join(HERE, 'croquet-glue-js', 'header.js')
 STARTUP = os.path.join(HERE, 'croquet-glue-js', 'startup.js')

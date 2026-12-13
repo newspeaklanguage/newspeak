@@ -1,0 +1,409 @@
+# Retiring primordialsoup (psoup)
+
+2026-12-11. DRAFT — awaiting Gilad's approval. Nothing has been removed or changed yet.
+Revised the same day after Gilad's correction: the public sites moved to Eurasia
+on 2026-12-09 (§2.5); every other claim was rechecked against the trees.
+
+Gilad decided on 2026-12-11 that psoup is retired completely: Newspeak runs
+only on Eurasia (web, and Node for command-line tools) and Eastasia (native).
+The trigger was a failed IDE commit ("The primitive: pragma is illegal on the
+V5/JS compilation path") that came from the commit view compiling the psoup
+command-line apps.
+
+**Done means:** no build, test, gate or deploy needs psoup (the binary, its
+vfuels, or the `primordialsoup` checkout); no tracked `.ns` file carries a psoup
+primitive pragma; the CLAUDE.md gates and memory notes name the Eurasia tools.
+
+## 1. What was checked (2026-12-11)
+
+These checks ran on Eurasia images built fresh from today's sources with
+`eurasia/scripts/tool-image.py`, under Node (`web/run-node.mjs`, wasm build):
+
+| Gate | psoup | Eurasia | Negative control |
+|---|---|---|---|
+| parse-validate (`NewspeakParser`) | valid | valid | a broken file reports `expected literal` on both |
+| pretty-print (`NewspeakPrettyPrintApp`) | — | byte-identical output on 19 of 19 files (a sample of 1 in 25 tracked `.ns` files, plus NewspeakTypechecker, HopscotchWebIDE, Browsing) | a non-canonical file is reformatted, the same way on both |
+| round-trip-check | — | OK on CounterApp, NewspeakTypechecker | the broken file reports `FAIL: initial parse failed` |
+| run-tests `NewspeakTypecheckerTestingConfiguration` | 339/342 | 339/342, the same three failures (`testIDEInstallPathCallsTypecheckerHooks`, `testIDENamespaceChangesReachTypechecker`, `testIDETypecheckerWiringLogsFailures`) | — |
+
+Two findings shape the plan:
+
+- **Stale images fail.** The tool images in `eurasia/target/build/` dated from
+  2026-11-22. With them the typechecker suite died with `eurasia: stack
+  exhausted` (100,000 frames, a recursion through `applyForeignSignature:with:`).
+  A freshly built image passes. So the gate scripts must rebuild an image
+  whenever any of its sources is newer than the image, the way `tool-image.py`
+  already rebuilds `EurasiaPackager.vfuel`.
+- **Exit status is not the verdict**, on Eurasia as on psoup: the parser exits
+  0 on a parse error. The wrappers keep judging by output, as
+  `round-trip-check.sh` already does for `FAIL:`.
+
+A pure-Newspeak timing note: one typechecker run takes ~6 s on Eurasia (JIT
+on), ~750 MB RSS peak.
+
+## 2. Inventory
+
+### 2.1 The root dependency: Eurasia is bootstrapped by psoup
+
+Every Eurasia image starts with psoup. `EurasiaPackager.vfuel` is compiled by
+psoup's `WebCompiler.vfuel` from the **top-level** `newspeak/EurasiaPackager.ns`
+plus psoup's platform, and then run on psoup to make genesis images:
+
+- `eurasia/scripts/`: `genesis.sh`, `first-light-from-source.sh`,
+  `kernel-tests.sh`, `reflection-tests.sh`, `replay-tests.sh`, `web-tests.sh`,
+  `benchmarks.sh` (all run `EurasiaPackager.vfuel` on psoup, mostly
+  `--entry-in-kernel`); `tool-image.py` (the same, for one tool); `build.sh`
+  and `ide.sh` (via `tool-image.py`, to make `EurasiaBuild`'s own image).
+- `eastasia/scripts/`: 13 scripts (`native-ide.sh`, `ffi.sh`, `awfy.sh`,
+  `bytes.sh`, `callbacks.sh`, `classchange.sh`, `expat.sh`, `ffi-cost.sh`,
+  `inflight.sh`, `reclassify.sh`, …) do the same. Eastasia has its own session.
+- `kernel-tests.sh` also runs psoup's kernel, weak, access-modifier, actor and
+  mirror suites **on psoup** (`EurasiaKernelTestReference.vfuel`) and compares
+  outcomes with Eurasia's.
+
+**Replacement:** the design's stage 0
+(EURASIA_BUILD_AND_DEPLOY_DESIGN_2026-11-21.md §3.3, decided 2026-11-21): a
+pinned Eurasia VM plus a packager image, checked in under `eurasia/stage0/`.
+The packager in `newspeak/platform/Eurasia/EurasiaPackager.ns` already has the
+command-line `main:args:` with `--entry-in-kernel`, so a Eurasia image of it
+replaces `EurasiaPackager.vfuel` in every script above, argument for argument.
+`EurasiaBuild`'s image is made the same way. The kernel suites' psoup outcomes
+are recorded once, before psoup goes, as a checked-in expected-outcomes file.
+
+### 2.2 Library sources that live only in the primordialsoup repo
+
+`EurasiaBuild` resolves a module to `newspeak/X.ns`, else
+`primordialsoup/newspeak/X.ns`, and the platform paths in `tool-image.py` and
+the eurasia scripts name primordialsoup files directly. Today's build lists
+(`eurasia/target/build/*.modules.txt`) and scripts load these from the
+primordialsoup checkout. None has a primitive pragma; they are plain Newspeak.
+
+- Every image: `Kernel.ns`, `platform/PrimordialSoup/Collections.ns`.
+- Every image with a compiler (11 of 15): `NewspeakASTs.ns`,
+  `NewspeakPredictiveParsing.ns`, `NewspeakCompilation.ns`,
+  `NewspeakBytecodeCompilation.ns`, `IntermediatesForPrimordialSoup.ns`,
+  `MetadataParsing.ns`. (newspeak has its own copies of `NewspeakASTs`,
+  `NewspeakCompilation` and `MetadataParsing`; they differ only in category
+  `'Root'`/`'Newspeak'` and one comment typo, but the builds read psoup's.)
+- IDE and viewer images: `Host.ns`, `JSON.ns`.
+- `benchmarks`: `BenchmarkRunner.ns`, `DeltaBlue.ns`, `Richards.ns`,
+  `Splay.ns`, `ParserCombinators.ns`, `SlotRead/SlotWrite.ns`,
+  `NLRLoop/NLRImmediate.ns`, `MethodFibonacci`, `ClosureFibonacci`,
+  `ClosureDefFibonacci.ns`.
+- Kernel and mirror suites (eurasia scripts): `KernelTests`,
+  `KernelWeakTests`, `AccessModifierTesting`, `ActorsTesting`, `TestActor`,
+  `MirrorTesting`, `MirrorTestingModel`, `MirrorBuilderTesting`,
+  `ActivationMirrorTesting`, `JSTesting`, `Minitest` (newspeak has its own
+  `Minitest`, 211 lines different, which the tool images already use).
+- Fork sources: `platform/PrimordialSoup/{InternalKernel,Actors,Mirrors}.ns`,
+  read by `eurasia/scripts/fork-kernel.sh` (`kernel/fork-*.py`) to regenerate
+  the Eurasia forks. After retirement the forks in `newspeak/platform/Eurasia/`
+  are the sources; the fork scripts go.
+- Page helpers: `primordialsoup/meta/custom-post.js` (`safeDownloadBlob`) and
+  `meta/croquet-post.js`, copied in by `eurasia/scripts/ide.sh`,
+  `site-runtime.sh` and the Croquet page, and mirrored by
+  `newspeak/tool/mirror-croquet-glue.py`.
+
+**Replacement:** move them into `newspeak` (Newspeak sources) and `eurasia/web`
+(the JS helpers), keeping file and class names, so that no class changes and
+images come out byte-identical. Renaming (`IntermediatesForPrimordialSoup`,
+`PrimordialSoupCollections`, `platform/PrimordialSoup/`) is a separate,
+optional, later step (§3 step 9).
+
+### 2.3 psoup command-line apps in newspeak (primitive pragmas)
+
+Top-level files with `(* :literalmessage: primitive: 130/128 *)` for file I/O:
+`NewspeakParser.ns`, `NewspeakTestRunner.ns`, `NewspeakPrettyPrintApp.ns`,
+`NewspeakRoundTripCheckApp.ns`, `NewspeakAttachmentDiffApp.ns`,
+`NewspeakLazySlotMigrationApp.ns`, `ClassSourceProbeApp.ns`,
+`tool/BodyPrintProbe.ns`, and the top-level `EurasiaPackager.ns` (built only for
+psoup; the IDE and `EurasiaBuild` use `platform/Eurasia/EurasiaPackager.ns`).
+
+The first five already have Eurasia forks in `platform/Eurasia/`, without
+pragmas (`eurasia/kernel/fork-apps.py`); `natives.tsv` maps their
+`readFileAsBytes:`/`writeBytes:toFileNamed:` by class name.
+
+**Replacement:** delete the five top-level apps and the top-level
+`EurasiaPackager.ns`; fork `NewspeakLazySlotMigrationApp`,
+`ClassSourceProbeApp` and `BodyPrintProbe` the same way (two natives lines
+each), or delete them if no longer wanted (§5 Q3).
+
+Other pragma sites, and what happens to them:
+
+- `platform/PrimordialSoup/WebRuntime.ns`, `CroquetRuntime.ns`
+  (`primitive: 99`, `operatingSystem`): psoup's web runtimes. Deleted with the
+  psoup IDE (step 7).
+- `DeploymentManager.ns:336` — a pragma inside a **string** (the `#Psoup`
+  base's generated platform suffix). Goes with the `#Psoup` base (step 7).
+- `Newspeak2JSDualEmissionTesting.ns:54`,
+  `Newspeak2V5BytecodeCompilationTesting.ns:64`,
+  `NewspeakPrettyPrinterTesting.ns:875` — pragmas inside **test-source
+  strings**, testing that compilers reject/print them. Not psoup dependencies;
+  they stay (§5 Q4).
+- `platform/Eurasia/Mirrors.ns:2272`, `:2337` (`:pragma: primitive: 181/145`,
+  in the Simulator's `doPrimitive:receiver:arguments:` and
+  `newClosureIn:initialBCI:numArgs:numCopied:`): **psoup leftovers in Eurasia's
+  own code.** `kernel/fork-mirrors.py` rewrote only the `:literalmessage:`
+  form. Eurasia ignores pragmas (natives are bound by class and selector);
+  `newClosureIn:…` is bound in `natives.tsv`, `doPrimitive:` is bound to
+  nothing. They become plain comments (step 5); whether the Simulator's
+  `doPrimitive:` needs a native (`runNative:receiver:arguments:`) is a question
+  for the Eurasia work, not this plan.
+- `EurasiaPackager.ns:517` (both copies) and `EurasiaDeployment.ns:571`: code
+  that *detects* psoup pragmas, so a build skips modules that carry them (the
+  build log's "absent (psoup primitives, no Eurasia fork)"). It can go once no
+  module carries one (step 8).
+- `platform/Eurasia/InternalKernel.ns` (`primitive:` in generated code) is
+  Eurasia's own; out of scope.
+- `squeak/`, `IntermediatesForSqueak.ns`: Squeak, out of scope.
+
+### 2.4 newspeak `tool/` scripts
+
+| Script | Needs from psoup | Replacement |
+|---|---|---|
+| `parse-validate.sh`, `pretty-print.sh`, `round-trip-check.sh`, `run-tests.sh`, `attachment-diff.sh` | binary + the app's vfuel | same interface, run the Eurasia image under Node; rebuild the image when stale |
+| `migrate-lazy-slots.sh`, `build-migration-app.sh` | binary, WebCompiler, the migration vfuel | Eurasia fork of the app (or retire) |
+| `build.sh` | builds the psoup VM, all vfuels, `out/primordialsoup.*`, `croquetpsoup.*` | deleted; Eurasia's `scripts/build.sh` (and `ide.sh`, `site-runtime.sh`) build everything |
+| `build-bugged-test-vfuel.sh`, `build-croquet-test-vfuel.sh`, `code-editor-web-probe.sh` | WebCompiler, psoup pages | port to Eurasia images or delete with their probes |
+| `emmanuel-corpus.py`, `emmanuel-liveness-probe.py`, `emmanuel-*-probe.py`, `emmanuel-slide-survey.py` | build a vfuel with WebCompiler, load `primordialsoup.html?snapshot=` | build the probe app with `EurasiaBuild` (or `tool-image.py`), load Eurasia's page |
+| `fix-classbody-syntax.py` | `CombParseCheck.vfuel` on psoup | `CombParseCheck` as a Eurasia tool image |
+| `mirror-croquet-glue.py` | `primordialsoup/meta/croquet-post.js` | one copy, in eurasia/web |
+| `deploy-all-vfuels-as-website.sh`, `deploy-webide-vfuel-as-pwa.sh`, `deploy-ampleforth-site.sh`, untracked `deploy-newspeak-org-webIDE.sh`, `deploy-gbracha-github-io.sh`, `deploy-ampleforth-runtime.sh` | psoup runtime files from `out/` | already superseded: the sites are deployed with `deploy-site.sh` (Eurasia; psoup only with `PSOUP_RUNTIME`). Delete them; drop `PSOUP_RUNTIME` from `deploy-site.sh` |
+| `newspeak_env.sh`, `newspeak_util.sh` | `PRIMORDIALSOUP`, `EMSDK` | `EURASIA` instead |
+
+### 2.5 The IDE and deployed sites
+
+**The sites already run on Eurasia.** All three standing targets made Eurasia
+the default on 2026-12-09 (newspeaklanguage.github.io 6e8e6c6, gbracha.github.io
+aed3b06, bracha.org/AmpleforthSite 7bacc31): `deploy-boot.js` has
+`DEFAULT_RUNTIME = 'eurasia'`, and `webIDE/index.html` sends the IDE to
+`webIDE/eurasia.html?jit`. What is left of psoup there is a fallback:
+
+- `?psoup` in `deploy-boot.js` (`bootPsoup`) and in `webIDE/index.html`;
+- psoup's files still in the site trees: `*.vfuel`, `primordialsoup.*`,
+  `croquetpsoup.*`, `primordialsoup-setup.js`.
+
+The Eurasia runtime the sites serve is built by `eurasia/scripts/site-runtime.sh`
+through `EurasiaBuild`, so it is built with psoup's help today (§2.1, §2.2):
+the sites do not run psoup, but publishing them still needs it.
+
+In newspeak:
+
+- `tool/deploy-site.sh` deploys the Eurasia runtime and adds psoup's only with
+  `PSOUP_RUNTIME`; its comments and its warning still say psoup is the default
+  (stale since 2026-12-09).
+- The old psoup deploy scripts (`deploy-newspeak-org-webIDE.sh`,
+  `deploy-gbracha-github-io.sh`, `deploy-ampleforth-runtime.sh`, untracked;
+  `deploy-ampleforth-site.sh`, `deploy-webide-vfuel-as-pwa.sh`,
+  `deploy-all-vfuels-as-website.sh`, tracked) are superseded by `deploy-site.sh`.
+- `DeploymentManager.ns`: the psoup deploy configurations are created only
+  when the IDE itself runs on psoup (`deploysToPsoup`); on Eurasia the IDE
+  offers JS and Eurasia only. What remains is the `#Psoup` code path
+  (VictoryFuel snapshotting, the psoup runtime templates, the slot initializer
+  `base ::= #Psoup`).
+- `Browsing.ns:39`, `:7009` and `DeploymentManager.ns:50–54` branch on
+  `vmName startsWith: 'Primordial Soup'`; `JSTestingConfiguration.ns` on
+  `'emscripten'`. `victoryFuel` itself is the platform's serializer API, which
+  Eurasia's platforms provide too; it is not a psoup dependency.
+- `primordialsoup.html` appears in comments (`AsyncBridgeProbeApp`, `Browsing`,
+  `VCSIsomorphicGitBackendProvider`) and in one user-visible message,
+  `AmpleforthViewer.ns:50` (no docName given). No document in `docs/` links it.
+- psoup web runtimes `platform/PrimordialSoup/{WebRuntime,CroquetRuntime}.ns`.
+
+### 2.6 The primordialsoup repository itself
+
+After steps 1–8 nothing reads it. It stays on GitHub as history; locally it can
+be archived. Its uncommitted `newspeak/Host.ns` change (and untracked
+`JavascriptGeneration.ns`, `MetadataTesting.ns`) must be reconciled into
+newspeak's copies first (step 1).
+
+## 3. Steps
+
+Each step leaves every build, gate and deploy working; psoup stays usable
+until step 8. Each ends with its own check and waits for Gilad's OK before
+committing.
+
+1. **Home the library sources.** (Recipe refined 2026-12-11 after checking
+   every duplicate.)
+   - *Only in psoup's repo* → newspeak, same relative path, byte for byte:
+     `Kernel`, `platform/PrimordialSoup/Collections`,
+     `NewspeakPredictiveParsing`, `NewspeakBytecodeCompilation`,
+     `IntermediatesForPrimordialSoup`, `Host`, `JSON`, `JSONTesting`, and the
+     benchmarks (`BenchmarkRunner`, `DeltaBlue`, `Richards`, `Splay`,
+     `ParserCombinators`, `SlotRead`, `SlotWrite`, `NLRLoop`, `NLRImmediate`,
+     `MethodFibonacci`, `ClosureFibonacci`, `ClosureDefFibonacci`).
+   - *Duplicates that differ only in category* (`'Root'`/`'Newspeak'`), or not
+     at all: `NewspeakASTs`, `NewspeakCompilation`, `MetadataParsing` (also a
+     comment typo), `KernelTests`, `MirrorTesting`, `JSTesting`,
+     `KernelWeakTests`, `ActorsTesting`, `TestActor`: the builds use
+     newspeak's.
+   - *Duplicates that really differ*: `Minitest`, `AccessModifierTesting`,
+     `ActivationMirrorTesting`, `MirrorBuilderTesting`, `MirrorTestingModel`
+     (psoup's take `minitest:`, newspeak's `testFramework:`; tests differ).
+     Only the eurasia kernel/replay test scripts use psoup's; they move to
+     `eurasia/kernel/tests/` as Eurasia's kernel-test sources. Converging them
+     with newspeak's is later work.
+   - `primordialsoup/meta/custom-post.js` → `eurasia/web/custom-post.js`;
+     `croquet-post.js` → `newspeak/tool/croquet-glue-js/croquet-post.js`,
+     beside the generator that reads it (`tool/mirror-croquet-glue.py`).
+   - Point `EurasiaDeployment` (`psoupModule:` → `newspeakModule:`; in the IDE
+     both answer the same), `EurasiaBuildList` (benchmarks), `tool-image.py`
+     and the eurasia scripts at the new copies. `EurasiaBuild` keeps its psoup
+     fallback until step 8. Eastasia's scripts: the Eastasia session's, told
+     the new paths.
+   - **Ownership moves with the files.** `Host.ns` and `JSON.ns` are being
+     developed in psoup's repo right now (Host: 5 commits since 2026-12-03,
+     the last, b0ae5b9, today; JSON: 037f51b, 2026-12-10). From the commit of
+     this step on, they are edited in newspeak only. Re-copy and compare just
+     before committing, and tell the sessions that edit them.
+   - Gilad's review of `Host.ns` (decision 5): the file has nothing
+     psoup-specific (no primitives, no VM tests); it is the web host services
+     module, and its December changes are committed in psoup's repo. The
+     untracked `JavascriptGeneration.ns` and `MetadataTesting.ns` there are old
+     copies (2025-09, 2021-06) of files newspeak has newer versions of:
+     nothing to bring over.
+   *Check:* images built before and after the step (ide, viewer, croquet-ide,
+   native-ide, parser, prettyprinter, roundtrip, attachmentdiff, testrunner,
+   counter, benchmarks), with one BuildInfo, are byte-identical, or differ only
+   by the category strings of the three newspeak duplicates; kernel,
+   reflection and web suites pass; `.ns` gates on every new file.
+
+   **Step 1 status (2026-12-11): done, uncommitted.**
+   - The build is deterministic: the baseline built twice gives byte-identical
+     images (all 11).
+   - After the step, no module of any build comes from the primordialsoup
+     checkout (`*.modules.txt`). benchmarks and counter are byte-identical; the
+     nine images with a compiler differ. A control build with only
+     `NewspeakASTs`, `NewspeakCompilation` and `MetadataParsing` swapped back to
+     psoup's copies makes parser, prettyprinter, roundtrip, attachmentdiff and
+     testrunner byte-identical again; in ide, viewer, croquet-ide and
+     native-ide the only remaining difference is the six
+     `psoupModule:`→`newspeakModule:` lines of `EurasiaDeployment.ns`, whose
+     source those images carry.
+   - `kernel-tests.sh` (620 tests, every difference from psoup expected),
+     `reflection-tests.sh`, `web-tests.sh`, `replay-tests.sh`: pass.
+   - The 20 copied files: parse-validate 20/20 (a broken file fails),
+     already canonical (pretty-print changes nothing), round-trip OK.
+     `mirror-croquet-glue.py --check`: up to date.
+   - Not yet done: the Eastasia scripts (the Eastasia session's; they keep
+     working, the psoup paths still exist); telling the sessions that edit
+     `Host.ns`/`JSON.ns`; re-copying both just before the commit.
+
+2. **Record the kernel suites' psoup outcomes.** Run `kernel-tests.sh` one
+   last time with psoup; check in its reference outcomes as a file; make
+   `kernel-tests.sh` compare against the file.
+   *Check:* the script still passes; a deliberately altered expectation makes
+   it fail (negative control).
+
+3. **Stage 0: Eurasia builds Eurasia.** Make a Eurasia image of
+   `platform/Eurasia/EurasiaPackager.ns` (its `main:args:`) and of
+   `EurasiaBuild`; check them in with the pinned VM under `eurasia/stage0/`
+   (design §3.3). Switch every `EurasiaPackager.vfuel` use (genesis,
+   first-light, kernel/reflection/replay/web tests, benchmarks,
+   `tool-image.py`, `build.sh`, `ide.sh`) to the stage-0 packager under Node.
+   Add a script that refreshes stage 0 from a build (explicit, not automatic).
+   *Check:* each script's output images equal the psoup-built ones (genesis
+   images byte for byte, or same census where timestamps differ); all suites
+   pass. Then hand the same switch to the Eastasia session for its 13 scripts.
+
+4. **Gate scripts on Eurasia.** `parse-validate.sh`, `pretty-print.sh`,
+   `round-trip-check.sh`, `run-tests.sh`, `attachment-diff.sh` keep their
+   interface and output but run Eurasia images under Node. Images are built by
+   `EurasiaBuild` (the build list already names `parser`, `prettyprinter`,
+   `roundtrip`, `attachmentdiff`, `testrunner`) into a cache in `eurasia/target`
+   and rebuilt when any source in the image's `modules.txt` is newer.
+   *Check:* the §1 comparisons again, with negative controls, across the full
+   tracked `.ns` set for pretty-print; typechecker suite 339/342.
+   Update both CLAUDE.md files (§4) in the same step.
+
+5. **The remaining command-line apps.** Fork `NewspeakLazySlotMigrationApp`,
+   `ClassSourceProbeApp`, `tool/BodyPrintProbe`, `CombParseCheck` for Eurasia
+   (or delete per §5 Q3); switch `migrate-lazy-slots.sh`,
+   `build-migration-app.sh`, `fix-classbody-syntax.py`; delete the top-level
+   psoup apps (§2.3) and top-level `EurasiaPackager.ns`.
+   *Check:* `git grep -E ':literalmessage: primitive:'` finds only test strings
+   (§2.3); the migration tool's 40-test spec passes on Eurasia; the IDE commit
+   view (Repositories.ns) no longer meets those files at all.
+
+6. **Probes and corpus tools.** Port the emmanuel probes,
+   `code-editor-web-probe.sh`, `build-*-test-vfuel.sh` to Eurasia images and
+   pages, or delete the ones no longer used (Gilad's call per tool).
+
+7. **The IDE and the sites.** The sites already default to Eurasia
+   (2026-12-09); this step removes the fallback. Remove `#Psoup` from
+   `DeploymentManager` (configurations, VictoryFuel snapshotting, string
+   templates, the `base ::= #Psoup` initializer) and the `'Primordial Soup'`
+   branches in `Browsing`; remove `platform/PrimordialSoup/{WebRuntime,
+   CroquetRuntime}.ns`; fix `AmpleforthViewer.ns:50`'s message and the
+   comments. Remove `bootPsoup`/`?psoup` from `deploy-boot.js` and
+   `PSOUP_RUNTIME` from `deploy-site.sh` (and its stale comments). Delete the
+   superseded psoup deploy scripts (§2.4). Then, Gilad's call, redeploy the
+   three sites without psoup's files and without `?psoup` in
+   `webIDE/index.html` (Gilad pushes).
+   *Check:* `EurasiaBuild` builds every application of the build list; Deploy
+   for Web from the IDE; the three sites load in a headless probe, and
+   `?psoup` no longer boots psoup (negative control), before and after the
+   push.
+
+8. **Cut the cord.** Delete `tool/build.sh`'s psoup half (or the script),
+   `PRIMORDIALSOUP`/`EMSDK` from `newspeak_env.sh`, the `PRIMORDIALSOUP`
+   variable from every eurasia/eastasia script, the fork scripts, the
+   packagers' psoup-pragma detection, and the `out/primordialsoup.*` staging. *Check:* move the primordialsoup checkout
+   aside (rename it), then run every build, gate, suite and the deploy dry-run;
+   all pass. Only then archive the checkout (Gilad's call).
+
+9. **Optional renames**, after everything works: `IntermediatesForPrimordialSoup`,
+   `PrimordialSoupCollections`, `platform/PrimordialSoup/Collections.ns`,
+   psoup wording in comments. Separate commits; images change only by names.
+
+## 4. Documentation
+
+- CLAUDE.md at both worktree roots (`dev/web/newspeak`, `dev/web/webide-ai-access`):
+  the gate commands keep their names; the "Requires … vfuel in
+  `$PRIMORDIALSOUP/out/snapshots/`" line becomes the Eurasia requirements (built
+  `eurasia` wasm + Node; images built on demand). Step 4.
+- Memory notes to update: `reference_test_runner`, `feedback_ns_edit_gates`,
+  `reference_build_system`, `reference_deploy_scripts`,
+  `reference_eurasia_command_line_tools`, `reference_comb_parse_harness`,
+  `reference_headless_browser_probe_harness`, `reference_psoup_*`,
+  `feedback_js_platform_must_match_psoup`,
+  `reference_primordialsoup_bootstrap_compiler`; mark psoup-only ones
+  historical.
+- `eurasia/BUILDING.md` and the design doc's §3.3 ("While psoup exists it
+  remains the fallback for making a stage 0 from nothing") — after step 8 the
+  only way to a stage 0 is the previous stage 0.
+
+## 5. Decisions (Gilad, 2026-12-11)
+
+1. **Stage 0 in git:** yes, `eurasia/stage0/` as the design decided.
+2. **No bootstrap from nothing:** accepted. Once psoup is gone a lost stage 0
+   cannot be rebuilt from source; stage 0's history in git is the backup.
+3. **Low-use apps:** port them to Eurasia (`NewspeakLazySlotMigrationApp`,
+   `ClassSourceProbeApp`, `tool/BodyPrintProbe`, `CombParseCheck`).
+4. **Pragmas in test strings:** kill them too. The tests in
+   `Newspeak2JSDualEmissionTesting`, `Newspeak2V5BytecodeCompilationTesting`
+   and `NewspeakPrettyPrinterTesting` that use `:literalmessage: primitive:`
+   samples go or change (step 5), and so does the compilers' rejection code
+   if nothing else needs it.
+5. **psoup's uncommitted `Host.ns` change:** to be reviewed together before
+   step 1 copies `Host.ns`; the untracked `JavascriptGeneration.ns` and
+   `MetadataTesting.ns` likewise.
+6. **`#Javascript` deployment** stays.
+7. **Sites:** remove the `?psoup` fallback (`deploy-boot.js`,
+   `webIDE/index.html`) and the psoup runtime it needs, **but keep the parts
+   that really use psoup because they are historic and will not be updated**
+   (e.g. Live22, IlliterateProgramming; there may be others). Step 7 first
+   inventories which pages load psoup directly, keeps them and the psoup files
+   they load, and removes only the fallback.
+   Candidates found 2026-12-11 (pages that load psoup themselves; confirm
+   with Gilad in step 7). gbracha.github.io: `Ampleforth-Live22/out/` (blog
+   posts link `Live22Submission.vfuel` there), `illiterateProgramming/`,
+   `OderskyFestschrift23/`, `WYWIWYG/`, `exemplarDemo/`,
+   `TheBraveNewWorldOfFullServiceComputing/`, `essays/` (some load a
+   `primordialsoup.js` beside them that is not there: possibly already
+   broken). newspeaklanguage.org: `samples/` (Demos.html links
+   `samples/primordialsoup.html?snapshot=CounterApp|Particles|BenchmarkRunner.vfuel`),
+   `samples/Literate/`, `ns101/`, `The_Newspeak_Programming_Language.html`,
+   `LegacyDownloads.html`/`downloads.html` (localhost links). Each site's root
+   `primordialsoup.*`, `croquetpsoup.*` and `*.vfuel` belong to the fallback,
+   unless a historic page above turns out to load them.

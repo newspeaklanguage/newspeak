@@ -20,19 +20,6 @@ fi
 
 TEST_CONFIG="$1"
 
-# 3. Ensure primordialsoup is built
-if [ ! -f "${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup" ]; then
-    printf "ERROR: primordialsoup not found at %s\n" "${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup"
-    printf "Please check newspeak_env.sh and ensure the system is built.\n\n"
-    exit 1
-fi
-
-if [ ! -f "${PRIMORDIALSOUP}/out/snapshots/NewspeakTestRunner.vfuel" ]; then
-    printf "ERROR: NewspeakTestRunner.vfuel not found.\n"
-    printf "Build it with: cd %s/tool && ./build.sh\n\n" "${NEWSPEAK}"
-    exit 1
-fi
-
 # 4. Find the test configuration file and related test files
 # The configuration file should be named like <TestConfigurationClass>.ns
 # We also need to find the associated testing file (without "Configuration"  or "TestingConfiguration" suffix)
@@ -88,6 +75,6 @@ done
 # 5. Run the tests using NewspeakTestRunner
 printf "\nRunning tests: %s\n\n" "$TEST_CONFIG"
 
-${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup \
-    ${PRIMORDIALSOUP}/out/snapshots/NewspeakTestRunner.vfuel \
-    "$TEST_CONFIG" $ADDITIONAL_FILES
+# NewspeakTestRunner on Eurasia; eurasia-tool.sh builds its image from this
+# tree's sources when it is stale.
+./eurasia-tool.sh testrunner "$TEST_CONFIG" $ADDITIONAL_FILES

@@ -28,20 +28,7 @@ fi
 
 printf "\nParsing: %s\n\n" "$(basename "$FILE_TO_PARSE")"
 
-# 4. Ensure primordialsoup is built
-if [ ! -f "${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup" ]; then
-    printf "ERROR: primordialsoup not found at %s\n" "${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup"
-    printf "Please check newspeak_env.sh and ensure the system is built.\n\n"
-    exit 1
-fi
-
-if [ ! -f "${PRIMORDIALSOUP}/out/snapshots/NewspeakParser.vfuel" ]; then
-    printf "ERROR: NewspeakParser.vfuel not found.\n"
-    printf "Build it with: cd %s && ./out/ReleaseX64/primordialsoup ./out/snapshots/WebCompiler.vfuel ./newspeak/*.ns ./newspeak/platform/PrimordialSoup/*.ns %s/NewspeakParser.ns PrimordialSoup/RuntimeWithMirrors NewspeakParser ./out/snapshots/NewspeakParser.vfuel\n\n" "${PRIMORDIALSOUP}" "${NEWSPEAK}"
-    exit 1
-fi
-
-# 5. Parse the file using NewspeakParser
-${PRIMORDIALSOUP}/out/ReleaseX64/primordialsoup \
-    ${PRIMORDIALSOUP}/out/snapshots/NewspeakParser.vfuel \
-    "$FILE_TO_PARSE"
+# 4. Parse the file with NewspeakParser on Eurasia (eurasia-tool.sh builds the
+#    image from this tree's sources when it is stale). A valid file prints
+#    "is syntactically valid"; an invalid one, the parse error.
+./eurasia-tool.sh parser "$FILE_TO_PARSE"

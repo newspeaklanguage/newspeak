@@ -17,7 +17,8 @@ relative path under OUTDIR that holds the document as an Emmanuel document
   NAME/contents/   copied; the zips in it that are documents (a
                    presentation's slides) are converted the same way
 
-A slide (a converted document laid out for page: 'slide') whose class body
+A slide (a converted document laid out for page: 'slide', as every
+document in a presentation's contents/ is) whose class body
 is empty gets the slide template's, which interprets it with the slide
 stylesheet; one with code of its own keeps it, with the template's
 stylesheet method added, and is listed. A document whose conversion gives

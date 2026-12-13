@@ -36,10 +36,10 @@ NODE = os.environ.get("NODE", "node")
 PORT = 9333
 
 
-def documents_in(name, data, out):
+def documents_in(name, data, out, slide=False):
     """The documents of a zip: its top-level HTML file, and those of the
     zips in its documents/ and contents/ folders (a presentation's slides
-    are documents in contents/)."""
+    are documents in contents/, and are converted as slides)."""
     try:
         archive = zipfile.ZipFile(io.BytesIO(data))
     except zipfile.BadZipFile:
@@ -47,9 +47,9 @@ def documents_in(name, data, out):
     for entry in archive.namelist():
         parts = entry.split("/")
         if len(parts) == 2 and parts[1].endswith(".html"):
-            out.append({"name": name, "html": archive.read(entry).decode("utf-8", "replace")})
+            out.append({"name": name, "html": archive.read(entry).decode("utf-8", "replace"), "slide": slide})
         elif len(parts) == 3 and parts[1] in ("documents", "contents") and parts[2].endswith(".zip"):
-            documents_in(name + "/" + parts[2][:-4], archive.read(entry), out)
+            documents_in(name + "/" + parts[2][:-4], archive.read(entry), out, parts[1] == "contents")
 
 
 def wait_for_chrome():

@@ -2224,6 +2224,96 @@ activation or loop turn).
     inlined, and the slots are read back. ns-next keeps Floats
     unboxed since 2026-12-10, to which it credits 75% on Mandelbrot,
     51% on NBody and 23% on CD. Neither is done here.
+- **Compiler step 38: a closure is made from the values in hand**
+  (2026-12-12).
+  - **What was wrong.** The instruction that makes a closure happened
+    on the frame: every slot was stored, the helper made the closure,
+    and the next block read every slot back. With Floats kept as
+    numbers (step 39) that also made a Float of every number at each
+    such instruction, which undid the step.
+  - **The change.** In the method compiled itself (not in a method
+    inlined), the instruction is a node of the graph, `Op::Made`,
+    whose operands are the values the closure copies. Its code
+    allocates the closure in line from those values and goes on along
+    an edge; if there is no room it writes the frame and lets the
+    helper do it. The copied values are taken as objects.
+  - **What it gives alone.** Mandelbrot 5%, Queens 6%, Richards 3%.
+  - **Eliding the closure was measured and not built.** Writing the
+    closure's words two more times each turn cost Mandelbrot 2.2%, so
+    not writing them at all is worth 1 to 2%.
+- **Compiler step 39: Floats kept as numbers** (2026-12-12).
+  - **What is kept.** `Graph::kinds` marks each send that can only
+    answer a Float: every case its feedback has is Float arithmetic,
+    `asFloat`, `sqrt` or a Float answering itself, and none is
+    megamorphic. An arithmetic send with such feedback and a receiver
+    not known to be a Float is taken to answer one too, unless the
+    method has been caught at it (below). A slot is a number at a
+    block if it is one along every edge into it, the greatest such
+    assignment. A number that something takes as an object (a
+    receiver or argument of a send that is not Float arithmetic or a
+    comparison, a stored or copied or returned value, a branch's
+    condition) is made a Float where it is computed, as before, and
+    kept as a number beside it.
+  - **Its shape in the code.** A number is two values: the 64 bits in
+    a floating-point register, and its shadow, the Float it came from
+    or 0. A block takes two parameters for such a slot. Arithmetic on
+    numbers is the machine's instruction and nothing else. A Float is
+    made of a number only where the frame is written (before a call,
+    or leaving the code) and where an edge goes to a block that takes
+    the slot as an object; the shadow is used if there is one, so a
+    Float read from a field and written back is the same object. One
+    number in two slots gets one Float.
+  - **Entering from the frame.** A block's entry from the frame
+    checks each slot it takes as a number: tagged, and a Float. If
+    one is not, the interpreter runs the instruction. Inlined
+    methods' entries check too: the runtime jumps to them after
+    taking frames off, with whatever a send answered. (Leaving this
+    out was the one crash found: a SmallInteger read as a Float.)
+  - **The guess, and being wrong.** A send compiled for Floats alone
+    that meets two SmallIntegers calls `jit_not_float`: the code is
+    discarded, the method is marked plain, and compiled again without
+    the guess. One trip.
+  - **The clock.** The contract counts allocations, and a Float not
+    made is still counted: the same program must reach the same count
+    on both VMs, compiled or not. Each number computed counts one,
+    in a register (`owed`), after checking that the allowance has
+    that many. `tally` moves the register's count to the VM's clock
+    (allowance down, `elided` up) before anything can look at it: an
+    allocation in line, every call out of the code, every return. The
+    runtime takes `elided` off the objects it counts in the nursery.
+    A Float made late, of a number already counted, is not counted
+    again (`allocate_uncounted`; in line, `elided` goes down by one).
+    Counting on the clock at every operation instead, as first built,
+    was two loads and two stores an operation in a chain through
+    memory: it left NBody 4% slower than before the step, and cost
+    Mandelbrot 12% (2.09 where it is now 2.35).
+  - **What it gives.** Three rounds interleaved against step 37, runs
+    a second: Mandelbrot 1.44 to 2.35 (63%), CD 1.22 to 1.43 (18%),
+    NBody 3.32 to 3.62 (9%), Queens 5%, DeltaBlue 3%; the others
+    within 1%. The mean against ns-next goes from 0.74 to 0.77.
+  - **Tried and dropped.** Making all a flush's Floats in one runtime
+    call (Mandelbrot lost its whole gain; why was not found), and
+    keeping the VM's registers in a reserved machine register (NBody
+    alone 14% better, in the suite no better, Towers 15% worse).
+    Cranelift keeps that pointer on the stack in these large
+    functions and reloads it at most uses: 6% of Mandelbrot's samples
+    are the reload. Open.
+  - **Checked.** The kernel tests compiled at thresholds 1, 5, 30 and
+    1000 and under collector stress with the heap verified; sixteen
+    benchmark results right, interpreted and compiled; the clock at
+    the end of all sixteen the same interpreted and compiled at
+    thresholds 1 and 30 (373,512,931; the collector's report now
+    prints it). Under heap verification the runtime checks that
+    compiled code never allocated past a safepoint; a build with
+    `tally` left out before allocations in line fails that check, and
+    fails nothing else, so it is the check that guards the clock. A
+    build that makes Floats off by one fails CD's result and not the
+    kernel tests.
+    The full gate passes: the native scripts, lint, the unit tests,
+    agreement with Eurasia (620 tests, replay, the recorded IDE
+    session), the collector, and both runs compiled under stress,
+    the benchmarks' with the safepoint check on. (The deploy script
+    was run by hand: the branch's copy predates its fix.)
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

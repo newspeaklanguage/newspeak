@@ -2350,6 +2350,89 @@ activation or loop turn).
   - **Checked.** As step 39, and the clock at the end of the sixteen
     benchmarks is the same again. A build whose first send checks for
     itself alone fails the safepoint check.
+- **Compiler step 41: a closure that is only called in line is not
+  made** (2026-12-12).
+  - **Why.** The Newspeak compiler open-codes `ifTrue:` and the loops,
+    not `and:` and `or:`: each `a and: [b]` makes a closure, and the
+    first in a frame makes the frame's activation. Step 38 made them
+    in line, but they were still made. CD has 54 such sends and
+    Queens' test of a square is two nested ones. With every one in
+    the benchmarks rewritten as a conditional (a probe; the sources
+    are as they were) Queens went from 3756 to 12093, CD from 1.47 to
+    2.57, and the mean against ns-next from 0.80 to 0.97: the bound.
+  - **Which closures.** `Graph::lazies` picks a closure if it holds at
+    most four values; wherever it goes the slot is known to hold it,
+    and the slots of a block that hold it hold the same one; it is an
+    operand only of sends whose every case is inlined, and the
+    receiver only of a send that calls it with its body inlined; it
+    is in no slot where a send calls a method or the helper runs an
+    instruction; it is not answered, stored, held by another closure
+    or passed out of the method that made it.
+  - **What it is instead.** The values it holds, passed from block to
+    block. Its body, inlined, reads them directly.
+  - **The clock.** Where the interpreter makes the closure, the code
+    counts it in the register of step 39, and the frame's activation
+    with it if the frame has none, made or counted (a flag for each
+    method in the graph). If the clock does not allow two, the closure
+    is made as before.
+  - **Where the code leaves.** Writing the frame for a trap or the
+    helper makes the closure first: the runtime's `MakeClosure` gives
+    the frame its activation if it has none and makes the closure
+    from the values, neither counted, nothing collected. For a
+    closure of an inlined method, that method's frame is written
+    first. An activation counted and not made is made before anything
+    may look at the frame: before every call from the method compiled
+    (not at its return), where an inlined method's frame is written,
+    and by the trap, which is told which frames.
+  - **Coming back.** A block that takes such a closure is entered from
+    the frame with the closure that was made on the way out, its
+    values read from it; it is made at most once. Except a closure
+    kept around a loop (a `do:` block): its blocks are not entered
+    from the frame, and the interpreter goes on. Letting them be
+    entered cost NBody 6% (its values became merges through the
+    loop); refusing everywhere cost CD and DeltaBlueTon80, where
+    sends inside an `and:` leave more often.
+  - **Inlining.** A method inlined makes its closures the same way
+    (before, on its frame); if one of them does not qualify, the
+    graph is built again the old way. A method of at most eight bytes
+    (`and:`, `or:`) may be inlined inside itself, and neither it nor
+    the body it calls counts toward the depth of four or the count of
+    thirty-two; twelve deep and 160 scopes at most. Room for the
+    frames is checked once, where the method compiled's send goes to
+    an inlined method, for the deepest inside it.
+  - **What it gives.** Three rounds interleaved against step 40:
+    Queens 3687 to 6604 (79%), Richards 33%, NBody 18%, CD 12%,
+    RichardsTon80 10%, DeltaBlue 8%, Mandelbrot 7%, Towers 6%, List
+    4%, Havlak 3%; Bounce 2.5% slower, the rest within 1.6%. Against
+    ns-next the mean goes from 0.80 to 0.87, NBody to 1.11. (Measured
+    again after the clock fix below; the same within noise as before
+    it.)
+  - **Short of the bound.** Queens is at 0.87 of ns-next where the
+    rewritten source reached 1.58, CD at 0.55 where it reached 0.85.
+    Each `and:` still enters two inlined methods (a check that the
+    method's code is there, a serial number each) and counts on the
+    clock; and `isInVoxel:motion:` compiles to 300 KB and leaves
+    often. Open.
+  - **Checked.** The kernel tests compiled at 1, 5, 30 and 1000 and
+    under collector stress; sixteen benchmark results right; the clock
+    at the end of all sixteen the same interpreted and compiled
+    (373,512,931). A build that counts a closure again when it is
+    made late ends with a different clock (226,213 more at threshold
+    1), so closures are made late that often and the clock check
+    sees it. Two unit tests entered the code at a send with the
+    closure on the stack; they now run from the method's start, and
+    one checks that the closure is never made, the other that it is
+    made where the code leaves.
+  - **A bug the full checks found.** The compiled replay of the
+    stress log diverged at its fifth checkpoint, the clock two short.
+    When the nursery has no room for compiled code to allocate in,
+    `nursery_take` returned at once and dropped what the code had
+    counted. A closure that is not made needs no room, so it is
+    counted in exactly that state. Floats kept as numbers (step 39)
+    are counted the same way, so the hole was there since then,
+    unseen. Now what was counted goes onto the clock whether or not
+    room was given. The benchmarks' clock check never met a window
+    with no room; the stress replay does.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

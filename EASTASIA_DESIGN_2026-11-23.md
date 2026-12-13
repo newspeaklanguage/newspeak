@@ -2188,6 +2188,47 @@ permanently cold.
 - **Distribution.** Generating code on macOS needs the allow-jit
   entitlement. iOS forbids it, so if iOS is ever a target the interpreter
   must be good enough alone.
+- **As built, 2026-12-09: callbacks run as turns do.** A native
+  application's turn sits in the host's event loop (`NSApplication
+  run`), so every event and every draw is a callback with that turn's
+  frames under it. Such a callback ran by `step`, one instruction at a
+  time with a collection check each, and was never compiled; only a
+  callback with no frame under it used the fast loop, and none entered
+  compiled code. Now every callback runs as the event loop runs a turn:
+  the fast loop, which goes back to its caller when no frame is left
+  above the callback's base (`Vm::frame_floor`), and compiled code,
+  which never runs a frame under the one it was entered for. No
+  checkpoint is taken inside a callback, as before, and only a callback
+  with nothing under it polls the host for an interrupt. Under a step
+  limit, or with `EASTASIA_STEP_CALLBACKS` (the old way, for
+  measurement), a callback steps. `scripts/callbacks.sh` runs
+  `EastasiaCallbackSpeedProbeApp.ns`, which works in a callback under
+  main's frame and in a callback inside that one: the answers are the
+  same stepped, interpreted, compiled and under collector stress, and
+  the run takes 720 ms stepped and 64 ms compiled (process start
+  included); the script fails unless stepped is three times slower.
+  In the native IDE, typing 196 keys into a text field took 312 to
+  517 ms (1.6 to 2.6 ms a key, the same however long the text) where
+  the same binary with `EASTASIA_STEP_CALLBACKS` took 2722 to 3691 ms
+  (14 to 19 ms a key, growing with the text); peak memory was 344 MB
+  against 299 MB. Clicks driven from a timer were never stepped and are
+  unchanged. The full checks pass with the change: the native scripts,
+  agreement with the compiler gate and the IDE session, the collector,
+  the benchmarks, and the kernel tests and benchmarks compiled under
+  collector stress.
+- **As built, 2026-12-09: what a host call was given stays alive.** A
+  host call's receiver and arguments were held only by the Rust code
+  making the call. A callback during the call could collect: the
+  values went stale (objects move), and an Alien among them that
+  nothing else held died, so its reference was reported released and
+  the host freed an object it was still using (AppKit's
+  `interpretKeyEvents:` with a fresh `NSArray` crashed the native IDE).
+  They are now roots until the call returns (`Vm::in_flight`), last in
+  the root order. `scripts/inflight.sh` runs
+  `EastasiaInFlightProbeApp.ns`: an array only the call holds, as
+  receiver and as argument, with two full collections in the callback;
+  without the roots both checks fail. Eurasia's interpreter has the
+  same shape at this point and may need the same.
 
 ### 10.2 The foreign function interface
 

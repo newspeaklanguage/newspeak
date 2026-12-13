@@ -423,7 +423,13 @@ committing.
      it asks `platform operatingSystem`, which Eurasia's command-line
      platform (base `Runtime`) does not implement (only `WebRuntime` 'web'
      and `NativeRuntime` 'macOS' do); on psoup it answered the host and the
-     configuration skipped itself (0/0). Open question for Gilad.
+     configuration skipped itself (0/0). **Decided (Gilad, 2026-12-12):**
+     the platform should support it, ideally by asking the host through an
+     FFI, which Eurasia's command-line platform does not have yet; until
+     then it answers 'Unix'. Done in `platform/Eurasia/Runtime.ns` and
+     `RuntimeWithMirrors.ns` (as `supportsLiveSnapshots` is, a method in
+     each); `WebRuntime` and `NativeRuntime` keep 'web' and 'macOS'.
+     JSTestingConfiguration's output is psoup's again (0/0).
 
 6. **Probes and corpus tools.** Port the emmanuel probes,
    `code-editor-web-probe.sh`, `build-*-test-vfuel.sh` to Eurasia images and

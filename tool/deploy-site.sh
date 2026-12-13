@@ -15,19 +15,14 @@
 #    checkouts, not copied from out/; see eurasia/BUILDING.md for what that
 #    needs. It comes after the bundle, so the runtime's deploy-boot.js wins
 #    over the copy the bundle carries.
-# 3. While psoup is still deploy-boot.js's default (or a fallback), the site
-#    also needs psoup's runtime (AmpleforthViewer.vfuel, primordialsoup.*). A
-#    site that has it keeps it as it is. To refresh it, set PSOUP_RUNTIME to a
-#    directory that holds a built one (newspeak's out/ after tool/build.sh).
-#
-# 4. A site with a webIDE/ (newspeaklanguage.org's PWA) also gets the Eurasia
+# 3. A site with a webIDE/ (newspeaklanguage.org's PWA) also gets the Eurasia
 #    IDE (site-runtime.sh --with-ide): webIDE/eurasia.html is eurasia-ide.html
 #    with <base href="/">, so that it lies within the service worker's scope
-#    (webIDE/) while what it loads comes from the site's root, as psoup's
-#    webIDE/index.html does, and it registers the service worker itself (one
-#    may never open psoup's page); webIDE/index.html?eurasia opens it. The service
-#    worker answers from its cache first, so an installed PWA sees a new
-#    runtime only when sw.js changes: pwaVersion in webIDE/sw.js is bumped.
+#    (webIDE/) while what it loads comes from the site's root, and it
+#    registers the service worker itself; webIDE/index.html redirects to it
+#    (webIDE/eurasia.html?jit). The service worker answers from its cache
+#    first, so an installed PWA sees a new runtime only when sw.js changes:
+#    pwaVersion in webIDE/sw.js is bumped.
 #
 # It does not commit or push: review the result in TARGET, then commit there.
 #
@@ -65,14 +60,5 @@ else
   "$EURASIA/scripts/site-runtime.sh" "$TARGET"
 fi
 
-if [ -n "${PSOUP_RUNTIME:-}" ]; then
-  echo "== psoup's runtime, from $PSOUP_RUNTIME"
-  for f in AmpleforthViewer.vfuel primordialsoup.html primordialsoup.js primordialsoup.wasm; do
-    cp "$PSOUP_RUNTIME/$f" "$TARGET/"
-  done
-elif [ ! -f "$TARGET/AmpleforthViewer.vfuel" ]; then
-  echo "WARNING: $TARGET has no psoup runtime, which deploy-boot.js still boots by default;"
-  echo "         set PSOUP_RUNTIME (newspeak's out/, built) to add it."
-fi
 
-echo "Deployed into $TARGET. Review it there (?eurasia boots Eurasia), then commit."
+echo "Deployed into $TARGET. Review it there, then commit."

@@ -2109,6 +2109,25 @@ activation or loop turn).
     session, the collector script, the sixteen Are We Fast Yet results,
     and the kernel tests and those results compiled under collector
     stress.
+- **Minor collections: looked at, nothing found to change**
+  (2026-12-11). Havlak spends about 420 ms of a 4 s run in them,
+  DeltaBlue about 200 ms.
+  - **Where the time is.** In copying what survives, and nowhere else:
+    of a collection's 7 ms in Havlak, 2 ms keep what the old objects
+    written since the last one refer to (19 thousand such objects, 89
+    thousand survivors) and 5 ms what those refer to (80 thousand
+    more); the roots, the cards and the end are under 0.2 ms together.
+    About 43 ns a survivor, one in six of what was allocated.
+  - **Not the nursery's size.** At 131, 262 and 524 thousand
+    allocations between collections, against a million: Havlak, CD,
+    DeltaBlue, Storage, Json, List and Richards each within 6% of
+    themselves, no size better throughout. The memory held follows the
+    size: Havlak 23, 33, 41 and 75 MB.
+  - **Tried and not kept.** Asking for the memory of everything an
+    object refers to before keeping any of it (a prefetch): 43.6 ns a
+    survivor against 43.9.
+  - **So.** These survivors do survive, and are copied once. What is
+    left is the copy's own cost, which nothing cheap brings down.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

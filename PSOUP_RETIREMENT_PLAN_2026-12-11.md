@@ -515,12 +515,141 @@ committing.
    `?psoup` no longer boots psoup (negative control), before and after the
    push.
 
+   **Step 7 findings (2026-12-12), before any change.** psoup in the IDE is
+   wider than the plan said:
+   - `HopscotchWebIDE.ns`: import slots for psoup's runtimes and kernel
+     (`PrimordialSoupRuntime`, `...RuntimeWithMirrors`, `...WebRuntime`,
+     `...InternalKernel`, `...Collections`, `...Actors`, `...Mirrors`,
+     `...Aliens`) and `WebCompiler`; `psoup*DeploymentRuntime`; Root's
+     `PrimordialSoup` platform namespace; the bootstrap namespace
+     `PrimordialSoupRepository` ("classes shipped from primordialsoup/
+     newspeak") with `primordialSoupBootstrapClassNames`.
+   - `DeploymentManager.ns`: the `#Psoup` base and its UI, Zircon (psoup
+     only), the psoup runtime templates (with the last pragma),
+     `PSoupPackager`, the VictoryFuel `Snapshotter`/`Serializer`,
+     `Preloader`, `deployApp:` (NSO), `deploysToPsoup`.
+   - `Browsing.ns` / `NewspeakBrowsing.ns`: the "as NSO" and "as VictoryFuel"
+     deploy items, `bytesForVictoryFuel*`, loading an app from `.nso`, the
+     `Deserializer` slot.
+   - **A consequence of step 1:** the modules it moved into newspeak
+     (Kernel, Host, JSON, the compiler front end, the benchmarks...) are in
+     the IDE's `PrimordialSoupRepository` namespace, not in `Newspeak`, the
+     newspeak repository's. The commit view lists a HEAD class that the
+     repository's namespace lacks as removed, so an IDE commit of newspeak
+     would show them as removed. Fixed by listing them in
+     `newspeakBootstrapClassNames`; bootstrap seeding skips namespaces that
+     already exist, so a saved image keeps the old lists until rebuilt or
+     reseeded.
+
+   **Decided (Gilad, 2026-12-12):** remove psoup from the IDE, but see
+   whether NSO (deploying and loading an app as a serialized Newspeak
+   object) can be kept: it uses VictoryFuel's Serializer/Deserializer, which
+   on Eurasia's platforms are `Unavailable`. The site files are listed for
+   review in `PSOUP_SITE_FILES_2026-12-12.md`.
+
+   **Decided (Gilad, 2026-12-12), sites:** gbracha.github.io's `WYWIWYG/`,
+   `TheBraveNewWorldOfFullServiceComputing/` and `exemplarDemo/` were
+   converted on the blog itself and go whole (group B2 of the list; nothing
+   on the three sites links into them). The other historic pages (group A)
+   are kept for now and reviewed later.
+
+   **Status, IDE part (2026-12-12, not committed).** NSO cannot simply
+   stay: psoup's serializer (PrimordialFuel) is built on psoup primitives
+   and its object layout, and Eurasia has no serializer of live objects
+   (its `victoryFuel` is a stand-in answering nil). Eurasia's mirror natives
+   (`slotOf:at:`, `classOf:`, `allocate:`, `reclassify:as:`, the closure
+   accessors) cover what a port would need: a follow-up. NSO is kept, gated
+   on the platform having a serializer instead of on psoup:
+   `DeploymentManager>>deploysAsNSO`, `nsoSerializer`, `nsoDeserializer`
+   (Browsing's NSO deploy item and Load App use them), so it returns when
+   Eurasia gets one. Everything else went:
+   - `HopscotchWebIDE.ns`: psoup's runtime and kernel slots, `WebCompiler`,
+     `psoup*DeploymentRuntime`, the `PrimordialSoupRepository` bootstrap
+     namespace; step 1's modules (Kernel, Host, JSON,
+     NewspeakPredictiveParsing, IntermediatesForPrimordialSoup) joined
+     `newspeakBootstrapClassNames`. Root's `PrimordialSoup` namespace stays
+     with Collections only, which Eurasia borrows and Deploy for Web
+     packages from it (renamed in step 9).
+   - `DeploymentManager.ns`: the `#Psoup` base and its buttons, Zircon, the
+     psoup runtime templates (the last pragma), `PSoupPackager`,
+     `RecordingManifest`/`PlatformRecordingManifest`, `Snapshotter`,
+     `Preloader`, the PSoup configurations, `deploysToPsoup`; a new
+     configuration's base is `#Eurasia`.
+   - `Browsing.ns`: the VictoryFuel deploy items and `bytesForVictoryFuel*`.
+   - `platform/PrimordialSoup/{WebRuntime,CroquetRuntime}.ns` deleted.
+   - `AmpleforthViewer.ns`'s missing-document message names
+     `eurasia-viewer.html?docName=`; `JSTestingConfiguration` runs JSTesting
+     where `operatingSystem` is `'web'`, not `'emscripten'`.
+   - `NewspeakBrowsing.ns` is the Squeak IDE's (Smalltalk globals,
+     `newspeak/VictoryFuel.ns`), not psoup's: left alone.
+   *Checked:* gates on all six files; typechecker 339/342 as before; the
+   IDE and the Croquet IDE build with nothing absent or unresolved; the
+   built IDE boots headless with no errors; Root has no
+   `PrimordialSoupRepository` (the pre-change image, the control, has it),
+   `PrimordialSoup` holds Collections only, `Newspeak` holds the step-1
+   modules; the deploy menu offers no psoup or NSO item; Deploy to Eurasia
+   from the new IDE builds VCSLib (VCSLib_eurasia_app.zip, 3.4 MB; only the
+   headless save fails, for want of a user gesture). JSTesting now runs in
+   the IDE on Eurasia: 6 of 6 pass. `testRawPushRejectsNonBilingualReceiver`,
+   which asserted psoup's bridge (an error from `rawPush:` for a plain
+   Newspeak object) where Eurasia passes any object to JS by reference by
+   design, was deleted (Gilad, 2026-12-12); the pre-change image runs none. An image saved
+   before this keeps its `PrimordialSoupRepository` namespace (seeding is
+   idempotent).
+
+
 8. **Cut the cord.** Delete `tool/build.sh`'s psoup half (or the script),
    `PRIMORDIALSOUP`/`EMSDK` from `newspeak_env.sh`, the `PRIMORDIALSOUP`
    variable from every eurasia/eastasia script, the fork scripts, the
    packagers' psoup-pragma detection, and the `out/primordialsoup.*` staging. *Check:* move the primordialsoup checkout
    aside (rename it), then run every build, gate, suite and the deploy dry-run;
    all pass. Only then archive the checkout (Gilad's call).
+
+   **Step 8 status (2026-12-12): done, uncommitted.**
+   - newspeak: `tool/build.sh` deleted (all of it was psoup: the VM, the
+     vfuels, `out/`'s psoup staging); `newspeak_env.sh` exports only
+     `NEWSPEAK`; the Croquet reflector scripts no longer fall back to emsdk's
+     node. `EurasiaBuild` takes `<newspeak> <eurasia> <BuildInfo.ns> <out>
+     [<name> ...]` (no primordialsoup argument; `Files` has no
+     `psoupModule:`/`primordialsoupFile:`), and so does the IDE's
+     `DeploymentManager>>EurasiaSources`. The psoup-pragma detection is gone
+     from `EurasiaDeployment` (`carriesPrimitivePragma:`, `carriesPrimitives:`,
+     the `absent` list; `absentModules` now names only missing modules of
+     other platforms) and from `platform/Eurasia/EurasiaPackager.ns`
+     (`withoutPrimitives:`, `moduleNameOf:`): the V5 compiler rejects
+     pragmas itself. `BuildInfo.ns`'s comment names eurasia's build.sh.
+   - eurasia: `scripts/build.sh`, `site-runtime.sh`, `ide.sh` read no
+     `PRIMORDIALSOUP`. `ide.sh` copies `croquet.min.js` from the Croquet
+     fork's build (`$CROQUET`, default `../croquet`) instead of
+     `newspeak/out/`, and stages web/libs and newspeak's icons into `out/`
+     itself (tool/build.sh used to). Deleted: `scripts/fork-kernel.sh`,
+     `kernel/fork-{kernel,actors,mirrors}.py`, `scripts/generate-ide-entry.py`
+     (unused since the build moved to EurasiaBuild). LICENSE, README,
+     BUILDING.md and natives.tsv's comments say what the forks were;
+     BUILDING.md needs two checkouts and describes stage 0.
+   - eastasia (main): `scripts/native-ide.sh` passes EurasiaBuild's new
+     arguments. **The eastasia-compiler worktree's copy still passes the old
+     ones and breaks once this lands, until it merges main.**
+   *Checked*, with the primordialsoup checkout unreadable (a macOS sandbox
+   profile denying reads under it, rather than renaming a checkout other
+   sessions and the :8080 server may use; negative control: the old
+   build.sh's line and a plain `cat` fail under it): gates on the five .ns
+   files; typechecker 339/342 as before; every application of the build
+   list built from a copy of the tree before and after, with one fixed
+   BuildInfo: 9 images byte-identical, and the 5 that package the edited
+   modules (ide, viewer, croquet-ide, croquet-viewer, native-ide) differ
+   only by the removed methods and a slot index (`eurasia --methods`);
+   `ide.sh` (its out/ staging into a scratch tree), `deploy-site.sh` into a
+   scratch site with a webIDE/ (site-runtime.sh --with-ide), kernel tests
+   (every difference from psoup expected), the natives-table test, and
+   eastasia's `native-ide.sh build`: all pass.
+   *Not done here:* step 7's site half (`PSOUP_RUNTIME` and the stale psoup
+   comments in `deploy-site.sh`, which still warns; the superseded psoup
+   deploy scripts and `newspeak_util.sh`'s deploy functions; `?psoup` in
+   `deploy-boot.js`). As decided, `croquet-probes/`,
+   `build-croquet-test-vfuel.sh` and `build-bugged-test-vfuel.sh` no longer
+   work. `EurasiaIDE.ns` (generate-ide-entry.py's output) is now unused.
+   Renaming and archiving the checkout: Gilad's call.
 
 9. **Optional renames**, after everything works: `IntermediatesForPrimordialSoup`,
    `PrimordialSoupCollections`, `platform/PrimordialSoup/Collections.ns`,

@@ -36,8 +36,9 @@ if [ ! -f "${REFLECTOR}/reflector.js" ]; then
 fi
 
 # The node on PATH if it works (fnm's native default, from ~/.bash_profile); else
-# fnm's default by its stable path; else, as a last resort, emsdk's own.
-for NODE_BIN in "$HOME/.local/share/fnm/aliases/default/bin" "$(ls -d "${EMSDK}"/node/*/bin 2>/dev/null | tail -1)"; do
+# fnm's default by its stable path. (emsdk's node, once the last resort, went
+# with psoup's build.)
+for NODE_BIN in "$HOME/.local/share/fnm/aliases/default/bin"; do
     node --version > /dev/null 2>&1 && break
     if [ -n "${NODE_BIN}" ] && [ -x "${NODE_BIN}/node" ]; then
         PATH="${NODE_BIN}:${PATH}"
@@ -46,7 +47,7 @@ for NODE_BIN in "$HOME/.local/share/fnm/aliases/default/bin" "$(ls -d "${EMSDK}"
     fi
 done
 if ! node --version > /dev/null 2>&1; then
-    printf "\nERROR: no usable node found (looked on PATH, in fnm's default and in %s/node/*/bin).\n\n" "${EMSDK}"
+    printf "\nERROR: no usable node found (looked on PATH and in fnm's default).\n\n"
     exit 1
 fi
 

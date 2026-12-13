@@ -110,8 +110,8 @@ if [ "${RESTART}" = yes ]; then
         printf "ERROR: reflector not found at %s -- not restarting.\n" "${REFLECTOR}"
         exit 1
     fi
-    # As run-croquet-reflector.sh: node on PATH, else fnm's default, else emsdk's.
-    for NODE_BIN in "$HOME/.local/share/fnm/aliases/default/bin" "$(ls -d "${EMSDK}"/node/*/bin 2>/dev/null | tail -1)"; do
+    # As run-croquet-reflector.sh: node on PATH, else fnm's default.
+    for NODE_BIN in "$HOME/.local/share/fnm/aliases/default/bin"; do
         node --version > /dev/null 2>&1 && break
         if [ -n "${NODE_BIN}" ] && [ -x "${NODE_BIN}/node" ]; then
             PATH="${NODE_BIN}:${PATH}"

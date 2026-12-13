@@ -2128,6 +2128,45 @@ activation or loop turn).
     survivor against 43.9.
   - **So.** These survivors do survive, and are copied once. What is
     left is the copy's own cost, which nothing cheap brings down.
+- **Thin frames: built, measured and not kept** (2026-12-11).
+  - **The idea.** Of the thirteen fields the runtime writes for a call
+    in line, compiled code never reads the callee's literals, mixin,
+    argument count, code or where it goes on, and reads its method in
+    few places; method, literals and mixin are those of the code the
+    frame's `site_code` names, in the table of targets. A thin frame
+    leaves them unwritten, marked by its `code`, and the runtime fills
+    it in where it takes the frames back from compiled code
+    (`jit_sync_frames`).
+  - **What it took.** The fill-in cannot stop at the first frame
+    written in full: an inlined method's frame, written in full, lies
+    above the thin frame of the code it is inlined in. It goes down to
+    the first frame whose serial number is older than the last
+    fill-in. It must come before a trap takes the code's entry out of
+    the table (`jit_trap`), or frames of that code are filled in from
+    nothing: Havlak, compiled at threshold 1, ran a frame with no
+    method. Compiled code reads its literals and mixin from the table
+    (`Op::Literal`, `Op::Mixin`), and its method there where the frame
+    is thin: making an activation, pushing an inlined closure's frame,
+    and the non-local return's walk down the frames. The argument
+    count stays written: the code reads it after every call.
+  - **It was correct:** the kernel tests compiled at thresholds 1, 5,
+    30 and 1000 and under collector stress with the heap verified, the
+    sixteen Are We Fast Yet results, lint and the unit tests. The full
+    gate was not run.
+  - **What it gave.** Three rounds interleaved against the build
+    without it, medians: List 3302 and 3341, Json 794 and 801, Towers
+    1865 and 1875, DeltaBlue 11.45 and 11.95, Bounce 6533 and 6385;
+    the other eleven within 1%. Nothing a run's noise does not give.
+  - **The estimate was wrong.** It came from making the stores and
+    loads to be saved a second time, as volatile ones, which slowed
+    List 16% and Towers 8%: a volatile load and seven volatile stores
+    cost more than the plain ones they stood for, which the processor
+    runs beside the rest. Three loads and three stores fewer in some
+    seventy instructions are not seen.
+  - **Not kept.** The change is in
+    `target/jit/thin-frames-not-kept.patch` in the compiler's
+    worktree. With the frame in line (above), this closes the push of
+    a frame as a place to gain: what is left is not making the call.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

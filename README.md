@@ -16,6 +16,12 @@ The sections explain how to do so.
 Note: below, the terms 'serve', 'server' refer to 
       'serve in a HTTP server', 'HTTP server' or similar.
 
+Licensing: see [LICENSE](LICENSE). Some sources here (the kernel, the
+collections, the parser and compiler front end, Host, JSON, the benchmarks,
+Eurasia's kernel, actors and mirrors modules, and the Croquet glue) come from
+the [Primordial Soup](https://github.com/newspeaklanguage/primordialsoup)
+repository, under the Apache License 2.0; LICENSE lists them.
+
 # 2. How to build, deploy, and serve Newspeak applications
 
 This is only a terse introduction to creating and serving Newspeak applications.

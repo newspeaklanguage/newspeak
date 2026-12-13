@@ -2314,6 +2314,42 @@ activation or loop turn).
     session), the collector, and both runs compiled under stress,
     the benchmarks' with the safepoint check on. (The deploy script
     was run by hand: the branch's copy predates its fix.)
+- **Compiler step 40: the clock is looked at once for a run of
+  numbers** (2026-12-12).
+  - **What was left.** After step 39 each send that answers a number
+    still loaded the allowance, compared and branched, and tested
+    that the Float header is known. A build that counted nothing (not
+    a correct one) put the bound at Mandelbrot 2.83 where step 39 gave
+    2.35.
+  - **Runs.** `Graph::runs` finds blocks that follow one another,
+    each ending with a send that answers a number, each with no way
+    in but from its predecessor and from the frame, and nothing
+    before its send that allocates or calls. The first send of a run
+    checks that the allowance covers what it counts and two for each
+    send after it (two, because an operation on a SmallInteger and a
+    Float counts the SmallInteger's Float too); a run is at most
+    sixteen sends. The others only add to the register. A send that
+    answers the Float it was given counts nothing, but makes the
+    check if it is a run's first.
+  - **From the frame.** A block inside a run can be entered from the
+    frame, the first send's check not made. Its entry checks the
+    allowance for the rest of the run, and if that fails the
+    interpreter runs the instruction, as when a slot is not a Float.
+  - **Why nothing between can take the allowance.** Making a Float of
+    a number already counted leaves the allowance alone, in line or
+    in the runtime (which reopens the window at the same count).
+    Everything else between two sends of a run is a guard.
+  - **The Float header's test is gone** where a number is kept: no
+    Float is made there, and where one is made later the runtime
+    makes it if the header is not known.
+  - **What it gives.** Three rounds interleaved against step 37:
+    Mandelbrot 1.44 to 2.89 (twice), NBody 3.32 to 3.99 (20%), CD
+    1.21 to 1.45 (19%), Queens 6%; the others within 2.3%, Storage
+    1.3% down. Against ns-next: Mandelbrot 0.75, NBody 0.94, the mean
+    0.74 to 0.80.
+  - **Checked.** As step 39, and the clock at the end of the sixteen
+    benchmarks is the same again. A build whose first send checks for
+    itself alone fails the safepoint check.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

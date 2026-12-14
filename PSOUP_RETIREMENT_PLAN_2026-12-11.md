@@ -1,6 +1,8 @@
 # Retiring primordialsoup (psoup)
 
-2026-12-11. DRAFT — awaiting Gilad's approval. Nothing has been removed or changed yet.
+2026-12-11. **DONE 2026-12-13:** steps 1-9 are committed (newspeak, eurasia,
+eastasia, the three sites); §6 lists what is left. Originally a draft awaiting
+Gilad's approval.
 Revised the same day after Gilad's correction: the public sites moved to Eurasia
 on 2026-12-09 (§2.5); every other claim was rechecked against the trees.
 
@@ -268,7 +270,7 @@ committing.
    by the category strings of the three newspeak duplicates; kernel,
    reflection and web suites pass; `.ns` gates on every new file.
 
-   **Step 1 status (2026-12-11): done, uncommitted.**
+   **Step 1 status (2026-12-11): done; committed** newspeak 34529fe4, eurasia e35891e.
    - The build is deterministic: the baseline built twice gives byte-identical
      images (all 11).
    - After the step, no module of any build comes from the primordialsoup
@@ -295,7 +297,7 @@ committing.
    *Check:* the script still passes; a deliberately altered expectation makes
    it fail (negative control).
 
-   **Step 2 status (2026-12-12): done, uncommitted.** psoup's outcomes are
+   **Step 2 status (2026-12-12): done; committed** eurasia 1b6d6d3, plan eae6114e. psoup's outcomes are
    `eurasia/kernel/tests/psoup-outcomes.txt` (620 tests: 594 success, 9
    failure, 17 error; identical in four runs, primordialsoup b0ae5b9). The
    script no longer builds or runs `EurasiaKernelTestReference` (it still
@@ -316,8 +318,8 @@ committing.
    images byte for byte, or same census where timestamps differ); all suites
    pass. Then hand the same switch to the Eastasia session for its 13 scripts.
 
-   **Step 3 status (2026-12-12): done in eurasia, uncommitted; Eastasia's
-   scripts to follow.**
+   **Step 3 status (2026-12-12): done; committed** eurasia a80f5f4, plan
+   e95423b6; Eastasia's scripts use the packager since eastasia 4898c95.
    - `eurasia/stage0/`: the wasm VM, `eurasia.mjs`, `run-node.mjs` and
      `packager.eus` (the packager with the compiler), with a README of
      provenance and hashes. Portable: genesis on wasm under Node gives the
@@ -356,7 +358,7 @@ committing.
    tracked `.ns` set for pretty-print; typechecker suite 339/342.
    Update both CLAUDE.md files (§4) in the same step.
 
-   **Step 4 status (2026-12-12): done, uncommitted.**
+   **Step 4 status (2026-12-12): done; committed** dbad21b3.
    - `tool/eurasia-tool.sh NAME ARGS` runs parser, prettyprinter, roundtrip,
      attachmentdiff or testrunner (the `platform/Eurasia/` forks) on
      eurasia's **native** VM (typechecker suite 4.7 s, vs 5.4 s under Node;
@@ -390,7 +392,7 @@ committing.
    (§2.3); the migration tool's 40-test spec passes on Eurasia; the IDE commit
    view (Repositories.ns) no longer meets those files at all.
 
-   **Step 5 status (2026-12-12): done, uncommitted.**
+   **Step 5 status (2026-12-12): done; committed** newspeak d91c2dec, eurasia d1c570b.
    - Ported to `platform/Eurasia/` (file pragmas → the natives comment; rows
      in `eurasia/kernel/natives.tsv`, `EurasiaNatives.ns` regenerated):
      `NewspeakLazySlotMigrationApp`, `ClassSourceProbeApp`, `BodyPrintProbe`
@@ -464,7 +466,7 @@ committing.
    later. They stop working when step 8 moves the primordialsoup checkout
    aside; step 8 must say so rather than fix them.
 
-   **Step 6 status (2026-12-12): done, uncommitted.**
+   **Step 6 status (2026-12-12): done; committed** b937c955.
    - `tool/eurasia_probe.py`: `build(names, newspeak=)` (eurasia's
      `scripts/build.sh`), `variant_tree()` (a tree of links with some
      files replaced), `serve()` (stages `ide.html`, the VM, the libraries,
@@ -563,8 +565,9 @@ committing.
    the tracked ones go. newspeak_util.sh's psoup deploy functions and the
    tracked scripts that only deploy psoup builds go too.
 
-   **Status, site half (2026-12-12): done, uncommitted** (newspeak and the
-   three site checkouts; pushing is Gilad's).
+   **Status, site half (2026-12-12): done; committed** ecb4b8b8 (newspeak;
+   mirrored to webide-ai-access 6bbb79bc) and in the three site checkouts,
+   which Gilad pushed.
    - newspeak: `deploy-boot.js` boots Eurasia only (`?psoup` and
      `data-ampleforth-runtime` ignored); `deploy-site.sh` has no
      `PSOUP_RUNTIME`; deleted: `tool/deploy-ampleforth-site.sh`,
@@ -594,7 +597,7 @@ committing.
    runtime beside its pages, so they cannot start; it was as broken before
    (its old deploy-boot.js fetched a missing primordialsoup.html).
 
-   **Status, IDE part (2026-12-12, not committed).** NSO cannot simply
+   **Status, IDE part (2026-12-12): done; committed** 42e75dc1. NSO cannot simply
    stay: psoup's serializer (PrimordialFuel) is built on psoup primitives
    and its object layout, and Eurasia has no serializer of live objects
    (its `victoryFuel` is a stand-in answering nil). Eurasia's mirror natives
@@ -646,7 +649,8 @@ committing.
    aside (rename it), then run every build, gate, suite and the deploy dry-run;
    all pass. Only then archive the checkout (Gilad's call).
 
-   **Step 8 status (2026-12-12): done, uncommitted.**
+   **Step 8 status (2026-12-12): done; committed** newspeak 42e75dc1,
+   eurasia 3ddf5a6, eastasia de9c345.
    - newspeak: `tool/build.sh` deleted (all of it was psoup: the VM, the
      vfuels, `out/`'s psoup staging); `newspeak_env.sh` exports only
      `NEWSPEAK`; the Croquet reflector scripts no longer fall back to emsdk's
@@ -684,12 +688,13 @@ committing.
    scratch site with a webIDE/ (site-runtime.sh --with-ide), kernel tests
    (every difference from psoup expected), the natives-table test, and
    eastasia's `native-ide.sh build`: all pass.
-   *Not done here:* step 7's site half (`PSOUP_RUNTIME` and the stale psoup
+   *Not done here (since done, ecb4b8b8):* step 7's site half (`PSOUP_RUNTIME` and the stale psoup
    comments in `deploy-site.sh`, which still warns; the superseded psoup
    deploy scripts and `newspeak_util.sh`'s deploy functions; `?psoup` in
    `deploy-boot.js`). As decided, `croquet-probes/`,
    `build-croquet-test-vfuel.sh` and `build-bugged-test-vfuel.sh` no longer
-   work. `EurasiaIDE.ns` (generate-ide-entry.py's output) is now unused.
+   work. `EurasiaIDE.ns` (generate-ide-entry.py's output) is now unused (deleted
+   2026-12-13).
    Renaming and archiving the checkout: Gilad's call.
 
 9. **Optional renames**, after everything works: `IntermediatesForPrimordialSoup`,
@@ -710,7 +715,8 @@ committing.
    (says something runs on or is built by psoup, names a deleted script);
    historical mentions stay. Notices committed: 57ec1656.
 
-   **Step 9 status (2026-12-12): done, uncommitted.**
+   **Step 9 status (2026-12-12): done; committed** newspeak 57ec1656 (notices),
+   988fe99c; eurasia a8a3313; eastasia 3f6016a.
    - `IntermediatesForPrimordialSoup.ns` is `Intermediates.ns` (class
      `Intermediates`); `platform/PrimordialSoup/Collections.ns` is the
      top-level `Collections.ns` (category 'Root'); `platform/PrimordialSoup/`
@@ -735,9 +741,7 @@ committing.
      EurasiaPackager's "runs on psoup", EurasiaDeployment's citations of the
      deleted generate-ide-entry.py. eurasia's docs/EXPECTED_DIFFERENCES.md
      no longer expects the JS test step 7 deleted (web-tests failed on it).
-   - Left: step 7's site half (deploy scripts, `deploy-boot.js`'s `?psoup`);
-     the Croquet test-vfuel scripts (psoup, as decided); `EurasiaIDE.ns`
-     (unused, generated by a deleted script); eastasia's LICENSE, which
+   - Left: the Croquet test-vfuel scripts (psoup, as decided); eastasia's LICENSE, which
      copies eurasia's old text naming the fork scripts (eastasia's call).
    *Checked:* gates on all 97 .ns files touched (the printer only reflowed
    lines the shorter names let fit); all 14 build-list applications built
@@ -805,3 +809,18 @@ committing.
    `LegacyDownloads.html`/`downloads.html` (localhost links). Each site's root
    `primordialsoup.*`, `croquetpsoup.*` and `*.vfuel` belong to the fallback,
    unless a historic page above turns out to load them.
+
+## 6. What is left (2026-12-13)
+
+1. **NSO on Eurasia:** `NSO_ON_EURASIA_DESIGN_2026-12-12.md` (a Newspeak
+   port of PrimordialFuel, format NSO1) waits on Gilad's answers to its §10.
+   Until then the IDE's NSO deploy items are hidden on Eurasia.
+2. **eastasia-compiler's scripts** still name `IntermediatesForPrimordialSoup`
+   and `platform/PrimordialSoup/Collections.ns`; they are fixed when that
+   worktree merges eastasia main.
+3. **Gilad's call:** eastasia's LICENSE (eurasia's old text naming the fork
+   scripts); renaming or archiving the primordialsoup checkout.
+4. **Broken, as decided:** `croquet-probes/`, `build-croquet-test-vfuel.sh`,
+   `build-bugged-test-vfuel.sh`.
+5. **Review later:** the historic psoup pages kept on the sites (group A of
+   `PSOUP_SITE_FILES_2026-12-12.md`, e.g. Live22, illiterateProgramming).

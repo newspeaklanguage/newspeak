@@ -23,7 +23,7 @@ const out = await evalJS(`(async () => {
   const res = []; const sleep = ms => new Promise(r => setTimeout(r, ms));
   const check = (name, cond, seen) => res.push((cond ? 'ok: ' : 'FAILED: ') + name + ' (' + JSON.stringify(seen) + ')');
   const text = () => document.body.innerText;
-  const img = () => document.querySelector('#ToggleComposer > div > img');
+  const img = () => document.querySelector('[data-fragment~=ToggleComposer] > div > img');
   for (const t of ['mousedown', 'mouseup', 'click']) img().dispatchEvent(new MouseEvent(t, { bubbles: true }));
   await sleep(500);
   check('the toggle in the deferred content expands', text().includes('Expanded content'), text());

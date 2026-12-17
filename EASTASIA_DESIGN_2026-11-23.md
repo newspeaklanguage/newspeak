@@ -2433,6 +2433,52 @@ activation or loop turn).
     unseen. Now what was counted goes onto the clock whether or not
     room was given. The benchmarks' clock check never met a window
     with no room; the stress replay does.
+- **Compiler step 42: what is left of `and:` and `or:`** (2026-12-16).
+  - **Why.** Step 41 left Queens at 0.87 of ns-next where the source
+    with conditionals reached 1.58. Probe builds with one cost removed
+    at a time: the flag that a frame's activation was counted and not
+    made, 10 to 15% of Queens, CD and Richards.
+  - **The activation, from the code alone.** The flag was a register for
+    each inlined method, through every merge. What it says mostly
+    follows from where the code is: a frame's first closure gives it its
+    activation, which it keeps. So the bytecode is asked once, when the
+    method is compiled, whether a frame at an instruction has made no
+    closure, has made one, or may have (`Graph::turns`: a closure
+    before it, in the same body, that no jump passes over). Where it is
+    never open, nothing is kept: the first closure counts two, a later
+    one counts one, and where the code leaves after the first, the
+    frame is given its activation if it has none. With a loop it can be
+    open, and the flag stays.
+  - **The activation, made.** The runtime puts it where compiled code
+    allocates, without closing and opening the nursery's window.
+  - **True and false** are one object each: a send whose every case is
+    for them compares the receiver with the two, not its header's
+    lineage.
+  - **A branch on a known boolean.** `a and: [b]` answers false where
+    `a` is false, and that is then tested. The jump goes straight to
+    where the branch goes, past the returns of the methods inlined
+    between (`Graph::thread`).
+  - **What it gives.** Three rounds interleaved against step 41: Queens
+    6669 to 8139 (22%), RichardsTon80 14%, Richards 13%, Havlak 7%, CD
+    5%, Towers 4%, DeltaBlueTon80 3%, List 3%, DeltaBlue 1.5%; the rest
+    within 1%. Against ns-next the mean goes from 0.88 to 0.92, Queens
+    to 1.07, Richards to 0.95.
+  - **Open.** Queens reaches 1.58 with conditionals, CD 0.85 (now 0.58).
+    Bounds for what is left of each send: the serial numbers 3 to 5%,
+    counting on the clock 3 to 5%, the look at a frame on return 1 to
+    2%. CD's `isInVoxel:motion:` is twice the code it is with
+    conditionals and takes over twice the time, spread evenly, a fifth
+    of it loads from the stack: what a closure not made holds is passed
+    from block to block beside the locals it was copied from.
+  - **Checked.** The benchmarks' answers and their clock (373,512,929)
+    the same interpreted and compiled. No suite leaves an inlined method
+    for the interpreter after its first closure: a build that forgets
+    the activation there passes them all, and a small program written to
+    do it. A unit test checks what the code tells the runtime there, and
+    fails on that build. Two others check `turns` and `thread`.
+    The full checks pass. `ffi.sh` and `scene.sh` need an awake, unlocked
+    screen: with it locked, AppKit delivers no mouse events and tracks no
+    menu, and five of their checks fail, on main's binary too.
 - **Not done:** freeing the code a recompilation replaces before the
   next discard (a full region of code is in fact never unmapped, which
   recompilation makes more of); enclosing objects more than one level

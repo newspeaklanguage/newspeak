@@ -366,7 +366,7 @@ toggle again; the toggle and the raw view), checked after every step:
 - A full relayout of the manual takes 38-85 ms (Eastasia, JIT): the
   baseline for section 7.5.
 
-**Step 2, done (2026-12-17, uncommitted).** In SceneLayout: a box has one
+**Step 2, done (2026-12-17, committed with step 1 as `8e1d19e7`).** In SceneLayout: a box has one
 parent (`add:`, `children:` and `replace:with:` take a box from its old
 parent first, `detach`/`forget:`); every property is a setter that
 invalidates (layout properties) or redraws (fill, border, radius); every
@@ -393,6 +393,52 @@ faster (a citation 227 to 118 ms); the relayout timed by `--checkLayout`
 went from 38-85 to 7-9 ms, but that figure no longer includes the extra
 passes the old `afterLayout:` chains ran inside it, so it is not a like
 for like comparison.
+
+**Step 3, done (2026-12-17, uncommitted).** In SceneLayout: `Constraints`
+(a minimum and a maximum width and height, nil for no bound) go down,
+sizes come up (`Box sizeWithin:measuring:`), cached for each constraints
+until the box is invalidated (L2), and a parent places each child at a
+size it measured it at (L4). One routine per kind (`arrange:measuring:`:
+`arrangeLine:`, `arrangeWrapped:`, `arrangeStack:`) both measures a box
+and places its children, so a box is placed as it was measured (L1). A
+column knows its width before its children's heights; a row measures its
+children with no bound across and takes its height last, from them at
+their final widths. A wrapping row's height follows from its width in one
+pass (its `wrapHeight` second pass is gone). New properties: `minWidth:`,
+`maxWidth:`, `minHeight:`, `maxHeight:`, the four margins; `fixedWidth:`
+and `fixedHeight:` are CSS's width and height (a fixed size across is not
+stretched), all giving way to the parent's constraints (L3). New kinds of
+content: a *sizer* (a leaf's own measure, given its constraints: a text
+laid out to a width) and an *image* (`image:size:`, its aspect kept, never
+wider than it is). A background image (`backgroundImage:`) is clipped to
+its box (3.4). `baseline` answers a box's first baseline (L6), not yet
+used. Layout is incremental (section 4): a box nothing invalidated, given
+a frame of the size it had, is only moved; `relayout` (the checks) still
+lays out everything. Scrolling no longer lays out what it scrolls: only
+what follows scrolling (`followsScroll:`, a lazy list, until step 5's
+Viewport) and the boxes between. In `HopscotchForScenes`: a rich text, a
+text field's lines and a picture are measured by a sizer or as an image,
+not by hooks that set `fixedWidth:`/`fixedHeight:` and ask for another
+pass; a document's backdrop is a background image.
+
+Checked: the Hopscotch probes (headless and in windows, the layout and
+wrap probes unchanged), the native editing probes on all three VMs, the
+Emmanuel suites and the typechecker baseline pass. The scenarios of step
+1: 4 violations as loaded (was 7) and 7 after the toggle (was 10); every
+`spill` of a background picture is gone, and with it the raw view report
+(the picture no longer hangs under the text below the editor). What is
+left is one fault: an editor inline in a paragraph (Example Zero, and the
+editor in "Live: An E_mmanual") is measured with no width and does not
+fit its line, which is step 4's (a `TextFlow` lays out its inline
+children at its width). Timings: clicks as before (70 to 115 ms); ten
+wheel events 26 to 37 ms (were about 490 at the start of this step,
+when each event laid out everything it scrolled); a forced relayout of the
+whole manual (2381 boxes, every size from the cache) 48 to 61 ms, against
+step 2's 7 to 23: the protocol does more arithmetic per box, and the
+rich texts' hooks still place their inlines on every pass. Measured and
+fixed on the way: sizers called again at placement (a re-rendered rich
+text laid itself out twice more each time, 375 ms a relayout). A forced
+relayout now runs only for the checks.
 
 Steps 2 and 3 can be one change if the checks of step 1 show it is easier
 that way; step 4 depends on 3, step 5 on 2.

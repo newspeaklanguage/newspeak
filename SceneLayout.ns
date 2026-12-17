@@ -1,7 +1,7 @@
 Newspeak3
 'Graphics'
 class SceneLayout usingPlatform: platform sceneTree: aTree = (
-	(* Boxes laid out over the scene tree (HOPSCOTCH_FOR_SCENES_DESIGN_2026-12-02.md): what CSS flexbox did for HopscotchForHTML5, the subset it used. A box is a scene tree group with a frame, a style (padding, background, border, corner radius) and flex parameters (grow, shrink and basis, as Hopscotch's expansibility, compressibility and size); a box holds a text, or boxes laid out in a row, a column or a stack (each child filling it). Layout measures preferred extents bottom up, then gives each box its frame top down; it writes a node only where its frame changed, so that the scene tree's damage tracking redraws only what moved. Text is measured by a canvas (the measurer). *)
+	(* Boxes laid out over the scene tree (HOPSCOTCH_FOR_SCENES_DESIGN_2026-12-02.md): what CSS flexbox did for HopscotchForHTML5, the subset it used. A box is a scene tree group with a frame, a style (padding, background, border, corner radius) and flex parameters (grow, shrink and basis, as Hopscotch's expansibility, compressibility and size); a box holds a text, or boxes laid out in a row, a column or a stack (each child filling it). Layout is CSS's and Flutter's protocol (SCENE_LAYOUT_DESIGN_2026-12-17.md, 3.1): constraints go down (Constraints: a width and a height each between a minimum and a maximum), sizes come up (a box's size within them, measured once for each constraints until the box is invalidated), and the parent places each child at a size it measured it at; it writes a node only where its frame changed, so that the scene tree's damage tracking redraws only what moved. Text is measured by a canvas (the measurer). *)
 	
 	|
 		private tree = aTree.
@@ -9,15 +9,20 @@ class SceneLayout usingPlatform: platform sceneTree: aTree = (
 	|
 ) (
 	lazy private afterLayoutActions ::= List new.
+	lazy private forcing ::= (* While positive, every box is laid out, whether or not it changed (Box relayout). *) 0.
 	lazy private layoutDepth ::= 0.
-	lazy private layoutPass ::= 0.
-	lazy private pendingRelayouts = (* The outermost boxes to be laid out again when the pass under way is over (Box's relayoutAfterPass). *) List new.
+	lazy public unbounded = (* No bound on either width or height: what a box is measured under for its preferred extent. *) Constraints minWidth: 0
+		maxWidth: nil
+		minHeight: 0
+		maxHeight: nil.
 	public class Box new = (
 		(* A box: its node (a scene tree group placed at its frame's origin) holds its background and border, its text if it has one, and a group of its children's nodes, moved by its scroll offset and clipped to it if it clips.
 
 A box that scrolls is CSS's overflow: auto: when what it holds (its content extent) is larger than its frame, it clips to its frame and wheel events over it move its scroll offset, kept within the content; a wheel it cannot move further, or a box whose content fits, passes the event on to the next box out that scrolls. Scrolling lays the box out again, within its frame.
 
-A row that wraps (wraps: true, CSS's flex-wrap: wrap) runs its children onto further lines when it is narrower than they are; its height then depends on the width it is given, so it is laid out again, once the pass is over, when the lines it needs change (layoutWrappedIn:measuring:).
+A row that wraps (wraps: true, CSS's flex-wrap: wrap) runs its children onto further lines when it is narrower than they are; its height follows from the width it is given (arrangeWrapped:measuring:).
+
+What a leaf shows may be measured by a sizer, a block that answers its content's size within given constraints (a text laid out to a width); a box may show an image (image:size:), and draw a background image within its frame (backgroundImage:).
 
 Two hooks let what a box shows depend on where it is (a lazy sequence's rows): measureHook runs before the box's preferred extent is measured, with the measurer; layoutHook runs when the box is given its frame, before it lays out what it holds, when its ancestors' frames and scroll offsets are already set (see visibleSpanFor:). *)
 		
@@ -31,13 +36,26 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			public name <String>
 			directionX <String> ::= 'column'.
 			wrapsX <Boolean> ::= false.
-			wrapHeight <Number>
-			wrapMeasured <Number>
 			growX <Number> ::= 0.
 			shrinkX <Number> ::= 0.
 			basisX <Number>
 			fixedW <Number>
 			fixedH <Number>
+			minW <Number>
+			maxW <Number>
+			minH <Number>
+			maxH <Number>
+			marginLeftX <Number> ::= 0.
+			marginTopX <Number> ::= 0.
+			marginRightX <Number> ::= 0.
+			marginBottomX <Number> ::= 0.
+			public sizer <[:Box :Constraints :Canvas | Point]>
+			imageBitmap
+			imageSize <Point>
+			imagePicture
+			backgroundBitmap
+			backgroundGroup
+			sizes <List[Array]> ::= List new.
 			alignItemsX <String> ::= 'stretch'.
 			alignSelfX <String>
 			justifyX <String> ::= 'start'.
@@ -56,18 +74,21 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			public contentExtent <Point>
 			frameX <Rect>
 			dirty <Boolean> ::= false.
+			needsLayout <Boolean> ::= true.
+			public followsScroll <Boolean>
 			public whenInvalid <[]>
 			public measurer
 			public measureHook <[:Box :Canvas | Object]>
 			public layoutHook <[:Box :Rect | Object]>
 			wheelInstalled <Boolean> ::= false.
-			preferredMemo <Point>
-			memoPass <Integer> ::= 0.
 			underlayGroup
 			overlayGroup
 		|
 		node add: inner.
 	) (
+		acrossOf: p <Point> row: row <Boolean> ^<Number> = (
+			^row ifTrue: [ p y ] ifFalse: [ p x ]
+		)
 		public add: box <Box> ^<Box> = (
 			box parent == self ifTrue: [ forget: box ].
 			box detach.
@@ -97,6 +118,290 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 					alignSelfX:: v.
 					invalidate
 				]
+		)
+		alongMarginOf: k <Box> row: row <Boolean> ^<Number> = (
+			^row ifTrue: [ k marginLeft + k marginRight ]
+				ifFalse: [ k marginTop + k marginBottom ]
+		)
+		alongOf: p <Point> row: row <Boolean> ^<Number> = (
+			^row ifTrue: [ p x ] ifFalse: [ p y ]
+		)
+		arrange: c <Constraints> measuring: m ^<Array> = (
+			(* What this box holds, laid out within c (the constraints on its padded inside): {its extent. the rectangles of its children, in the coordinates of the padded inside}. The same arithmetic measures the box (sizeWithin:measuring:) and places its children (placeIn:measuring:), so that a box is placed as it was measured (rule L1). A box with a sizer, or an image, holds no children. *)
+			
+			| content |
+			sizer isNil ifFalse: [ ^{sizer value: self value: c value: m. List new. } ].
+			imageBitmap isNil ifFalse: [ ^{imageExtentWithin: c. List new. } ].
+			content:: kids isEmpty ifTrue: [ {tree Point x: 0 y: 0. List new. } ]
+				ifFalse: [
+					'stack' = direction ifTrue: [ arrangeStack: c measuring: m ]
+						ifFalse: [
+							isWrapping ifTrue: [ arrangeWrapped: c measuring: m ]
+								ifFalse: [ arrangeLine: c measuring: m ]
+						]
+				].
+			label isNil ifTrue: [ ^content ].
+			^{larger: (content at: 1) and: (labelExtentIn: m). content at: 2. }
+		)
+		arrangeLine: c <Constraints> measuring: m ^<Array> = (
+			(* A row or a column (CSS's flex container that does not wrap). Across, a column's width is known first (given, or its widest child's), since its children's heights depend on their widths; a row's height last, from its children at their final widths. Along, each child's basis, or its size with no bound along (its max-content); grown or shrunk by weight to fill the box's length (given, or its content's within its bounds); placed by justification, and across by alignment, a stretched child filling the box across. Margins are outside each child. A row measures its children with no bound across, so that they are measured alike whether its own height is given or not (and the sizes they were measured at are found again when they are placed, rule L2). What does not fit is the content's overflow, which a box that scrolls clips and scrolls. *)
+			
+			| row mainLo mainHi crossLo crossHi cross bases margins total mainSize indices sizes crossSizes used offset position rects |
+			row:: 'row' = direction.
+			mainLo:: row ifTrue: [ c minWidth ] ifFalse: [ c minHeight ].
+			mainHi:: row ifTrue: [ c maxWidth ] ifFalse: [ c maxHeight ].
+			crossLo:: row ifTrue: [ c minHeight ] ifFalse: [ c minWidth ].
+			crossHi:: row ifTrue: [ c maxHeight ] ifFalse: [ c maxWidth ].
+			crossLo = crossHi ifTrue: [ cross:: crossHi ].
+			(row not and: [ cross isNil ]) ifTrue: [
+					| widest ::= 0. |
+					kids do: [:k |
+							| s = k sizeWithin: (constraintFor: k
+									along: 0
+									to: nil
+									cross: nil
+									or: crossHi
+									row: row)
+								measuring: m. |
+							widest:: widest max: (acrossOf: s row: row) + (crossMarginOf: k row: row)
+						].
+					cross:: clamp: widest from: crossLo to: crossHi
+				].
+			bases:: List new.
+			kids do: [:k |
+					bases add: (k basis isNil ifTrue: [
+								alongOf: (k sizeWithin: (constraintFor: k
+											along: 0
+											to: nil
+											cross: (row ifTrue: [ nil ] ifFalse: [ cross ])
+											or: (row ifTrue: [ nil ] ifFalse: [ crossHi ])
+											row: row)
+										measuring: m)
+									row: row
+							]
+							ifFalse: [ k basis ])
+				].
+			margins:: 0.
+			kids do: [:k | margins:: margins + (alongMarginOf: k row: row) ].
+			total:: margins.
+			bases do: [:b | total:: total + b ].
+			mainSize:: mainLo = mainHi ifTrue: [ mainHi ]
+				ifFalse: [ clamp: total from: mainLo to: mainHi ].
+			indices:: List new.
+			1 to: kids size do: [:i | indices add: i ].
+			sizes:: sizesOf: indices widths: bases within: mainSize - margins.
+			crossSizes:: List new.
+			1 to: kids size
+				do: [:i |
+					| k = kids at: i. s |
+					s:: k sizeWithin: (constraintFor: k
+							along: (sizes at: i)
+							to: (sizes at: i)
+							cross: (row ifTrue: [ nil ] ifFalse: [ cross ])
+							or: (row ifTrue: [ nil ] ifFalse: [ crossHi ])
+							row: row)
+						measuring: m.
+					crossSizes add: (acrossOf: s row: row)
+				].
+			cross isNil ifTrue: [
+					| tallest ::= 0. |
+					1 to: kids size
+						do: [:i |
+							tallest:: tallest max: (crossSizes at: i) + (crossMarginOf: (kids at: i)
+									row: row)
+						].
+					cross:: clamp: tallest from: crossLo to: crossHi
+				].
+			1 to: kids size
+				do: [:i |
+					| k = kids at: i. |
+					(stretches: k row: row) ifTrue: [
+							crossSizes at: i put: (less: cross by: (crossMarginOf: k row: row))
+						]
+				].
+			used:: margins.
+			sizes do: [:s | used:: used + s ].
+			offset:: 0.
+			used < mainSize ifTrue: [
+					'center' = justify ifTrue: [ offset:: mainSize - used / 2 ].
+					'end' = justify ifTrue: [ offset:: mainSize - used ]
+				].
+			position:: offset.
+			rects:: List new.
+			1 to: kids size
+				do: [:i |
+					| k = kids at: i. size = sizes at: i. crossSize = crossSizes at: i. room = less: cross
+						by: (crossMarginOf: k row: row). align = alignOf: k. crossPosition ::= 0. along across |
+					'center' = align ifTrue: [ crossPosition:: room - crossSize / 2 ].
+					'end' = align ifTrue: [ crossPosition:: room - crossSize ].
+					along:: position + (row ifTrue: [ k marginLeft ] ifFalse: [ k marginTop ]).
+					across:: crossPosition + (row ifTrue: [ k marginTop ]
+						ifFalse: [ k marginLeft ]).
+					rects add: (row ifTrue: [
+								tree Rect x: along y: across width: size height: crossSize
+							]
+							ifFalse: [ tree Rect x: across y: along width: crossSize height: size ]).
+					position:: position + size + (alongMarginOf: k row: row)
+				].
+			^{row ifTrue: [ tree Point x: used y: cross ]
+				ifFalse: [ tree Point x: cross y: used ]. rects. }
+		)
+		arrangeStack: c <Constraints> measuring: m ^<Array> = (
+			(* Each child over the others, given what the box is given less the child's margins (CSS's position: absolute with inset: 0, so a child fills a box whose size is given); the box as large as its largest child. *)
+			
+			| w h rects |
+			w:: 0.
+			h:: 0.
+			rects:: List new.
+			kids do: [:k |
+					| s = k sizeWithin: (c deflateWidth: k marginLeft + k marginRight
+							height: k marginTop + k marginBottom)
+						measuring: m. |
+					w:: w max: s x + k marginLeft + k marginRight.
+					h:: h max: s y + k marginTop + k marginBottom.
+					rects add: (tree Rect x: k marginLeft y: k marginTop width: s x height: s y)
+				].
+			^{tree Point x: w y: h. rects. }
+		)
+		arrangeWrapped: c <Constraints> measuring: m ^<Array> = (
+			(* A row that wraps (CSS's flex-wrap: wrap): its children, at their basis or max-content widths, in lines as long as fit its width (a line holds at least one child; with no bound on the width, one line); each line laid out as a row is (grown or shrunk, justified, and aligned across within the line), as tall as its tallest child at its final width, one under another, sharing the height left over (CSS's align-content: normal). Its height follows from its width, in one pass. *)
+			
+			| bases main lines line lineWidth widest mainSize laid heights total extra y rects |
+			bases:: List new.
+			kids do: [:k |
+					bases add: (k basis isNil ifTrue: [
+								(k sizeWithin: (constraintFor: k
+										along: 0
+										to: nil
+										cross: nil
+										or: nil
+										row: true)
+									measuring: m) x
+							]
+							ifFalse: [ k basis ])
+				].
+			main:: c maxWidth.
+			lines:: List new.
+			line:: List new.
+			lineWidth:: 0.
+			1 to: kids size
+				do: [:i |
+					| w = (bases at: i) + (alongMarginOf: (kids at: i) row: true). |
+					(line isEmpty not and: [ main isNil not and: [ lineWidth + w > main ] ]) ifTrue: [
+							lines add: line.
+							line:: List new.
+							lineWidth:: 0
+						].
+					line add: i.
+					lineWidth:: lineWidth + w
+				].
+			lines add: line.
+			widest:: 0.
+			lines do: [:l |
+					| w ::= 0. |
+					l do: [:i |
+							w:: w + (bases at: i) + (alongMarginOf: (kids at: i) row: true)
+						].
+					widest:: widest max: w
+				].
+			mainSize:: c minWidth = c maxWidth ifTrue: [ c maxWidth ]
+				ifFalse: [ clamp: widest from: c minWidth to: c maxWidth ].
+			laid:: List new.
+			lines do: [:l |
+					| margins ::= 0. sizes crossSizes h ::= 0. used |
+					l do: [:i | margins:: margins + (alongMarginOf: (kids at: i) row: true) ].
+					sizes:: sizesOf: l widths: bases within: mainSize - margins.
+					crossSizes:: List new.
+					1 to: l size
+						do: [:j |
+							| k = kids at: (l at: j). s |
+							s:: k sizeWithin: (constraintFor: k
+									along: (sizes at: j)
+									to: (sizes at: j)
+									cross: nil
+									or: nil
+									row: true)
+								measuring: m.
+							crossSizes add: s y.
+							h:: h max: s y + (crossMarginOf: k row: true)
+						].
+					used:: margins.
+					sizes do: [:s | used:: used + s ].
+					laid add: {l. sizes. crossSizes. h. used. }
+				].
+			total:: 0.
+			heights:: List new.
+			laid do: [:e |
+					total:: total + (e at: 4).
+					heights add: (e at: 4)
+				].
+			extra:: c minHeight = c maxHeight ifTrue: [ c maxHeight - total ]
+				ifFalse: [ 0 ].
+			extra > 0 ifTrue: [
+					1 to: heights size
+						do: [:n | heights at: n put: (heights at: n) + (extra / heights size) ]
+				].
+			rects:: List new.
+			kids do: [:k | rects add: nil ].
+			widest:: 0.
+			y:: 0.
+			1 to: laid size
+				do: [:n |
+					| e = laid at: n. l = e at: 1. cross = heights at: n. position ::= 0. |
+					widest:: widest max: (e at: 5).
+					(e at: 5) < mainSize ifTrue: [
+							'center' = justify ifTrue: [ position:: mainSize - (e at: 5) / 2 ].
+							'end' = justify ifTrue: [ position:: mainSize - (e at: 5) ]
+						].
+					1 to: l size
+						do: [:j |
+							| i = l at: j. k = kids at: i. size = (e at: 2) at: j. room = less: cross
+								by: (crossMarginOf: k row: true). align = alignOf: k. crossSize crossPosition ::= 0. |
+							crossSize:: (stretches: k row: true) ifTrue: [ room ]
+								ifFalse: [ (e at: 3) at: j ].
+							'center' = align ifTrue: [ crossPosition:: room - crossSize / 2 ].
+							'end' = align ifTrue: [ crossPosition:: room - crossSize ].
+							rects at: i
+								put: (tree Rect x: position + k marginLeft
+									y: y + crossPosition + k marginTop
+									width: size
+									height: crossSize).
+							position:: position + size + (alongMarginOf: k row: true)
+						].
+					y:: y + cross
+				].
+			^{tree Point x: widest y: total. rects. }
+		)
+		public backgroundImage = (
+			^backgroundBitmap
+		)
+		public backgroundImage: bitmap = (
+			(* Draw bitmap (a SceneTree Bitmap) behind what this box holds, at its top left and at its size, unrepeated, within the box's frame and never beyond it (CSS's background-image, clipped to the border box); nil for none. How it is drawn, not where: the box is not laid out again. *)
+			
+			backgroundGroup isNil ifFalse: [
+					underlay remove: backgroundGroup.
+					backgroundGroup:: nil
+				].
+			backgroundBitmap:: bitmap.
+			bitmap isNil ifTrue: [ ^self ].
+			backgroundGroup:: tree Group new.
+			backgroundGroup add: (tree Picture bitmap: bitmap
+					rect: (tree Rect x: 0 y: 0 width: bitmap width height: bitmap height)).
+			frameX isNil ifFalse: [ placeBackground ].
+			underlay children addFirst: backgroundGroup.
+			backgroundGroup parent: underlay.
+			underlay forgetBounds.
+			backgroundGroup damageWhereItDraws
+		)
+		public baseline ^<Number> = (
+			(* The distance from the top of this box's frame to its first baseline (CSS's): its text's, or else that of its first child that has one, where that child is; nil when it holds no text (rule L6). *)
+			
+			label isNil ifFalse: [ ^label origin y ].
+			kids do: [:k |
+					| b = k baseline. |
+					(b isNil or: [ k hasFrame not ]) ifFalse: [ ^k frame y + b - offsetY ]
+				].
+			^nil
 		)
 		public basis = (
 			^basisX
@@ -135,7 +440,13 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 		public children: newKids = (
 			(* Hold newKids, in their order: a box not among them is removed (its node damages where it drew), one new among them added, and the rest put in order; laying out again places them all. *)
 			
-			| order |
+			| order same |
+			same:: newKids size = kids size.
+			same ifTrue: [
+					1 to: kids size
+						do: [:i | (newKids at: i) == (kids at: i) ifFalse: [ same:: false ] ]
+				].
+			same ifTrue: [ ^self ].
 			invalidate.
 			kids do: [:k |
 					(holds: newKids box: k) ifFalse: [
@@ -166,13 +477,24 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 					invalidate
 				]
 		)
-		crossOf: child <Box> pref: pref <Point> cross: cross <Number> rowLike: row <Boolean> = (
-			(* The child's size across the main axis: all of it if stretched, else its preferred size, at most all of it. *)
+		constraintFor: k <Box> along: lo <Number> to: hi <Number> cross: cross <Number> or: crossHi <Number> row: row <Boolean> ^<Constraints> = (
+			(* What a row or a column gives its child k: from lo to hi along; across, all of cross less k's margins if k is stretched and cross is known, else up to that (up to crossHi while cross is not yet known). *)
 			
-			| wanted |
-			'stretch' = (alignOf: child) ifTrue: [ ^cross ].
-			wanted:: row ifTrue: [ pref y ] ifFalse: [ pref x ].
-			^wanted min: cross
+			| room least |
+			room:: less: (cross isNil ifTrue: [ crossHi ] ifFalse: [ cross ])
+				by: (crossMarginOf: k row: row).
+			least:: (cross isNil not and: [ stretches: k row: row ]) ifTrue: [ room ]
+				ifFalse: [ 0 ].
+			^row ifTrue: [
+					Constraints minWidth: lo maxWidth: hi minHeight: least maxHeight: room
+				]
+				ifFalse: [
+					Constraints minWidth: least maxWidth: room minHeight: lo maxHeight: hi
+				]
+		)
+		crossMarginOf: k <Box> row: row <Boolean> ^<Number> = (
+			^row ifTrue: [ k marginTop + k marginBottom ]
+				ifFalse: [ k marginLeft + k marginRight ]
 		)
 		decorate = (
 			(* The background and border, as a shape filling the frame, made or changed only as needed. *)
@@ -270,7 +592,10 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			child parent: nil
 		)
 		public forgetPreferred = (
-			memoPass:: 0
+			(* What this box holds changed, or something in it: its sizes are measured again, and it is laid out again at the next pass. *)
+			
+			needsLayout:: true.
+			sizes isEmpty ifFalse: [ sizes:: List new ]
 		)
 		public frame ^<Rect> = (
 			(* Where this box is, in its parent's coordinates: a query, so the tree it is in is settled first (settle), as the DOM lays out before it answers getBoundingClientRect; within a layout pass, where it is so far. Nil when it has not been laid out (it is not in a laid-out tree). *)
@@ -293,6 +618,36 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 		holds: boxes box: b = (
 			boxes do: [:each | each == b ifTrue: [ ^true ] ].
 			^false
+		)
+		public image: bitmap size: natural <Point> = (
+			(* Show bitmap (a SceneTree Bitmap) as what this box holds, natural (in points) at most, smaller in proportion when the box is given less room (CSS's img with max-width: 100%, its aspect kept), at the top left of its padded inside. Such a box holds no children. *)
+			
+			imagePicture isNil ifFalse: [ underlay remove: imagePicture ].
+			imageBitmap:: bitmap.
+			imageSize:: natural.
+			imagePicture:: tree Picture bitmap: bitmap
+				rect: (tree Rect x: 0 y: 0 width: natural x height: natural y).
+			underlay add: imagePicture.
+			invalidate
+		)
+		imageExtentWithin: c <Constraints> ^<Point> = (
+			(* The image's natural size, made smaller in proportion to fit c's maximum width and height. *)
+			
+			| w h s |
+			w:: imageSize x.
+			h:: imageSize y.
+			s:: 1.
+			(c maxWidth isNil not and: [ w > c maxWidth ]) ifTrue: [ s:: c maxWidth / w ].
+			(c maxHeight isNil not and: [ h * s > c maxHeight ]) ifTrue: [
+					s:: c maxHeight / h
+				].
+			^tree Point x: w * s y: h * s
+		)
+		public imageRect ^<Rect> = (
+			(* Where in the box its image is drawn, once it is laid out; nil when it shows none. *)
+			
+			imagePicture isNil ifTrue: [ ^nil ].
+			^imagePicture rect
 		)
 		insert: n at: index <Integer> = (
 			(* Put n among the node's children at index (the later drawn over the earlier). *)
@@ -350,194 +705,64 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			^self
 		)
 		labelExtentIn: m ^<Point> = (
-			(* The extent of the text, if any, with the padding. *)
+			(* The extent of the text, if any. *)
 			
 			| metrics |
 			label isNil ifTrue: [ ^tree Point x: 0 y: 0 ].
 			metrics:: label metricsIn: m.
-			^tree Point x: metrics width + padLeft + padRight
-				y: metrics ascent + metrics descent + padTop + padBottom
+			^tree Point x: metrics width y: metrics ascent + metrics descent
 		)
 		larger: a <Point> and: b <Point> ^<Point> = (
 			^tree Point x: (a x max: b x) y: (a y max: b y)
 		)
+		public layoutAgain = (
+			(* Lay out again, within this box's frame, what changed in it (what was invalidated): settle's pass. *)
+			
+			frameX isNil ifFalse: [ layoutIn: frameX measuring: measurer ]
+		)
 		public layoutIn: r <Rect> measuring: m = (
-			(* Give this box the frame r (in its parent's coordinates) and lay out what it holds: a layout pass, in which each box's preferred extent is measured once. *)
+			(* Give this box the frame r (in its parent's coordinates) and lay out what it holds: a layout pass. *)
 			
 			parent isNil ifTrue: [ dirty:: false ].
-			layoutPass:: layoutPass + 1.
 			layoutDepth:: layoutDepth + 1.
 			placeIn: r measuring: m.
 			layoutDepth:: layoutDepth - 1.
 			layoutDepth = 0 ifTrue: [ runAfterLayout ]
 		)
-		layoutLineIn: inside <Rect> measuring: m = (
-			(* A row or a column: sizes along the main axis from basis or preferred size, grown or shrunk by weight to fill it; then placed by justification, and across by alignment. What does not fit is the content's overflow, which a box that scrolls clips and scrolls. *)
-			
-			| row main cross prefs sizes total free growSum shrinkSum used offset position line |
-			kids isEmpty ifTrue: [ ^settleScrollWithin: (labelExtentIn: m) ].
-			isWrapping ifTrue: [ ^layoutWrappedIn: inside measuring: m ].
-			row:: 'row' = direction.
-			main:: row ifTrue: [ inside width ] ifFalse: [ inside height ].
-			cross:: row ifTrue: [ inside height ] ifFalse: [ inside width ].
-			prefs:: List new.
-			kids do: [:child | prefs add: (child preferredIn: m) ].
-			sizes:: List new.
-			1 to: kids size
-				do: [:i |
-					| child = kids at: i. p = prefs at: i. |
-					sizes add: (child basis isNil ifTrue: [
-								row ifTrue: [ p x ] ifFalse: [ p y ]
-							]
-							ifFalse: [ child basis ])
-				].
-			total:: 0.
-			sizes do: [:s | total:: total + s ].
-			free:: main - total.
-			free > 0 ifTrue: [
-					growSum:: 0.
-					kids do: [:child | growSum:: growSum + child grow ].
-					growSum > 0 ifTrue: [
-							1 to: kids size
-								do: [:i |
-									sizes at: i put: (sizes at: i) + (free * (kids at: i) grow / growSum)
-								]
-						]
-				].
-			free < 0 ifTrue: [
-					shrinkSum:: 0.
-					1 to: kids size
-						do: [:i | shrinkSum:: shrinkSum + ((kids at: i) shrink * (sizes at: i)) ].
-					shrinkSum > 0 ifTrue: [
-							1 to: kids size
-								do: [:i |
-									| s = sizes at: i. |
-									sizes at: i
-										put: (s - (free negated * (kids at: i) shrink * s / shrinkSum) max: 0)
-								]
-						]
-				].
-			used:: 0.
-			sizes do: [:s | used:: used + s ].
-			line:: row ifTrue: [
-					tree Point x: used + padLeft + padRight y: cross + padTop + padBottom
-				]
-				ifFalse: [
-					tree Point x: cross + padLeft + padRight y: used + padTop + padBottom
-				].
-			settleScrollWithin: (larger: line and: (labelExtentIn: m)).
-			offset:: 0.
-			used < main ifTrue: [
-					'center' = justify ifTrue: [ offset:: main - used / 2 ].
-					'end' = justify ifTrue: [ offset:: main - used ]
-				].
-			position:: offset.
-			1 to: kids size
-				do: [:i |
-					| child size crossSize crossPosition align |
-					child:: kids at: i.
-					size:: sizes at: i.
-					crossSize:: crossOf: child pref: (prefs at: i) cross: cross rowLike: row.
-					align:: alignOf: child.
-					crossPosition:: 0.
-					'center' = align ifTrue: [ crossPosition:: cross - crossSize / 2 ].
-					'end' = align ifTrue: [ crossPosition:: cross - crossSize ].
-					child placeIn: (row ifTrue: [
-								tree Rect x: inside x + position
-									y: inside y + crossPosition
-									width: size
-									height: crossSize
-							]
-							ifFalse: [
-								tree Rect x: inside x + crossPosition
-									y: inside y + position
-									width: crossSize
-									height: size
-							])
-						measuring: m.
-					position:: position + size
+		public marginBottom = (
+			^marginBottomX
+		)
+		public marginBottom: v = (
+			v = marginBottomX ifFalse: [
+					marginBottomX:: v.
+					invalidate
 				]
 		)
-		layoutWrappedIn: inside <Rect> measuring: m = (
-			(* A row that wraps: its children, at their basis or preferred widths, in lines as long as fit its width (a line holds at least one child); each line laid out as a row is (grown or shrunk, justified, and aligned across within the line), the lines as tall as their tallest child, one under another, sharing the height left over (CSS's align-content: normal). *)
-			
-			| main prefs widths lines line lineWidth heights total extra widest y |
-			main:: inside width.
-			prefs:: List new.
-			widths:: List new.
-			kids do: [:child |
-					| p = child preferredIn: m. |
-					prefs add: p.
-					widths add: (child basis isNil ifTrue: [ p x ] ifFalse: [ child basis ])
-				].
-			lines:: List new.
-			line:: List new.
-			lineWidth:: 0.
-			1 to: kids size
-				do: [:i |
-					| w = widths at: i. |
-					(line isEmpty not and: [ lineWidth + w > main ]) ifTrue: [
-							lines add: line.
-							line:: List new.
-							lineWidth:: 0
-						].
-					line add: i.
-					lineWidth:: lineWidth + w
-				].
-			lines add: line.
-			heights:: List new.
-			total:: 0.
-			lines do: [:l |
-					| h ::= 0. |
-					l do: [:i | h:: h max: (prefs at: i) y ].
-					heights add: h.
-					total:: total + h
-				].
-			noteWrappedHeight: total.
-			widest:: 0.
-			lines:: lines collect: [:l |
-					| sizes used |
-					sizes:: sizesOf: l widths: widths within: main.
-					used:: 0.
-					sizes do: [:s | used:: used + s ].
-					widest:: widest max: used.
-					{l. sizes. used. }
-				].
-			settleScrollWithin: (larger: (tree Point x: widest + padLeft + padRight
-						y: total + padTop + padBottom)
-					and: (labelExtentIn: m)).
-			extra:: inside height - total.
-			extra > 0 ifTrue: [
-					1 to: heights size
-						do: [:k | heights at: k put: (heights at: k) + (extra / heights size) ]
-				].
-			y:: inside y.
-			1 to: lines size
-				do: [:k |
-					| l = lines at: k. cross = heights at: k. position |
-					position:: inside x.
-					(l at: 3) < main ifTrue: [
-							'center' = justify ifTrue: [
-									position:: position + (main - (l at: 3) / 2)
-								].
-							'end' = justify ifTrue: [ position:: position + main - (l at: 3) ]
-						].
-					1 to: (l at: 1) size
-						do: [:j |
-							| i = (l at: 1) at: j. child = kids at: i. size = (l at: 2) at: j. crossSize align crossPosition |
-							crossSize:: crossOf: child pref: (prefs at: i) cross: cross rowLike: true.
-							align:: alignOf: child.
-							crossPosition:: 0.
-							'center' = align ifTrue: [ crossPosition:: cross - crossSize / 2 ].
-							'end' = align ifTrue: [ crossPosition:: cross - crossSize ].
-							child placeIn: (tree Rect x: position
-									y: y + crossPosition
-									width: size
-									height: crossSize)
-								measuring: m.
-							position:: position + size
-						].
-					y:: y + cross
+		public marginLeft = (
+			^marginLeftX
+		)
+		public marginLeft: v = (
+			v = marginLeftX ifFalse: [
+					marginLeftX:: v.
+					invalidate
+				]
+		)
+		public marginRight = (
+			^marginRightX
+		)
+		public marginRight: v = (
+			v = marginRightX ifFalse: [
+					marginRightX:: v.
+					invalidate
+				]
+		)
+		public marginTop = (
+			^marginTopX
+		)
+		public marginTop: v = (
+			v = marginTopX ifFalse: [
+					marginTopX:: v.
+					invalidate
 				]
 		)
 		public markDirty = (
@@ -545,61 +770,71 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			dirty:: true.
 			whenInvalid isNil ifFalse: [ whenInvalid value ]
 		)
-		measurePreferredIn: m ^<Point> = (
-			| w h |
-			measureHook isNil ifFalse: [ measureHook value: self value: m ].
-			w:: 0.
-			h:: 0.
-			label isNil ifFalse: [
-					| metrics = label metricsIn: m. |
-					w:: metrics width.
-					h:: metrics ascent + metrics descent
-				].
-			kids do: [:child |
-					| p = child preferredIn: m. pw ph |
-					pw:: p x.
-					ph:: p y.
-					('row' = direction and: [ child basis isNil not ]) ifTrue: [
-							pw:: child basis
-						].
-					('column' = direction and: [ child basis isNil not ]) ifTrue: [
-							ph:: child basis
-						].
-					'row' = direction ifTrue: [
-							w:: w + pw.
-							h:: h max: ph
-						]
-						ifFalse: [
-							'column' = direction ifTrue: [
-									w:: w max: pw.
-									h:: h + ph
-								]
-								ifFalse: [
-									w:: w max: pw.
-									h:: h max: ph
-								]
-						]
-				].
-			isWrapping ifTrue: [
-					
-					(* A row that wraps would be as wide as its children side by side, and is as high as its lines were at the width it was last given (one line, until it is given one). *)
-					wrapHeight isNil ifFalse: [ h:: wrapHeight ].
-					wrapMeasured:: h
-				].
-			w:: w + padLeft + padRight.
-			h:: h + padTop + padBottom.
-			fixedW isNil ifFalse: [ w:: fixedW ].
-			fixedH isNil ifFalse: [ h:: fixedH ].
-			^tree Point x: w y: h
+		public maxHeight = (
+			^maxH
 		)
-		noteWrappedHeight: h <Number> = (
-			(* The height of a wrapping row's lines at the width just given: if it is not what the row was measured as, it, and its ancestors, are measured again, and laid out again once the pass is over. *)
+		public maxHeight: v = (
+			v = maxH ifFalse: [
+					maxH:: v.
+					invalidate
+				]
+		)
+		public maxWidth = (
+			^maxW
+		)
+		public maxWidth: v = (
+			v = maxW ifFalse: [
+					maxW:: v.
+					invalidate
+				]
+		)
+		measureWithin: c <Constraints> measuring: m ^<Point> = (
+			| own content |
+			measureHook isNil ifFalse: [ measureHook value: self value: m ].
+			own:: ownConstraintsWithin: c.
+			content:: (arrange: (own deflateWidth: padLeft + padRight
+					height: padTop + padBottom)
+				measuring: m) at: 1.
+			^own constrain: (tree Point x: content x + padLeft + padRight
+					y: content y + padTop + padBottom)
+		)
+		public minHeight = (
+			^minH
+		)
+		public minHeight: v = (
+			v = minH ifFalse: [
+					minH:: v.
+					invalidate
+				]
+		)
+		public minWidth = (
+			^minW
+		)
+		public minWidth: v = (
+			v = minW ifFalse: [
+					minW:: v.
+					invalidate
+				]
+		)
+		public needsLayoutAgain = (
+			(* Lay this box out again at the next pass, though nothing in it changed. *)
 			
-			wrapHeight:: h.
-			(wrapMeasured isNil or: [ wrapMeasured = h ]) ifTrue: [ ^self ].
-			wrapMeasured:: h.
-			invalidate.
-			relayoutAfterPass
+			needsLayout:: true
+		)
+		noteScrolled = (
+			(* This box scrolled: what in it follows scrolling (followsScroll: a lazy list, which shows the rows where it is seen, from its layoutHook) is laid out again at the next pass, and the boxes between it and this one. Nothing else moves within a box that scrolls. *)
+			
+			kids do: [:k | k noteScrollOf: self ]
+		)
+		public noteScrollOf: scroller <Box> = (
+			true == followsScroll ifTrue: [
+					| b ::= self. |
+					[ b isNil or: [ b == scroller ] ] whileFalse: [
+							b needsLayoutAgain.
+							b:: b parent
+						]
+				].
+			kids do: [:k | k noteScrollOf: scroller ]
 		)
 		public overflows ^<Boolean> = (
 			(* Whether what this box holds is larger than its frame (by more than half a point). *)
@@ -617,6 +852,17 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 					node add: overlayGroup
 				].
 			^overlayGroup
+		)
+		ownConstraintsWithin: c <Constraints> ^<Constraints> = (
+			(* c narrowed by this box's own sizes: its minimum and maximum, and its fixed width and height within them (CSS's min-, max-, width and height), all of which give way to c (rule L3). *)
+			
+			| w h |
+			w:: range: c minWidth to: c maxWidth least: minW most: maxW fixed: fixedW.
+			h:: range: c minHeight to: c maxHeight least: minH most: maxH fixed: fixedH.
+			^Constraints minWidth: (w at: 1)
+				maxWidth: (w at: 2)
+				minHeight: (h at: 1)
+				maxHeight: (h at: 2)
 		)
 		public padBottom = (
 			^padBottomX
@@ -654,24 +900,64 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 					invalidate
 				]
 		)
+		placeBackground = (
+			| clip |
+			backgroundGroup isNil ifTrue: [ ^self ].
+			clip:: tree Rect x: 0 y: 0 width: frameX width height: frameX height.
+			backgroundGroup clip = clip ifFalse: [ backgroundGroup clip: clip ]
+		)
+		placeImageIn: inside <Rect> = (
+			| e r |
+			e:: imageExtentWithin: (Constraints minWidth: 0
+					maxWidth: inside width
+					minHeight: 0
+					maxHeight: inside height).
+			r:: tree Rect x: inside x y: inside y width: e x height: e y.
+			imagePicture rect = r ifFalse: [ imagePicture rect: r ]
+		)
 		public placeIn: r <Rect> measuring: m = (
-			(* As layoutIn:measuring:, within the layout pass under way: what a box sends its children. *)
+			(* Take the frame r, which the parent chose (rule L4) at a size it measured this box at, and place what this box holds within it, as it was measured (arrange:measuring:): within the layout pass under way, what a box sends its children. A box that nothing invalidated, given a frame of the size it had, is only moved: what it holds would be placed as it is (rule L1), so a pass lays out only what changed (section 4), unless the pass is a relayout. *)
 			
-			| inside |
+			| inside arrangement rects |
+			(needsLayout not and: [
+					forcing = 0 and: [
+							frameX isNil not and: [
+									frameX width = r width and: [ frameX height = r height ]
+								]
+						]
+				]) ifTrue: [ ^setFrame: r ].
+			needsLayout:: false.
 			measurer:: m.
 			setFrame: r.
 			layoutHook isNil ifFalse: [ layoutHook value: self value: r ].
 			decorate.
+			placeBackground.
 			inside:: tree Rect x: padLeft
 				y: padTop
 				width: (r width - padLeft - padRight max: 0)
 				height: (r height - padTop - padBottom max: 0).
 			label isNil ifFalse: [ placeLabelIn: inside measuring: m ].
-			'stack' = direction ifTrue: [
-					settleScrollWithin: (labelExtentIn: m).
-					^kids do: [:child | child placeIn: inside measuring: m ]
-				].
-			layoutLineIn: inside measuring: m
+			arrangement:: sizer isNil ifTrue: [
+					arrange: (Constraints minWidth: inside width
+							maxWidth: inside width
+							minHeight: inside height
+							maxHeight: inside height)
+						measuring: m
+				]
+				ifFalse: [ {tree Point x: inside width y: inside height. List new. } ].
+			settleScrollWithin: (tree Point x: (arrangement at: 1) x + padLeft + padRight
+					y: (arrangement at: 1) y + padTop + padBottom).
+			imageBitmap isNil ifFalse: [ placeImageIn: inside ].
+			rects:: arrangement at: 2.
+			1 to: kids size
+				do: [:i |
+					| q = rects at: i. |
+					(kids at: i) placeIn: (tree Rect x: inside x + q x
+							y: inside y + q y
+							width: q width
+							height: q height)
+						measuring: m
+				]
 		)
 		placeLabelIn: inside <Rect> measuring: m = (
 			| metrics origin |
@@ -680,19 +966,14 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			label origin = origin ifFalse: [ label origin: origin ]
 		)
 		public preferredExtentIn: m ^<Point> = (
-			(* The extent this box would like: its fixed width and height where it has them, else what its text or its children need, and its padding. *)
+			(* The extent this box would like, with no bound on it: its fixed width and height where it has them, else what its text or its children need, and its padding. *)
 			
-			layoutPass:: layoutPass + 1.
-			^preferredIn: m
+			^sizeWithin: unbounded measuring: m
 		)
 		public preferredIn: m ^<Point> = (
-			(* As preferredExtentIn:, measured once in the layout pass under way: what a box sends its children. *)
+			(* As preferredExtentIn:. *)
 			
-			memoPass = layoutPass ifFalse: [
-					preferredMemo:: measurePreferredIn: m.
-					memoPass:: layoutPass
-				].
-			^preferredMemo
+			^sizeWithin: unbounded measuring: m
 		)
 		public radius = (
 			^radiusX
@@ -705,23 +986,26 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 					frameX isNil ifFalse: [ decorate ]
 				]
 		)
-		public relayout = (
-			(* Lay this box out again within its frame, as last measured. *)
+		range: lo <Number> to: hi <Number> least: least <Number> most: most <Number> fixed: fixed <Number> ^<Array> = (
+			(* {low. high}: lo to hi narrowed by a box's own minimum (least), maximum (most) and fixed size, each nil for none; the minimum wins over the maximum, as in CSS, and lo and hi over both. *)
 			
-			frameX isNil ifFalse: [ layoutIn: frameX measuring: measurer ]
+			| a b newLo newHi |
+			a:: least isNil ifTrue: [ 0 ] ifFalse: [ least ].
+			b:: most isNil ifTrue: [ nil ] ifFalse: [ most max: a ].
+			fixed isNil ifFalse: [
+					a:: clamp: fixed from: a to: b.
+					b:: a
+				].
+			newLo:: clamp: (lo max: a) from: lo to: hi.
+			newHi:: b isNil ifTrue: [ hi ] ifFalse: [ clamp: b from: newLo to: hi ].
+			^{newLo. newHi. }
 		)
-		relayoutAfterPass = (
-			(* Lay out again, once the layout pass under way is over, the whole tree this box is in, once however many of its boxes ask. *)
+		public relayout = (
+			(* Lay this box out again within its frame, and everything in it, whether or not it changed: for the checks (violationsIn:inlines:), which find whether a laid-out tree is settled. *)
 			
-			| top |
-			top:: self.
-			[ top parent isNil ] whileFalse: [ top:: top parent ].
-			(pendingRelayouts includes: top) ifTrue: [ ^self ].
-			pendingRelayouts add: top.
-			afterLayout: [
-					pendingRelayouts remove: top.
-					top relayout
-				]
+			frameX isNil ifTrue: [ ^self ].
+			forcing:: forcing + 1.
+			[ layoutIn: frameX measuring: measurer ] ensure: [ forcing:: forcing - 1 ]
 		)
 		public remove: box <Box> ^<Box> = (
 			invalidate.
@@ -755,7 +1039,7 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			frameX isNil ifFalse: [ decorate ]
 		)
 		public scrollByX: dx <Number> y: dy <Number> ^<Boolean> = (
-			(* Move the scroll offset by dx and dy, kept within the content, and lay out again; answers whether it moved. *)
+			(* Move the scroll offset by dx and dy, kept within the content, and lay out again what follows scrolling (noteScrolled); answers whether it moved. *)
 			
 			| x y |
 			contentExtent isNil ifTrue: [ ^false ].
@@ -764,7 +1048,9 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			(x = scrollX and: [ y = scrollY ]) ifTrue: [ ^false ].
 			offsetX:: x.
 			offsetY:: y.
-			relayout.
+			noteScrolled.
+			needsLayout:: true.
+			layoutAgain.
 			^true
 		)
 		public scrolls = (
@@ -782,6 +1068,7 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 		public scrollX: v = (
 			v = offsetX ifFalse: [
 					offsetX:: v.
+					noteScrolled.
 					invalidate
 				]
 		)
@@ -791,6 +1078,7 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 		public scrollY: v = (
 			v = offsetY ifFalse: [
 					offsetY:: v.
+					noteScrolled.
 					invalidate
 				]
 		)
@@ -820,7 +1108,7 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			rounds:: 0.
 			[ top isDirty and: [ top hasFrame and: [ rounds < 10 ] ] ] whileTrue: [
 					rounds:: rounds + 1.
-					top relayout
+					top layoutAgain
 				]
 		)
 		settleScrollWithin: content <Point> = (
@@ -890,6 +1178,27 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 				].
 			^sizes
 		)
+		public sizeWithin: c <Constraints> measuring: m ^<Point> = (
+			(* The size this box takes when its parent allows it c: within c, whatever it holds (rule L3); measured once for each c until the box is invalidated (L2), and placed at a size it was measured at (placeIn:measuring:). *)
+			
+			| i n s |
+			i:: 1.
+			n:: sizes size.
+			[ i <= n ] whileTrue: [
+					| e = sizes at: i. |
+					((e at: 1) sameAs: c) ifTrue: [ ^e at: 2 ].
+					i:: i + 1
+				].
+			s:: measureWithin: c measuring: m.
+			sizes add: {c. s. }.
+			^s
+		)
+		stretches: k <Box> row: row <Boolean> ^<Boolean> = (
+			(* Whether k fills its row or column across: aligned to stretch, and with no fixed size across (CSS stretches only an auto size). *)
+			
+			'stretch' = (alignOf: k) ifFalse: [ ^false ].
+			^(row ifTrue: [ k fixedHeight ] ifFalse: [ k fixedWidth ]) isNil
+		)
 		public text ^<String> = (
 			^label isNil ifTrue: [ nil ] ifFalse: [ label string ]
 		)
@@ -952,12 +1261,46 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 			^true == wrapsX
 		)
 		public wraps: b <Boolean> = (
-			(* Whether a row runs its children onto further lines when it is narrower than they are; changed, it is measured again. *)
+			(* Whether a row runs its children onto further lines when it is narrower than they are. *)
 			
 			b = wraps ifTrue: [ ^self ].
 			wrapsX:: b.
-			wrapHeight:: nil.
 			invalidate
+		)
+	) : ()
+	public class Constraints minWidth: a <Number> maxWidth: b <Number> minHeight: c <Number> maxHeight: d <Number> = (
+		(* What a box's parent allows it (SCENE_LAYOUT_DESIGN_2026-12-17.md, 3.1): a width from minWidth to maxWidth and a height from minHeight to maxHeight; a nil maximum is no bound. A box's size is within the constraints it is given, whatever it holds (rule L3). *)
+		
+		|
+			public minWidth <Number> = a.
+			public maxWidth <Number> = b.
+			public minHeight <Number> = c.
+			public maxHeight <Number> = d.
+		|
+	) (
+		public constrain: p <Point> ^<Point> = (
+			(* p, made to fit these constraints. *)
+			
+			^tree Point x: (clamp: p x from: minWidth to: maxWidth)
+				y: (clamp: p y from: minHeight to: maxHeight)
+		)
+		public deflateWidth: dw <Number> height: dh <Number> ^<Constraints> = (
+			(* These constraints less dw across and dh down (a padding's, a margin's), none below 0. *)
+			
+			^Constraints minWidth: (minWidth - dw max: 0)
+				maxWidth: (less: maxWidth by: dw)
+				minHeight: (minHeight - dh max: 0)
+				maxHeight: (less: maxHeight by: dh)
+		)
+		public printString = (
+			^'Constraints(' , minWidth printString , '-' , maxWidth printString , ' x ' , minHeight printString , '-' , maxHeight printString , ')'
+		)
+		public sameAs: other <Constraints> ^<Boolean> = (
+			^minWidth = other minWidth and: [
+					maxWidth = other maxWidth and: [
+							minHeight = other minHeight and: [ maxHeight = other maxHeight ]
+						]
+				]
 		)
 	) : ()
 	public afterLayout: action <[]> = (
@@ -965,6 +1308,14 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 		
 		afterLayoutActions add: action.
 		layoutDepth = 0 ifTrue: [ runAfterLayout ]
+	)
+	clamp: v <Number> from: lo <Number> to: hi <Number> ^<Number> = (
+		(* v, at least lo and at most hi (no bound when hi is nil); hi when lo is above it. *)
+		
+		| x |
+		x:: v max: lo.
+		hi isNil ifFalse: [ x:: x min: hi ].
+		^x
 	)
 	collectBoxesUnder: b <Box> path: path <String> into: out <List> = (
 		out add: {b. path. }.
@@ -984,6 +1335,11 @@ Two hooks let what a box shows depend on where it is (a lazy sequence's rows): m
 		| r = b frame. |
 		r isNil ifTrue: [ ^nil ].
 		^{r x. r y. r width. r height. }
+	)
+	less: v <Number> by: d <Number> ^<Number> = (
+		(* v less d, not below 0; nil (no bound) when v is nil. *)
+		
+		^v isNil ifTrue: [ nil ] ifFalse: [ v - d max: 0 ]
 	)
 	runAfterLayout = (
 		| rounds |

@@ -474,7 +474,7 @@ width, is the height it should be (the scenario's click points moved with
 it). Timings as after step 3: clicks 82 to 119 ms, ten wheel events 27 to
 37 ms, a forced relayout 48 to 68 ms.
 
-**Step 5, done (2026-12-17, uncommitted).** In SceneLayout, a lazy list
+**Step 5, done (2026-12-17, committed as `aac74cf8`).** In SceneLayout, a lazy list
 (`Box viewport:rows:`, 3.5): n rows along the box's direction, a
 provider block that answers the boxes of rows first to last, and the
 rows it starts with (`showRows:from:to:`). Measuring it lays out the rows
@@ -498,6 +498,49 @@ back), the native editing probes on all three VMs, the Emmanuel suites
 and the typechecker baseline pass; the scenarios of step 1 find no
 violation. A wheel of one row in the 10000-row column, laid out and
 drawn, takes about 5 ms; the manual's timings are as after step 4.
+
+**Step 6, done (2026-12-17, uncommitted).** SceneLayout's public
+protocol has no hooks: `measureHook` and `layoutHook` are gone,
+`afterLayout:` is internal, `visibleSpanFor:` and `followsScroll` are
+private, and `keepOwnChildren:` is gone (with one parent per box,
+`children:` already takes a box from wherever it was). What remains for
+those who must know when a box was laid out is an observer,
+`whenLaidOut:` (CSS's ResizeObserver): told the frame once the pass is
+over, it takes no part in the layout. The document editor's surface uses
+it to draw its caret and selection, and the text field's lines to draw
+their text at their width. In `HopscotchForScenes`, `relayoutAll`,
+`relayoutWindow` and the module's `relayoutAfterPass:` are gone (the
+setters they followed already invalidate), as are the `relayout`s after
+a scroll in `AmpleforthScene` and `EmmanuelScenePresenters` (a scroll
+invalidates; `relayout` is now only the checks' full pass). 6.3's grep
+(no `measureHook`, `layoutHook`, `relayout`, `afterLayout:`,
+`preferredIn:`, `preferredExtentIn:`, `placeIn:`, `keepOwnChildren`,
+`visibleSpanFor:` or `layoutWidth:` outside comments) finds nothing. The
+`fixedWidth:`/`fixedHeight:` left are declared sizes (a 14-point
+checkbox, a divider line, a 160-point text field, `setWidth:height:`),
+none a measurement; the one `layoutIn:` is the window giving its root
+box the window's size.
+
+Where the plan was not followed to the letter, on purpose:
+`TextEditorView` stays a sizer box over the TextBlock its editor owns
+and draws, rather than a text flow (3.2's Custom kind; it is measured at
+its width, as a flow is). `frame` is still read in `HopscotchForScenes`
+(a caret kept in view, a menu placed under its button), and
+`laidOutParagraph` is still how the editor reaches a text's geometry:
+both are now queries that settle the tree first, which is what 3.6 asks
+of them; renaming them to 3.6's names is cosmetic.
+
+Checked: the Hopscotch probes (headless and in windows), the native
+editing probes on all three VMs, the Emmanuel suites and the typechecker
+baseline pass; the scenarios of step 1 find no violation in any check.
+Timings are as after step 5.
+
+Left open after the six steps: `page: '400px'` is still ignored natively
+(it is now `maxWidth: 400` on the document's box, in
+`EmmanuelScenePresenters pageMaxWidth:` and `AmpleforthEditor`); a forced
+relayout of the manual takes about 50 ms (step 2's took 7), which only
+the checks pay; baselines (L6) are reported but nothing aligns by them
+yet; 6.3's randomized corpus driver is three fixed scenarios so far.
 
 Steps 2 and 3 can be one change if the checks of step 1 show it is easier
 that way; step 4 depends on 3, step 5 on 2.

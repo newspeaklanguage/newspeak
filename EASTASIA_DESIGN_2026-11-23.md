@@ -2470,6 +2470,28 @@ activation or loop turn).
     conditionals and takes over twice the time, spread evenly, a fifth
     of it loads from the stack: what a closure not made holds is passed
     from block to block beside the locals it was copied from.
+    That is not the cause (measured 2026-12-16, probes, CD, medians of
+    five or six; with conditionals +43%). 70% of the values held are
+    equal to another parameter of their block on every way in; passing
+    one of each gives 2%. Of the method's 611 blocks (211 with
+    conditionals) 280 are bodies compiled on their own, for closures
+    that are never made, and what is inlined in them; leaving them out
+    gives 1%, within the noise. Those two, the serial numbers, the clock
+    and the look on return, all taken out together: 9%. The Floats that
+    closures hold are allocated, 7 a call, and checked and loaded at
+    each use; the version with conditionals made to do the same loses
+    1%. The rest is not explained.
+  - **A fault, found after the merge and fixed.** `thread` took away edges
+    that `known` needs: the interpreter can stop at any instruction when
+    its countdown polls, and go on in compiled code at the branch, having
+    come the way that was taken away. A local that held a closure not
+    made on one way and something else on the other was then taken to
+    hold the closure, and what it holds loaded from whatever was there.
+    No check ran into it; a graph built by hand shows it. `thread` now
+    keeps each such way between blocks of the method compiled
+    (`Graph::passed`), and `flows` has them. An inlined method's need not
+    be kept: the interpreter comes back from it after the send, which
+    `flows` had. A unit test fails without this. No benchmark is slower.
   - **Checked.** The benchmarks' answers and their clock (373,512,929)
     the same interpreted and compiled. No suite leaves an inlined method
     for the interpreter after its first closure: a build that forgets

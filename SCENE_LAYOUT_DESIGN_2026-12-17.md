@@ -440,7 +440,7 @@ fixed on the way: sizers called again at placement (a re-rendered rich
 text laid itself out twice more each time, 375 ms a relayout). A forced
 relayout now runs only for the checks.
 
-**Step 4, done (2026-12-17, uncommitted).** In SceneLayout, a text flow
+**Step 4, done (2026-12-17, committed as `10f744b8`).** In SceneLayout, a text flow
 (`Box flow:inlines:widest:`): it holds a TextLayout paragraph, and its
 inline objects are boxes, its children (so the tree invariant, settling,
 invalidation and the checks cover them). Laying it out to a width
@@ -473,6 +473,31 @@ E_mmanual" moved up 13 points: that editor, now measured at its line's
 width, is the height it should be (the scenario's click points moved with
 it). Timings as after step 3: clicks 82 to 119 ms, ten wheel events 27 to
 37 ms, a forced relayout 48 to 68 ms.
+
+**Step 5, done (2026-12-17, uncommitted).** In SceneLayout, a lazy list
+(`Box viewport:rows:`, 3.5): n rows along the box's direction, a
+provider block that answers the boxes of rows first to last, and the
+rows it starts with (`showRows:from:to:`). Measuring it lays out the rows
+it holds, each at its own length and stretched across, after as much
+room as the rows before them take at the row extent and before as much
+as the rows after them take, so it is as long as all its rows; the row
+extent is the first made row's, measured at the list's width (or
+declared, `viewportRowExtent:`). Placing it decides where it is seen
+(`visibleSpanFor:`, from its ancestors' frames, clips and scroll
+offsets), works out the rows to hold (SequencePlanning's arithmetic,
+with `viewportOverscan` before and after), and asks the provider when
+they change. It follows scrolling by itself. In `HopscotchForScenes`,
+`LazySequenceComposer` is the provider: it keeps, makes, pins and
+retires row fragments as before (`rowBoxesFrom:to:`); its spacer boxes,
+its measure and layout hooks, `visibleSpanFor:` calls and its copy of
+SequencePlanning are gone.
+
+Checked: the Hopscotch probes (the lazy column of 10000 rows headless and
+in a window, scrolled to row 100 and 3810, its pinned rows kept and taken
+back), the native editing probes on all three VMs, the Emmanuel suites
+and the typechecker baseline pass; the scenarios of step 1 find no
+violation. A wheel of one row in the 10000-row column, laid out and
+drawn, takes about 5 ms; the manual's timings are as after step 4.
 
 Steps 2 and 3 can be one change if the checks of step 1 show it is easier
 that way; step 4 depends on 3, step 5 on 2.

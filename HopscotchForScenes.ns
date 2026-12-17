@@ -42,7 +42,6 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 	lazy private menuTarget = makeMenuTarget.
 	lazy public pasteboard ::= host isNil ifTrue: [ nil ]
 		ifFalse: [ (global at: 'NSPasteboard') generalPasteboard ].
-	lazy private sequencePlanning = SequencePlanning new.
 	lazy private synchronizedInboxHandlers <Map[String, [:String | Object]]> = Map new.
 	lazy private synchronizedInboxSeen <Map[String, Map[String, Boolean]]> = (* topic -> the ids already delivered; see synchronizedInbox:post:payload: *) Map new.
 	public class AIChatSetupPresenter onSubject: s = NotYetNativePresenter onSubject: s (
@@ -2248,7 +2247,7 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 	class LazySequenceComposer count: c <Integer> elementAt: eb <[:Integer | Fragment]> = Composer new (
 		(* A sequence that realizes only the elements near the viewport (HopscotchForHTML5's, over SceneLayout).
 
-It is handed a COUNT and a BLOCK, and calls the block only for the indices it shows. Its box holds a leading spacer, the realized rows, and a trailing spacer; the spacers stand in for the unrealized rows, so whatever scrolls it scrolls as though everything were present. Where HopscotchForHTML5 waited for an IntersectionObserver, this one is told by its box: when the box is measured (measureHook) it measures a row height, from the first realized row whose box has one, and sizes the spacers; when the box is laid out (layoutHook: on every layout, and so on every scroll of a box that shows it) it asks where it is seen (Box visibleSpanFor:) and moves the realized window there, by SequencePlanning's arithmetic, before its rows are placed. Rows are assumed of one height, as in HopscotchForHTML5.
+It is handed a COUNT and a BLOCK, and calls the block only for the indices it shows. Its box is SceneLayout's lazy list (Box viewport:rows:), which decides, as it is laid out, which rows it is seen at (with overscan, by SequencePlanning's arithmetic), stands in for the others, and asks this composer for the rows it should hold when they change (rowBoxesFrom:to:). Rows are assumed of one length, the first realized row's, as in HopscotchForHTML5, unless one is declared (assumeRowHeight:).
 
 DEREALIZATION AND STATE. A row leaving the window is discarded only if it answers false to #hasPendingChanges and true to #mayDerealize. A row that objects is PINNED: its fragment and its box are kept, out of the box, and taken back when it returns. Leaving the window is not a disposal (no noticeDisposal), as in HopscotchForHTML5. *)
 		
@@ -2258,22 +2257,18 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			public rows <List[Fragment]> ::= List new.
 			public pinnedIndices <List[Integer]> ::= List new.
 			public pinnedFragments <List[Fragment]> ::= List new.
-			public rowHeight <Number> ::= 0.
-			public measured <Boolean> ::= false.
+			declaredRowHeight <Number> ::= 0.
 			public firstShown <Integer> ::= 1.
 			public lastShown <Integer> ::= 0.
-			public overscanPixels <Integer> ::= 400.
 			bootstrapCount <Integer> ::= 30.
-			public leadingSpacer
-			public trailingSpacer
 		|
 	) (
 		public assumeRowHeight: height <Number> = (
 			(* Declare the row height instead of measuring it, for rows that cannot be measured on sight. *)
 			
 			height > 0 ifTrue: [
-					rowHeight:: height.
-					measured:: true
+					declaredRowHeight:: height.
+					hasVisual ifTrue: [ visual viewportRowExtent: height ]
 				]
 		)
 		public childrenDo: aBlock = (
@@ -2286,28 +2281,17 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			| box |
 			box:: layout Box new.
 			box direction: direction.
-			leadingSpacer:: layout Box new.
-			trailingSpacer:: layout Box new.
-			box add: leadingSpacer.
-			box add: trailingSpacer.
-			showWindowFrom: 1 to: initialLast in: box.
-			hook: box.
+			declaredRowHeight > 0 ifTrue: [ box viewportRowExtent: declaredRowHeight ].
+			box viewport: count rows: [:first :last | rowBoxesFrom: first to: last ].
+			moveWindowFrom: 1 to: initialLast.
+			box showRows: rowBoxes from: firstShown to: lastShown.
 			^box
+		)
+		public declaredRowHeightForSuccessor ^<Number> = (
+			^declaredRowHeight
 		)
 		direction ^<String> = (
 			subclassResponsibility
-		)
-		hook: box = (
-			(* Measuring the box measures a row; laying it out moves the window to where it is seen. *)
-			
-			box measureHook: [:b :m |
-					measured ifFalse: [
-							measureRowHeightIn: m.
-							updateSpacers
-						]
-				].
-			box layoutHook: [:b :r | refreshWindowIn: b frame: r ].
-			box followsScroll: true
 		)
 		initialLast ^<Integer> = (
 			count < bootstrapCount ifTrue: [ ^count ].
@@ -2319,43 +2303,13 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		isMyKind: f <Fragment> ^<Boolean> = (
 			^f isKindOfLazySequenceComposer
 		)
-		measureRowHeightIn: m = (
-			(* Take the height from the first realized row that has one, not from row 1: a row can have none yet. *)
-			
-			| height |
-			height:: 0.
-			rows do: [:each |
-					height = 0 ifTrue: [ height:: (each visual preferredExtentIn: m) y ]
-				].
-			assumeRowHeight: height
+		public measured ^<Boolean> = (
+			^rowHeight > 0
 		)
-		refreshWindowIn: box frame: r = (
-			(* Move the window to where the box is seen. Geometry may be fractional (a split shares a height in halves), and the kernel's Fraction has no //: SequencePlanning is given Floats. *)
+		moveWindowFrom: newFirst <Integer> to: newLast <Integer> = (
+			(* Move the realized window. Rows that stay keep their fragments and boxes; only rows entering are made (or taken back from the pinned), only rows leaving are retired. *)
 			
-			| span offset bounds |
-			measured ifFalse: [ measureRowHeightIn: box measurer ].
-			measured ifFalse: [ ^self ].
-			span:: box visibleSpanFor: r.
-			offset:: span x max: 0.
-			bounds:: sequencePlanning windowFor: offset asFloat
-				viewport: span y asFloat
-				rowHeight: rowHeight asFloat
-				count: count
-				overscan: overscanPixels.
-			showWindowFrom: (bounds at: 1) to: (bounds at: 2) in: box
-		)
-		retire: fragment <Fragment> at: index <Integer> = (
-			(* A row leaving the window. If it holds state that cannot be reconstructed, keep it, with its box, rather than discarding it. Deliberately no noticeDisposal: leaving the window is scrolling, not a change of the model. *)
-			
-			(fragment hasPendingChanges or: [ fragment mayDerealize not ]) ifTrue: [
-					pinnedIndices add: index.
-					pinnedFragments add: fragment
-				]
-		)
-		showWindowFrom: newFirst <Integer> to: newLast <Integer> in: box = (
-			(* Move the realized window. Rows that stay keep their boxes; only rows entering are made (or taken back from the pinned), only rows leaving are retired; the box then holds the spacers and the rows, in order. *)
-			
-			| newRows boxes |
+			| newRows |
 			(newFirst = firstShown and: [ newLast = lastShown ]) ifTrue: [ ^self ].
 			newRows:: List new.
 			newFirst to: newLast
@@ -2381,13 +2335,30 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 				].
 			rows:: newRows.
 			firstShown:: newFirst.
-			lastShown:: newLast.
-			boxes:: List new.
-			boxes add: leadingSpacer.
-			rows do: [:row | boxes add: row visual ].
-			boxes add: trailingSpacer.
-			box children: boxes.
-			updateSpacers
+			lastShown:: newLast
+		)
+		retire: fragment <Fragment> at: index <Integer> = (
+			(* A row leaving the window. If it holds state that cannot be reconstructed, keep it, with its box, rather than discarding it. Deliberately no noticeDisposal: leaving the window is scrolling, not a change of the model. *)
+			
+			(fragment hasPendingChanges or: [ fragment mayDerealize not ]) ifTrue: [
+					pinnedIndices add: index.
+					pinnedFragments add: fragment
+				]
+		)
+		rowBoxes ^<List[Box]> = (
+			^rows collect: [:row | row visual ]
+		)
+		rowBoxesFrom: first <Integer> to: last <Integer> ^<List[Box]> = (
+			(* What the box asks when the rows it is seen at change: the boxes of rows first to last. *)
+			
+			moveWindowFrom: first to: last.
+			^rowBoxes
+		)
+		public rowHeight ^<Number> = (
+			(* The length of a row, as the box measured it or as declared; 0 before it is known. *)
+			
+			hasVisual ifTrue: [ ^visual viewportRowExtent ].
+			^declaredRowHeight
 		)
 		takePinnedAt: index <Integer> ^<Fragment> = (
 			(* Answer and un-pin the fragment pinned at index, or nil. *)
@@ -2407,24 +2378,13 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			pinnedFragments:: keptFragments.
 			^found
 		)
-		updateSpacers = (
-			| after |
-			leadingSpacer fixedHeight: firstShown - 1 * rowHeight.
-			after:: count - lastShown * rowHeight.
-			after < 0 ifTrue: [ after:: 0 ].
-			trailingSpacer fixedHeight: after
-		)
 		updateVisualsFromSameKind: oldFragment <LazySequenceComposer> = (
-			(* Adopt the old box, its spacers and its window, then make the rows of that window from OUR element block, each reconciled with its predecessor. Pinned fragments are adopted as they stand. The box's hooks are this composer's from now on. *)
+			(* Adopt the old box and its window, then make the rows of that window from OUR element block, each reconciled with its predecessor. Pinned fragments are adopted as they stand. The box asks this composer for its rows from now on. *)
 			
-			| box oldRows boxes last |
+			| box oldRows last |
 			box:: oldFragment visual.
 			oldRows:: oldFragment rows.
-			leadingSpacer:: oldFragment leadingSpacer.
-			trailingSpacer:: oldFragment trailingSpacer.
-			rowHeight:: oldFragment rowHeight.
-			measured:: oldFragment measured.
-			overscanPixels:: oldFragment overscanPixels.
+			declaredRowHeight:: oldFragment declaredRowHeightForSuccessor.
 			pinnedIndices:: oldFragment pinnedIndices.
 			pinnedFragments:: oldFragment pinnedFragments.
 			pinnedFragments do: [:each | each parent: self ].
@@ -2443,13 +2403,8 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 				].
 			lastShown + 1 to: oldFragment lastShown
 				do: [:i <Integer> | (oldRows at: i - firstShown + 1) noticeDisposal ].
-			boxes:: List new.
-			boxes add: leadingSpacer.
-			rows do: [:row | boxes add: row visual ].
-			boxes add: trailingSpacer.
-			box children: boxes.
-			updateSpacers.
-			hook: box.
+			box viewport: count rows: [:first :l | rowBoxesFrom: first to: l ].
+			box showRows: rowBoxes from: firstShown to: lastShown.
 			^box
 		)
 	) : ()
@@ -3258,7 +3213,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		)
 	) : ()
 	class SequenceComposer definitions: fs <List[Fragment]> = Composer new (
-		(* Its definitions in a row or a column: SceneLayout's, where HopscotchForHTML5's was a flex container. Each child's expansibility, compressibility and size are its box's grow, shrink and basis. Step 1 reconciles positionally; keyed reconciliation (SequencePlanning) is step 2. *)
+		(* Its definitions in a row or a column: SceneLayout's, where HopscotchForHTML5's was a flex container. Each child's expansibility, compressibility and size are its box's grow, shrink and basis. Reconciled by key where definitions have keys. *)
 		
 		|
 			public definitions <List[Fragment]> = fs.
@@ -3332,7 +3287,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			justifyContent:: 'start'
 		)
 		reconcileKeyed: oldFragment <SequenceComposer> = (
-			(* By key (HopscotchForHTML5's keyed reconciliation): a definition whose key an old one had is reconciled with it (updateVisualsFrom:, which keeps the old box if they are of a kind and disposes of the old one if not), keeping its box wherever it moves; a new one gets a new box; an old one no longer there is disposed of. The box then holds them in the new order (reordering boxes is cheap, so SequencePlanning's least moves are not needed). *)
+			(* By key (HopscotchForHTML5's keyed reconciliation): a definition whose key an old one had is reconciled with it (updateVisualsFrom:, which keeps the old box if they are of a kind and disposes of the old one if not), keeping its box wherever it moves; a new one gets a new box; an old one no longer there is disposed of. The box then holds them in the new order (reordering boxes is cheap, so HopscotchForHTML5's SequencePlanning's least moves are not needed). *)
 			
 			| box byKey boxes |
 			box:: oldFragment visual.
@@ -3380,26 +3335,6 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 					box remove: old visual
 				].
 			^box keepOwnChildren: (definitions collect: [:d | d visual ])
-		)
-	) : ()
-	public class SequencePlanning new = (
-		(* The decisions behind the sequence composers, separated from the composers that act on them (HopscotchForHTML5's; only what a step has needed is copied: the lazy window's arithmetic). Stateless; composers reach a shared instance through the module's #sequencePlanning slot. *)
-		
-	) (
-		public windowFor: offset <Integer> viewport: viewportHeight <Integer> rowHeight: height <Integer> count: n <Integer> overscan: overscan <Integer> ^<{Integer. Integer}> = (
-			(* Answer the inclusive index range a lazy sequence should realize, given how far the sequence's top has scrolled above the viewport. An empty range is {1. 0}, which is also the answer before a row height has been measured. *)
-			
-			| top bottom first last |
-			n = 0 ifTrue: [ ^{1. 0. } ].
-			height <= 0 ifTrue: [ ^{1. 0. } ].
-			top:: offset - overscan.
-			bottom:: offset + viewportHeight + overscan.
-			first:: top // height + 1.
-			last:: bottom // height + 1.
-			first < 1 ifTrue: [ first:: 1 ].
-			last > n ifTrue: [ last:: n ].
-			last < first ifTrue: [ ^{1. 0. } ].
-			^{first. last. }
 		)
 	) : ()
 	class SplitFragment orientation: o <Symbol> first: a <Fragment> second: b <Fragment> = Fragment new (

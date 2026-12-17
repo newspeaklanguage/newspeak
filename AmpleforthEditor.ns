@@ -27,8 +27,10 @@ The presenters mark their rendering with each block's path (data-steps)
 and each child's index (data-item); the editor maps the browser's selection
 to points through them, and points back to the selection. Typing, deleting,
 Enter, Shift-Enter (a newline), the styles (Cmd-B, Cmd-I, Cmd-U, Cmd-Shift-X,
-Cmd-comma, Cmd-period), and pasting
-plain text are edits; anything else is ignored. Cmd-Shift-click follows a
+Cmd-comma, Cmd-period), cut and paste
+are edits: a copy puts the selection's markup on the clipboard, beside its HTML and
+text, and a paste puts such markup back with its styles, or makes another
+application's HTML markup (htmlConverter), or else types the text; anything else is ignored. Cmd-Shift-click follows a
 link; Cmd-click alone is the sync with the raw view (issue #114), which the
 editor offers (showSourceOffset:, sourceOffsetAtX:y:, and the like) to the
 presenter that shows both views. The editor keeps its key and input
@@ -89,6 +91,9 @@ syncs the two. *)
 what took it: a menu's item, when clicked, moves the browser's selection into
 the menu, so that the selection is no longer here when its action runs. *)
 			savedRange
+			
+			(* What makes HTML from the clipboard (another application's copy) markup to paste: a block from an HTML string to an Emmanuel source string, or nil to paste such a copy as plain text. Ampleforth gives it, from its HTML converter. *)
+			public htmlConverter
 		|
 	) (
 		public addMedia: file named: name = (
@@ -176,12 +181,34 @@ shown again; a string the edit cannot replace is shown as it was. *)
 						].
 					nil
 				].
-			{'keyup'. 'keypress'. 'input'. 'paste'. 'cut'. } do: [:type |
+			{'keyup'. 'keypress'. 'input'. } do: [:type |
 					root addEventListener: type
 						action: [:event |
 							event stopPropagation.
 							nil
 						]
+				].
+			{'copy'. 'cut'. } do: [:type |
+					root addEventListener: type
+						action: [:event |
+							event stopPropagation.
+							(isOwn: event) ifTrue: [
+									[ handleCopy: event cutting: type = 'cut' ] on: Error
+										do: [:e |
+											console log: 'Emmanuel editor: ' , e messageText printString
+										]
+								].
+							nil
+						]
+				].
+			root addEventListener: 'paste'
+				action: [:event |
+					event stopPropagation.
+					(isOwn: event) ifTrue: [
+							[ handlePaste: event ] on: Error
+								do: [:e | console log: 'Emmanuel editor: ' , e messageText printString ]
+						].
+					nil
 				].
 			root appendChild: styleSheet.
 			problemBox:: domDocument createElement: 'div'.
@@ -384,6 +411,32 @@ view, which the presenter does; it does not follow the link. *)
 				].
 			window open: href with: '_blank'
 		)
+		handleCopy: event cutting: cutting <Boolean> = (
+			(* A copy, or a cut (cutting), of a selection in the view's own text puts on the clipboard its markup (Session markupFrom:to:, which a paste here or in another document's view puts back with its styles), its HTML (the view's rendering, for other applications) and its text; a cut then deletes it, as Delete does. A selection the session has no markup for is copied by the browser. *)
+			
+			| range = selectionRange. a b m data |
+			(range isNil or: [ range at: #collapsed ]) ifTrue: [ ^self ].
+			((owns: (range at: #startContainer)) and: [ owns: (range at: #endContainer) ]) ifFalse: [
+					^self
+				].
+			a:: caretFor: (pointAt: (range at: #startContainer)
+					offset: (range at: #startOffset)).
+			b:: edits exact: (pointAt: (range at: #endContainer)
+					offset: (range at: #endOffset)).
+			m:: session markupFrom: a to: b.
+			m isNil ifTrue: [ ^self ].
+			event preventDefault.
+			data:: event at: #clipboardData.
+			data setData: 'text/plain' with: range toString withoutNbsp.
+			data setData: 'text/html' with: (htmlOf: range).
+			data setData: markupType with: m.
+			cutting ifTrue: [
+					edit: [:x :y :collapsed |
+							keyEdit: (edits Key kind: #delete chars: nil style: nil) from: x to: y
+						]
+						range: range
+				]
+		)
 		handleDrop: event = (
 			(* Files of images, videos, and audio dropped on the view's own text
 are added to the document's media, and each becomes an amplet that shows it
@@ -434,6 +487,50 @@ Cmd-comma subscript and Cmd-period superscript. *)
 			restyle: [:a :b :collapsed |
 					keyEdit: (edits Key kind: #style chars: nil style: style) from: a to: b
 				]
+		)
+		handlePaste: event = (
+			(* A paste into the view's own text, in place of the selection: the markup a copy here put on the clipboard, with its styles (Session pasteEditOf:from:to:); else another application's HTML, made markup by htmlConverter; else the clipboard's text, typed. Markup the edit refuses (it would leave the source uninterpretable) is pasted as the next of these. *)
+			
+			| data = event at: #clipboardData. range = selectionRange. m html plain |
+			range isNil ifTrue: [ ^self ].
+			event preventDefault.
+			m:: data getData: markupType.
+			(m isEmpty not and: [ paste: m range: range ]) ifTrue: [ ^self ].
+			html:: data getData: 'text/html'.
+			(html isEmpty not and: [ htmlConverter isNil not ]) ifTrue: [
+					m:: [ htmlConverter value: html ] on: Error do: [:e | nil ].
+					(m isNil not and: [ paste: m range: range ]) ifTrue: [ ^self ]
+				].
+			plain:: data getData: 'text/plain'.
+			plain isEmpty ifTrue: [ ^self ].
+			edit: [:a :b :collapsed |
+					keyEdit: (edits Key kind: #type
+							chars: (emmanuel codePointsOf: plain)
+							style: nil)
+						from: a
+						to: b
+				]
+				range: range
+		)
+		htmlOf: range = (
+			(* The HTML of what a range of the view shows, without the attributes the view marks its elements with for itself (data-steps, data-item, data-fragment and the like, and empty titles). *)
+			
+			| div = domDocument createElement: 'div'. all |
+			div appendChild: range cloneContents.
+			all:: div querySelectorAll: '*'.
+			0 to: (all at: #length) - 1
+				do: [:i |
+					| e = all item: i. names = List new. attrs = e at: #attributes. |
+					0 to: (attrs at: #length) - 1
+						do: [:j |
+							| a = attrs item: j. n = a at: #name. |
+							((n copyFrom: 1 to: (5 min: n size)) = 'data-' or: [
+									n = 'title' and: [ (a at: #value) isEmpty ]
+								]) ifTrue: [ names add: n ]
+						].
+					names do: [:n | e removeAttribute: n ]
+				].
+			^div at: #innerHTML
 		)
 		indexOf: node in: parent = (
 			(* The index of a child node. The DOM decides identity: two aliens of
@@ -634,6 +731,11 @@ them. *)
 		markup = (
 			^edits Markup document: 'doc' literal: nil
 		)
+		markupType = (
+			(* The clipboard type of a copy's markup. *)
+			
+			^'application/x-emmanuel'
+		)
 		public nextAmpletLabel = (
 			(* The label of an amplet this editor makes (Session nextAmpletLabel). *)
 			
@@ -683,6 +785,14 @@ selection, and blocks are its own). *)
 				ifFalse: [ node at: #parentElement ].
 			e isNil ifTrue: [ ^false ].
 			^isOwnElement: e
+		)
+		paste: m range: range = (
+			(* Paste the markup m in place of a range of the view (handlePaste:): whether it was. *)
+			
+			^[
+				(edit: [:a :b :collapsed | session pasteEditOf: m from: a to: b ]
+					range: range) == true
+			] on: Error do: [:e | false ]
 		)
 		place: pt = (
 			(* Put the browser's caret at a point. *)

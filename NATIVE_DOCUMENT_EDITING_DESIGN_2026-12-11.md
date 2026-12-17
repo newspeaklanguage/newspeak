@@ -733,3 +733,51 @@ drawing and events.
   `adopt:`, `refresh`). Each host's refresh adoption is two calls into it.
 - **Not shared:** the page presenters' bodies. They are on different Presenter
   hierarchies, and the remaining per-responder code is the glue above.
+
+### Loose ends (2026-12-16, uncommitted)
+
+- **Links** were already done in step 6's first part: a plain click puts the
+  caret in a link's text; Command-Shift-click follows it.
+- **A style keeps the selection.** LiveEditor `restyle:` (for `#style` and
+  `#unstyle` keys over a selection): a style changes no character, so after
+  the edit the anchor is put back as many places (`selectionSteps`) before
+  the caret the edit answers, or after it, whichever selects the same text.
+  The web editor still collapses the selection; the edit layer answers only a
+  caret, so each host does this itself.
+- **Transpose.** Control-T (`transpose:`) exchanges the characters before and
+  after the caret (at a paragraph's end, the two before it), by typing them
+  exchanged over the two; undo takes it back. Nothing at a paragraph's start
+  or with a selection.
+- **An empty block has a place.** A block or field with no children showed
+  nothing, so the caret had nowhere to go: after Return at a paragraph's end,
+  what was typed went into the old paragraph. In an editor's view (AmpletRunner
+  `editing`, set by LiveEditor), an empty block or field now shows an empty
+  paragraph whose one piece stands for its gap (Gatherer `addGapAt:item:look:`),
+  as the browser's editor keeps a height for an empty block. A read-only view
+  shows nothing there, as before.
+- **A deck's Next works natively.** It never did: two bugs, both needed.
+  - The native AmpletRunner's slot `refresh` (the block that shows the view
+    again) hid the shared runner's `refresh` method, so LiveEditor
+    `refreshed` and ViewerPresenter got the slot's value instead of running
+    the amplets again. The slot is now `refreshAction`.
+  - `viewOf:` began a rendering of the amplets runner but never ended it, so
+    the runner's cache stayed empty: a refresh had nothing to run again, and
+    every rendering (every key) ran every amplet afresh. It now makes the
+    view's visual and ends the rendering (`endRender`), as the web editor
+    does, so amplets keep their results between renderings.
+  - The test hook was not at fault: its press lands on an inline button (the
+    instrumented run showed the button handling both the press and the
+    release).
+- **Probes:**
+  - Commands: the styled text stays selected after a text colour; and after
+    a background colour is taken away.
+  - Typing: Control-T exchanges two characters and undo takes it back; Return
+    at a paragraph's end makes an empty paragraph where typing goes (this
+    failed before the fix: the E went into the old paragraph).
+  - Window probe: `corpus DIR OUT press LABEL` presses a button in each
+    document and says whether the text shown changed.
+  - The probe scripts in the scratchpad package with Eurasia's packager
+    (`eurasia/scripts/packager.sh`), psoup being retired.
+- **Native IDE:** PLF24 (presentations/PLF/PLF24 from the local server) opens
+  at slide 1; `--click=Next` shows slide 2, "April Fools Day, 2004", with its
+  picture.

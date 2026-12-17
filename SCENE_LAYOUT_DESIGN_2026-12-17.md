@@ -394,7 +394,7 @@ went from 38-85 to 7-9 ms, but that figure no longer includes the extra
 passes the old `afterLayout:` chains ran inside it, so it is not a like
 for like comparison.
 
-**Step 3, done (2026-12-17, uncommitted).** In SceneLayout: `Constraints`
+**Step 3, done (2026-12-17, committed as `71095d4c`).** In SceneLayout: `Constraints`
 (a minimum and a maximum width and height, nil for no bound) go down,
 sizes come up (`Box sizeWithin:measuring:`), cached for each constraints
 until the box is invalidated (L2), and a parent places each child at a
@@ -439,6 +439,40 @@ rich texts' hooks still place their inlines on every pass. Measured and
 fixed on the way: sizers called again at placement (a re-rendered rich
 text laid itself out twice more each time, 375 ms a relayout). A forced
 relayout now runs only for the checks.
+
+**Step 4, done (2026-12-17, uncommitted).** In SceneLayout, a text flow
+(`Box flow:inlines:widest:`): it holds a TextLayout paragraph, and its
+inline objects are boxes, its children (so the tree invariant, settling,
+invalidation and the checks cover them). Laying it out to a width
+measures each inline box at that width first and gives the paragraph its
+size (TextLayout's `Inline` width and height may now change), then
+breaks the lines, places the inline boxes where the lines put them, and
+draws the text (again only when the lines changed); with no bound on its
+width it is as wide as its widest line, at most `widest`, and otherwise
+as its widest line within the width (`Paragraph contentWidth`, CSS's
+fit-content). `flowParagraph` is the query: the paragraph laid out to
+the box's width, once the tree has settled. `RichTextFragment` is now a
+client: it makes the paragraph of its pieces and hands it over, with its
+fragments' boxes; its sizer, its layout hook, its placing of inlines,
+its drawing, and the reflow when an inline changed size are gone, as is
+the separate list of inlines the checks were given. `laidOutParagraph`
+answers `flowParagraph`, so `AmpleforthScene` (and the probes) already
+ask their geometry through a query that settles first; its call sites
+are unchanged, as is `surface originOf:` (a box's `viewOrigin`, which
+settles too). Not changed: `TextEditorView`, whose text is a TextBlock
+the editor owns and draws, with its caret and selection, stays a sizer
+(3.2's Custom kind), measured at its width as a text flow is.
+
+Checked: the Hopscotch probes (headless and in windows), TextLayout's
+probe, the native editing probes on all three VMs, the Emmanuel suites
+and the typechecker baseline pass. The scenarios of step 1: no violation
+in any check, as loaded, with Example Zero's toggle open (its toolbar now
+wraps onto three lines within the window, where it ran past it), with its
+note, closed again, and with its raw view. The manual below "Live: An
+E_mmanual" moved up 13 points: that editor, now measured at its line's
+width, is the height it should be (the scenario's click points moved with
+it). Timings as after step 3: clicks 82 to 119 ms, ten wheel events 27 to
+37 ms, a forced relayout 48 to 68 ms.
 
 Steps 2 and 3 can be one change if the checks of step 1 show it is easier
 that way; step 4 depends on 3, step 5 on 2.

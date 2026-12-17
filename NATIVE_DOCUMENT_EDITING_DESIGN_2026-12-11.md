@@ -797,3 +797,21 @@ drawing and events.
   cases that failed before. With `reselect:` disabled, the new check fails
   (nothing selected) and 29/32 pass.
 - **Checks:** the Sync suite 43/43; the typechecker at 339/342.
+
+### Making a paragraph's whole text an amplet (2026-12-16, uncommitted)
+
+- **The crash** (Gilad, building a button in a fresh document): Make It an
+  Amplet over all of a paragraph's text left no rich text in that paragraph,
+  only the amplet's fragment, so the view had one paragraph fewer. The caret
+  and anchor still named the old one, and `drawMarks` (after `laidOut`)
+  indexed past the paragraphs: "IndexedAt failed: outOfRange 1".
+- **Fix:** LiveEditor `paragraphs`, when it finds the paragraphs again, keeps
+  the caret and anchor within them (`placeWithin:`): past the last
+  paragraph, its end; past a paragraph's end, that end; no caret when there
+  are none.
+- **Probe:** the commands probe opens a fresh document (a title and "Press
+  me"), selects the paragraph, makes it an amplet of a button, and lays the
+  view out. Before the fix it failed with exactly that error.
+- **Test hook:** a ToggleComposer's disclosure box is named `disclosure`, so
+  native-ide.sh's `--click=disclosure` opens the first one (the document
+  page's toolbar).

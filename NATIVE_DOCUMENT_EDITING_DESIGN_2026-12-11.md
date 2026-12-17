@@ -742,8 +742,8 @@ drawing and events.
   `#unstyle` keys over a selection): a style changes no character, so after
   the edit the anchor is put back as many places (`selectionSteps`) before
   the caret the edit answers, or after it, whichever selects the same text.
-  The web editor still collapses the selection; the edit layer answers only a
-  caret, so each host does this itself.
+  The edit layer answers only a caret, so each host does this itself; the web
+  editor too, since 2026-12-16 (below).
 - **Transpose.** Control-T (`transpose:`) exchanges the characters before and
   after the caret (at a paragraph's end, the two before it), by typing them
   exchanged over the two; undo takes it back. Nothing at a paragraph's start
@@ -781,3 +781,19 @@ drawing and events.
 - **Native IDE:** PLF24 (presentations/PLF/PLF24 from the local server) opens
   at slide 1; `--click=Next` shows slide 2, "April Fools Day, 2004", with its
   picture.
+
+### A style keeps the selection on the web too (2026-12-16, uncommitted)
+
+- **AmpleforthEditor `restyle:`**, used by the style keys (Command-B, I, U,
+  Shift-X, comma, period), `styleSelection:` and `styleSelection:value:`:
+  it remembers the selection's text, applies the edit (`edit:range:`, which
+  now answers true when it did), and `reselect:` selects the same text
+  again. That is as many characters back from the caret, or else forward
+  (the DOM Selection's `modify`), whichever selects that text; the caret
+  alone if neither does.
+- **Probe:** emmanuel-editor-probe.mjs gains "a style keeps the selection":
+  Command-B over "world" leaves "world" selected, and a Command-I after it
+  emphasises the same text. 30/32 pass; the two that fail are the space
+  cases that failed before. With `reselect:` disabled, the new check fails
+  (nothing selected) and 29/32 pass.
+- **Checks:** the Sync suite 43/43; the typechecker at 339/342.

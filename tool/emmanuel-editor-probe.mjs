@@ -100,6 +100,7 @@ const keys = {
   AltBackspace: { key: "Backspace", code: "Backspace", windowsVirtualKeyCode: 8, modifiers: 1, commands: ["deleteWordBackward"] },
   CtrlT: { key: "t", code: "KeyT", windowsVirtualKeyCode: 84, modifiers: 2, commands: ["transpose"] },
   CmdU: { key: "u", code: "KeyU", windowsVirtualKeyCode: 85, modifiers: 4 },
+  CmdI: { key: "i", code: "KeyI", windowsVirtualKeyCode: 73, modifiers: 4 },
   CmdShiftX: { key: "X", code: "KeyX", windowsVirtualKeyCode: 88, modifiers: 12 },
   CmdComma: { key: ",", code: "Comma", windowsVirtualKeyCode: 188, modifiers: 4 },
   CmdPeriod: { key: ".", code: "Period", windowsVirtualKeyCode: 190, modifiers: 4 },
@@ -222,6 +223,20 @@ for (const [name, act, expected, doc = DOC] of scenarios) {
   const ok = runs === 1 && shown && got === "[\\paragraph\\]Hi [\\amplet: [self clock]\\] there!![\\endParagraph\\]";
   if (!ok) failures++;
   console.log(`${ok ? "PASS" : "FAIL"} amplets run once\n     ${got}; runs ${runs}; shown ${shown}`);
+  scenarios.push(null);
+}
+// A style keeps the selection: the styled text stays selected, so that a
+// second style applies to the same text.
+{
+  await js(`emmanuelLoad(${JSON.stringify(DOC)})`);
+  await js("selectText('world')");
+  await key("CmdB");
+  const kept = await js("getSelection().toString()");
+  await key("CmdI");
+  const got = await source();
+  const ok = kept === "world" && got.includes("[\\strong\\]") && got.includes("[\\emphasis\\]world");
+  if (!ok) failures++;
+  console.log(`${ok ? "PASS" : "FAIL"} a style keeps the selection\n     selected ${JSON.stringify(kept)}; ${got}`);
   scenarios.push(null);
 }
 // An amplet's own editor gets what is typed into it: a method presenter's

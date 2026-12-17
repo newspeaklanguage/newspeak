@@ -499,7 +499,7 @@ and the typechecker baseline pass; the scenarios of step 1 find no
 violation. A wheel of one row in the 10000-row column, laid out and
 drawn, takes about 5 ms; the manual's timings are as after step 4.
 
-**Step 6, done (2026-12-17, uncommitted).** SceneLayout's public
+**Step 6, done (2026-12-17, committed as `df0cffeb`).** SceneLayout's public
 protocol has no hooks: `measureHook` and `layoutHook` are gone,
 `afterLayout:` is internal, `visibleSpanFor:` and `followsScroll` are
 private, and `keepOwnChildren:` is gone (with one parent per box,
@@ -535,12 +535,27 @@ editing probes on all three VMs, the Emmanuel suites and the typechecker
 baseline pass; the scenarios of step 1 find no violation in any check.
 Timings are as after step 5.
 
-Left open after the six steps: `page: '400px'` is still ignored natively
-(it is now `maxWidth: 400` on the document's box, in
-`EmmanuelScenePresenters pageMaxWidth:` and `AmpleforthEditor`); a forced
+Left open after the six steps: a forced
 relayout of the manual takes about 50 ms (step 2's took 7), which only
 the checks pay; baselines (L6) are reported but nothing aligns by them
 yet; 6.3's randomized corpus driver is three fixed scenarios so far.
+
+**After the steps (2026-12-17, uncommitted).** Two reports from using it.
+A first-opened toggle showed its text as a dark smudge for a frame: a
+probe found AppKit drawing while the tree was dirty after each toggle
+click (the run loop observer is not always the last thing before a
+draw), so new boxes without frames were drawn on top of one another.
+`SceneTreeCoreGraphics` now runs its before-display actions (the settle)
+also as `drawRect:` begins; a settled tree makes that nothing. And
+`page:` is honoured natively: `EmmanuelScenePresenters pageMaxWidth:`
+answers the CSS width as the web's does, `pagePoints:` turns it into
+points (px and pt, in, cm, mm, em; a percentage is left to the window),
+and a document's padded frame takes it as `maxWidth:`, centred
+(`centeredAcross:`, CSS's `margin: 0 auto`). For that, a stretched box
+now keeps its own maximum across (CSS stretches an auto size, which
+`max-width` still bounds), in rows, columns, wrapped rows, lazy lists and
+stacks. Checks as before, no violation; Example Zero's live view is 400
+points wide and centred beside its raw view.
 
 Steps 2 and 3 can be one change if the checks of step 1 show it is easier
 that way; step 4 depends on 3, step 5 on 2.

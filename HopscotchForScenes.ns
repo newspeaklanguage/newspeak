@@ -42,7 +42,6 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 	lazy private menuTarget = makeMenuTarget.
 	lazy public pasteboard ::= host isNil ifTrue: [ nil ]
 		ifFalse: [ (global at: 'NSPasteboard') generalPasteboard ].
-	lazy private pendingRelayouts = (* The outermost boxes to be laid out again when the pass under way is over (relayoutAfterPass:). *) List new.
 	lazy private sequencePlanning = SequencePlanning new.
 	lazy private synchronizedInboxHandlers <Map[String, [:String | Object]]> = Map new.
 	lazy private synchronizedInboxSeen <Map[String, Map[String, Boolean]]> = (* topic -> the ids already delivered; see synchronizedInbox:post:payload: *) Map new.
@@ -356,7 +355,6 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 			kids add: editor box.
 			messageBox isNil ifFalse: [ kids add: messageBox ].
 			column children: kids.
-			column relayout.
 			editor relayoutAll
 		)
 		barButton: label <String> color: c <Color> action: action <[]> = (
@@ -805,8 +803,7 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 			^true
 		)
 		public layoutContent = (
-			super layoutContent.
-			root relayout
+			super layoutContent
 		)
 		public moveInto: box = (
 			(* Show the window, as it is, in box instead of where it was. *)
@@ -1435,14 +1432,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		public content: fragment = (
 			fragment parent: self.
 			hasVisual ifTrue: [
-					| old = actualContent. top |
+					| old = actualContent. |
 					actualContent:: fragment.
-					visual replace: old visual with: fragment visual.
-					
-					(* Lay the window out again from its outermost box, as a toggle does, if the holder is in one: replacing only forgets what was measured. *)
-					top:: visual.
-					[ top parent isNil ] whileFalse: [ top:: top parent ].
-					top == visual ifFalse: [ top relayout ]
+					visual replace: old visual with: fragment visual
 				]
 				ifFalse: [ contentSource:: actualContent:: fragment ]
 		)
@@ -1460,22 +1452,14 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^f isKindOfHolderComposer
 		)
 		public reconcileContent: fragment = (
-			(* Show fragment in place of the content, reconciled with it (its boxes reused where it shows the same, as a presenter's refresh does), then lay the window out again. A rich text that shows this surface inline (an editor that is an amplet in a paragraph) is not laid out by its parent, but places its inlines as it draws, at the extents they had: each such text around it makes its paragraph again (reflowInlines). *)
+			(* Show fragment in place of the content, reconciled with it (its boxes reused where it shows the same, as a presenter's refresh does), then lay the window out again. A rich text that shows this surface inline (an editor that is an amplet in a paragraph) lays it out, and makes room for its new extent, as it is laid out (placeInlinesIn:). *)
 			
-			| old = actualContent. top f |
+			| old = actualContent. top |
 			fragment parent: self.
 			(old isNil or: [ hasVisual not ]) ifTrue: [ ^content: fragment ].
 			fragment updateVisualsFrom: old.
 			actualContent:: fragment.
-			contentSource:: fragment.
-			f:: parent.
-			[ f isNil not and: [ f isKindOfFragment ] ] whileTrue: [
-					f isKindOfRichTextFragment ifTrue: [ f reflowInlines ].
-					f:: f parent
-				].
-			top:: visual.
-			[ top parent isNil ] whileFalse: [ top:: top parent ].
-			top relayout
+			contentSource:: fragment
 		)
 		public refresh = (
 			(contentSource isKindOfClosure and: [ hasVisual ]) ifTrue: [
@@ -1630,6 +1614,22 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 					tiling close: tiling focusedTile
 				]
 		)
+		collectInlinesIn: f into: out <List> = (
+			(* The {host. box} of each fragment f, or a fragment in it, shows inline in a rich text (laid out by the text, not among its box's children), with those in them. *)
+			
+			f isKindOfRichTextFragment ifTrue: [
+					| p = f laidOutParagraph. |
+					p isNil ifFalse: [
+							(p inlinesAt: (tree Point x: 0 y: 0)) do: [:place |
+									| g = (place at: 1) object. |
+									g hasVisual ifTrue: [ out add: {f visual. g visual. } ].
+									collectInlinesIn: g into: out
+								]
+						].
+					^self
+				].
+			f childrenDo: [:c | collectInlinesIn: c into: out ]
+		)
 		public contentScrollPosition ^<Number> = (
 			^content scrollY
 		)
@@ -1720,6 +1720,13 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 					box grow: 1.
 					box shrink: 0
 				]
+		)
+		public layoutViolations ^<List[String]> = (
+			(* For tests: what SceneLayout's checks (violationsIn:inlines:, SCENE_LAYOUT_DESIGN_2026-12-17.md section 6.1) find wrong with this window's boxes, the inline fragments of its rich texts included. Lays the window out again, as the checks do. *)
+			
+			| inlines = List new. |
+			collectInlinesIn: presenter into: inlines.
+			^layout violationsIn: root inlines: inlines
 		)
 		public makeCurrent = (
 			currentHopscotchWindow:: self
@@ -1822,6 +1829,7 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			public view
 			resizeObserver
 			resizeAction
+			settleAction
 		|
 		open.
 		toolbarPresenter:: ToolbarPresenter new.
@@ -1860,6 +1868,7 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			resizeAction isNil ifFalse: [ platformHolder js releaseExpat: resizeAction ].
 			resizeObserver:: nil.
 			resizeAction:: nil.
+			settleAction isNil ifFalse: [ host noLongerBeforeDisplay: settleAction ].
 			host forgetView: view.
 			nativeWindow close.
 			nativeWindow:: nil.
@@ -1905,6 +1914,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			measurer:: host isNil ifTrue: [ tree RecordingCanvas new ]
 				ifFalse: [ host CGCanvas context: nil ].
 			host isNil ifTrue: [
+					root whenInvalid: [
+							platformHolder actors Timer after: 0 do: [ root settle ]
+						].
 					dispatcher:: tree Dispatcher scene: root node measurer: measurer.
 					dispatcher beforePress: [:event | (shellUnder: event target) makeCurrent ].
 					^self
@@ -1916,6 +1928,8 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 				backing: 2
 				defer: false.
 			nativeWindow setReleasedWhenClosed: false.
+			settleAction isNil ifTrue: [ settleAction:: [ root settle ] ].
+			host beforeDisplay: settleAction.
 			nativeWindow setContentView: view.
 			nativeWindow makeFirstResponder: view.
 			dispatcher:: host dispatcherOf: view.
@@ -2083,6 +2097,7 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			
 			| rep |
 			view isNil ifTrue: [ ^self ].
+			root settle.
 			rep:: view bitmapImageRepForCachingDisplayInRect: view bounds.
 			view cacheDisplayInRect: view bounds toBitmapImageRep: rep.
 			(rep representationUsingType: 4
@@ -2887,10 +2902,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		relayoutFrom: bx = (
 			(* Lay out again from the outermost box: the picture's new height moves what is under it. *)
 			
-			| top |
-			top:: bx.
-			[ top parent isNil ] whileFalse: [ top:: top parent ].
-			top relayout
+			bx invalidate
 		)
 		public shownRect = (
 			(* Where in its box the bitmap is drawn, once it is laid out; nil before. *)
@@ -3143,12 +3155,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			paragraph addNodesTo: g at: (tree Point x: 0 y: 0).
 			box underlay remove: textGroup.
 			box underlay add: g.
-			textGroup:: g.
-			(paragraph inlinesAt: (tree Point x: 0 y: 0)) do: [:place |
-					| f |
-					f:: (place at: 1) object.
-					f visual placeIn: (place at: 2) measuring: measurer
-				]
+			textGroup:: g
 		)
 		followsActionOn: event = (
 			(* Whether a click (its release, event) runs a piece's action, a link's: always, except in an editor of what it shows (an EditingSurfaceFragment around it), where a click places the caret and Command-Shift-click follows the link, as the browser's live editor has it. *)
@@ -3186,7 +3193,8 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 								].
 							(drawnParagraph == paragraph and: [ drawnWidth = paragraph wrapWidth ]) ifFalse: [
 									draw: b
-								]
+								].
+							placeInlinesIn: b
 						]
 				].
 			box node on: 'mouseDown'
@@ -3217,6 +3225,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		public laidOutParagraph = (
 			(* The TextLayout Paragraph that shows the pieces, laid out to the box's width, in the box's coordinates; nil before it is (an editor finds offsets, carets and lines through it). *)
 			
+			hasVisual ifTrue: [ visual settle ].
 			(paragraph isNil or: [ paragraph wrapWidth isNil ]) ifTrue: [ ^nil ].
 			^paragraph
 		)
@@ -3269,8 +3278,20 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			out add: at.
 			^out asArray
 		)
+		placeInlinesIn: b = (
+			(* Lay out each inline fragment where the paragraph places it, on every layout, not only when the text is drawn: what an inline shows changes on its own (a toggle opened in an editor that is an amplet in a paragraph), and only this lays out its boxes. When an inline's extent is no longer what the paragraph made room for, the paragraph is made again (reflowInlines) and laid out again once this pass is over. *)
+			
+			(paragraph inlinesAt: (tree Point x: 0 y: 0)) do: [:place |
+					| inline = place at: 1. v = inline object visual. extent = v preferredIn: measurer. |
+					(extent x = inline width and: [ extent y = inline height ]) ifFalse: [
+							reflowInlines.
+							^relayoutAfterPass: b
+						].
+					v placeIn: (place at: 2) measuring: measurer
+				]
+		)
 		public reflowInlines = (
-			(* What a fragment shown inline shows changed, and so may its extent (an editor in a paragraph showed its document again): the paragraph is made again at the next layout (which measures every box afresh), its inlines measured afresh, and drawn and placed there. *)
+			(* An inline fragment's extent changed (placeInlinesIn:): the paragraph is made again at the next layout (which measures every box afresh), its inlines measured afresh, and drawn and placed there. *)
 			
 			inlineFragments isEmpty ifTrue: [ ^self ].
 			inlineFragments do: [:i |
@@ -3283,10 +3304,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		relayoutFrom: b = (
 			(* Lay out again from the outermost box: the text's new height moves what is under it. *)
 			
-			| top |
-			top:: b.
-			[ top parent isNil ] whileFalse: [ top:: top parent ].
-			top relayout
+			b invalidate
 		)
 		sameTextAndStylesAs: other = (
 			(* Whether other shows the same pieces of text in the same styles, aligned and spaced alike, and has none that is a fragment. *)
@@ -3988,8 +4006,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			y - scrollY < box padTop ifTrue: [ scrollY:: y - box padTop max: 0 ].
 			(scrollX = box scrollX and: [ scrollY = box scrollY ]) ifFalse: [
 					box scrollX: scrollX.
-					box scrollY: scrollY.
-					box relayout
+					box scrollY: scrollY
 				]
 		)
 		public markStart ^<Integer> = (
@@ -3998,10 +4015,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		public relayoutAll = (
 			(* Lay out again from the outermost box: what the text's height changed moves what is under it. *)
 			
-			| top |
-			top:: box.
-			[ top parent isNil ] whileFalse: [ top:: top parent ].
-			top relayout
+			box invalidate
 		)
 		public show = (
 			(* Show the model as it is now: its text's box measured again if its extent changed, laid out, the caret kept in view. *)
@@ -4011,7 +4025,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			height:: line fixedHeight.
 			model multiline ifFalse: [ line fixedWidth: model block width ].
 			line fixedHeight: model block height.
-			height = line fixedHeight ifTrue: [ box relayout ] ifFalse: [ relayoutAll ].
+			box invalidate.
 			keepCaretInView.
 			draw.
 			fragment respondToCaretShown
@@ -4352,11 +4366,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		relayoutWindow = (
 			(* Lay the window out again from its outermost box, once the toggle is laid out (not while its visual is being made). *)
 			
-			| top |
-			top:: contentHolder.
-			[ top parent isNil ] whileFalse: [ top:: top parent ].
-			top == contentHolder ifTrue: [ ^self ].
-			top relayout
+			contentHolder invalidate
 		)
 		showGlyph: g <String> = (
 			toggleWidget text: g font: defaultFont color: (tree Color gray: 0.35 asFloat).
@@ -4665,17 +4675,9 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		host keep: menu
 	)
 	relayoutAfterPass: box = (
-		(* Lay out again, once the layout pass under way is over, the whole tree box is in: what a pass found must change (a wrapped text's height, known only once its width is) moves what is around it. Asked by any number of boxes in one pass, the tree is laid out again once, not once for each: a bibliography of 1500 entries, each a paragraph whose height its width settles, made 1500 layouts of the whole document. *)
+		(* What a pass found must change (a wrapped text's height, known only once its width is) moves what is around it: box is invalidated, and SceneLayout lays its tree out again once the pass is over (settle), once however many boxes ask (a bibliography of 1500 paragraphs whose heights their widths settle once made 1500 layouts of the whole document). *)
 		
-		| top |
-		top:: box.
-		[ top parent isNil ] whileFalse: [ top:: top parent ].
-		(pendingRelayouts includes: top) ifTrue: [ ^self ].
-		pendingRelayouts add: top.
-		layout afterLayout: [
-				pendingRelayouts remove: top.
-				top relayout
-			]
+		box invalidate
 	)
 	replace: old <String> with: new <String> in: s <String> ^<String> = (
 		(* s with each occurrence of old replaced by new, left to right. *)

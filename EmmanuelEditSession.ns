@@ -14,6 +14,19 @@ class EmmanuelEditSession usingPlatform: p emmanuel: e blocks: b presenters: pr 
 		private now = nowBlock.
 	|
 ) (
+	class ComputedWatch on: h = (
+		(* A host for an interpretation of one block alone (Session>>interpretLocally:in:last:moved:): it evaluates as h does, and notes whether any argument was computed (Host isComputed:). *)
+		
+		|
+			private host = h.
+			public computed ::= false.
+		|
+	) (
+		public eval: expr hostState: chi = (
+			(host isComputed: expr) ifTrue: [ computed:: true ].
+			^host eval: expr hostState: chi
+		)
+	) : ()
 	public class Session source: w evaluator: ev = (
 		(* An edited source: its text, its nodes and tree (the last that
 interpreted, when the source does not), and the caret of the last edit. *)
@@ -33,8 +46,11 @@ interpreted, when the source does not), and the caret of the last edit. *)
 			public frameHeight ::= nil.
 			public problem ::= nil.
 			
-			(* The change the last reinterpretation made, as a view may show it by showing one block again (patchFrom:to:old:new:damage:): {its path. its new tree. the tree before. the tree after}; nil when the whole must be shown again. *)
+			(* The change the last reinterpretation made, as a view may show it by showing one block again (patchAt:from:to:moved:): {its path. its new tree. the tree before. the tree after}; nil when the whole must be shown again. *)
 			public patch ::= nil.
+			
+			(* Whether the last reinterpretation interpreted only the block the edit was within (interpretLocally:in:last:moved:); for the timings. *)
+			public interpretedLocally ::= false.
 			undoStack = List new.
 			redoStack = List new.
 			typingRun ::= false.
@@ -175,7 +191,10 @@ view never goes dead under the user's hands. *)
 			remember: oldSource at: oldOffset typing: typed isNil not.
 			changeHandler isNil ifFalse: [ changeHandler value: sourceString ].
 			t2:: now value.
-			timings:: 'edit ' , (t1 - t0) printString , ', interpret ' , (t2 - t1) printString.
+			timings:: 'edit ' , (t1 - t0) printString , ', interpret ' , (t2 - t1) printString , (interpretedLocally == true ifTrue: [
+					' (local)'
+				]
+				ifFalse: [ '' ]).
 			result caret isNil ifTrue: [ ^caret ].
 			caret:: failed ifTrue: [ nil ]
 				ifFalse: [
@@ -363,7 +382,7 @@ nil when there is none, as in a section's heading. *)
 			^{{'doc'. source. }. }
 		)
 		interpret = (
-			| doc = edits document: image
+			| doc = edits anchoredDocument: image
 				name: 'doc'
 				hostState: nil
 				root: rootBlock
@@ -377,6 +396,44 @@ nil when there is none, as in a section's heading. *)
 			problem:: nil.
 			nodes:: doc at: 1.
 			tree:: doc at: 2
+		)
+		interpretLocally: site in: ns last: last moved: d = (
+			(* The new tree of the block at site (patchSiteIn:damage:size:), interpreted again on its own from the state it was pushed in (Machine>>rerun:entry:opener:hostState:), given the new nodes ns (moved) and the last of the old nodes parsed again; nil when that will not do, and the whole source must be interpreted. The block's items are those of ns from just after its opener to its closer, moved by d. Nothing the reparse replaced may lie after the edit outside the block (in the old tree it would be where it was before the edit), and no argument may be computed (Host isComputed:), since code may read or change the document beyond the host state. *)
+			
+			| mine = site at: 3. openerStart = site at: 4. openerEnd = site at: 5. closerStart = (site at: 7) + d. closerEnd = (site at: 8) + d. opener items watch rerun |
+			mine entry isNil ifTrue: [ ^nil ].
+			((last statements isEmpty not and: [ last statements last == (site at: 9) ]) or: [
+					last span end <= (site at: 7)
+				]) ifFalse: [ ^nil ].
+			items:: List new.
+			(itemsOf: ns from: openerStart to: closerEnd) do: [:it |
+					| sp = it isText ifTrue: [ it span ] ifFalse: [ it statement span ]. |
+					(it isText not and: [ sp start = openerStart ]) ifTrue: [
+							opener:: it statement
+						].
+					(sp start >= openerEnd and: [ sp end <= closerEnd ]) ifTrue: [
+							items add: it
+						]
+				].
+			(opener isNil or: [
+					opener isComment or: [ opener selector ~= mine messages first selector ]
+				]) ifTrue: [ ^nil ].
+			(items isEmpty or: [
+					items last isText or: [
+							items last statement isComment or: [
+									items last statement selector ~= (site at: 6) or: [
+											items last statement span start ~= closerStart
+										]
+								]
+						]
+				]) ifTrue: [ ^nil ].
+			watch:: ComputedWatch on: host.
+			rerun:: (emmanuel Machine host: watch) rerun: items asArray
+				entry: mine entry
+				opener: opener
+				hostState: nil.
+			(rerun isNil or: [ watch computed ]) ifTrue: [ ^nil ].
+			^rerun
 		)
 		isAlign: tr = (
 			^tr state stateName = 'align:'
@@ -411,6 +468,21 @@ is neither a section nor inline. *)
 		)
 		isSpace: c = (
 			^{32. 9. 10. 13. } includes: c
+		)
+		itemsOf: ns from: a to: b = (
+			(* The items (Emmanuel itemsOf:) of the nodes of ns that hold source between the positions a and b. *)
+			
+			| lo ::= 1. hi ::= ns size. first last ::= nil. |
+			[ lo < hi ] whileTrue: [
+					| mid = lo + hi // 2. |
+					(ns at: mid) span end < a ifTrue: [ lo:: mid + 1 ] ifFalse: [ hi:: mid ]
+				].
+			first:: lo.
+			last:: first.
+			[ last < ns size and: [ (ns at: last + 1) span start <= b ] ] whileTrue: [
+					last:: last + 1
+				].
+			^emmanuel itemsOf: (ns copyFrom: first to: last)
 		)
 		public labelledTargets = (
 			(* The document's labelled sections, figures, tables and amplets, in document order, as a Reference menu offers them: {label. what it is, as Figure 2, Section 1.2, or Amplet}. *)
@@ -570,6 +642,11 @@ last field it enters. *)
 					]) asArray
 				after: {}
 		)
+		move: ns from: k by: d = (
+			(* Move the anchored nodes of ns from the index k on by d. *)
+			
+			k to: ns size do: [:i | (emmanuel originOf: (ns at: i)) moveBy: d ]
+		)
 		public nextAmpletLabel = (
 			(* The label of an amplet an editor makes: one no amplet of the document has (nextAmpletLabelIn:). *)
 			
@@ -700,10 +777,38 @@ when splitting; public for the session of the split source to answer. *)
 			items isEmpty ifTrue: [ ^nil ].
 			^edits replace: a to: b items: items after: {}
 		)
-		patchFrom: oldTree to: newTree old: w new: w2 damage: pq = (
-			(* The change from oldTree, the tree of the source w, to newTree, that of w2, as one block shown again: {its path. its tree in newTree. oldTree. newTree}, or nil. The block is the innermost closed block whose content holds all that the edit changed, its opener and closer untouched; in newTree it must still be closed by the same closer, moved as the edit moved it. Then, since a block depends only on its state, its arguments and the host state (which is nil throughout), everything outside it is as it was, but for where it is in the source: the items before it are the same, and after its closer the machine is in the same state as before. The block, old and new, must render alone (rendersAlone:). *)
+		patchAt: site from: oldTree to: newTree moved: d = (
+			(* The change from oldTree to newTree as one block shown again, the block at site (patchSiteIn:damage:size:): {its path. its tree in newTree. oldTree. newTree}, or nil. In newTree the block must still be closed by the same closer, moved by d as the edit moved it, its opener where it was. Then, since a block depends only on its state, its arguments and the host state (which is nil throughout), everything outside it is as it was, but for where it is in the source: the items before it are the same, and after its closer the machine is in the same state as before. The block, old and new, must render alone (rendersAlone:). *)
 			
-			| p = pq at: 1. d = w2 size - w size. damageEnd = w size - (pq at: 2). node ss idx next mine theirs |
+			| mine = site at: 3. theirs ::= newTree. |
+			(site at: 2) do: [:i |
+					(i <= theirs items size and: [ (theirs items at: i) kind = #sub ]) ifFalse: [
+							^nil
+						].
+					theirs:: (theirs items at: i) ref
+				].
+			(theirs flag = #closed and: [
+					theirs messages size >= 2 and: [
+							theirs state stateName = mine state stateName and: [
+									theirs messages first span start = (site at: 4) and: [
+											theirs messages first span end = (site at: 5) and: [
+													theirs messages last selector = (site at: 6) and: [
+															theirs messages last span start = ((site at: 7) + d)
+														]
+												]
+										]
+								]
+						]
+				]) ifFalse: [ ^nil ].
+			((library rendersAlone: mine) and: [ library rendersAlone: theirs ]) ifFalse: [
+					^nil
+				].
+			^{site at: 1. theirs. oldTree. newTree. }
+		)
+		patchSiteIn: oldTree damage: pq size: n = (
+			(* Where the edit pq (EmmanuelIncremental damageFrom:to:) of the source of oldTree, of size n, may be shown as one block again (patchAt:to:moved:): the innermost closed block whose content holds all that the edit changed, its opener and closer untouched, as {its path. the indices of that path. its tree. its opener's start. its opener's end. its closer's selector. its closer's start. its closer's end. its closer}, with the positions as they are before the edit moves anything; nil when there is none. *)
+			
+			| p = pq at: 1. damageEnd = n - (pq at: 2). node ss idx next mine |
 			node:: oldTree.
 			ss:: {}.
 			idx:: {}.
@@ -722,30 +827,7 @@ when splitting; public for the session of the split source to answer. *)
 					mine:: node
 				].
 			mine isNil ifTrue: [ ^nil ].
-			theirs:: newTree.
-			idx do: [:i |
-					(i <= theirs items size and: [ (theirs items at: i) kind = #sub ]) ifFalse: [
-							^nil
-						].
-					theirs:: (theirs items at: i) ref
-				].
-			(theirs flag = #closed and: [
-					theirs messages size >= 2 and: [
-							theirs state stateName = mine state stateName and: [
-									theirs messages first span start = mine messages first span start and: [
-											theirs messages first span end = mine messages first span end and: [
-													theirs messages last selector = mine messages last selector and: [
-															theirs messages last span start = (mine messages last span start + d)
-														]
-												]
-										]
-								]
-						]
-				]) ifFalse: [ ^nil ].
-			((library rendersAlone: mine) and: [ library rendersAlone: theirs ]) ifFalse: [
-					^nil
-				].
-			^{ss. theirs. oldTree. newTree. }
+			^{ss. idx. mine. mine messages first span start. mine messages first span end. mine messages last selector. mine messages last span start. mine messages last span end. mine messages last. }
 		)
 		placeOf: p in: w = (
 			(* Where position p of w is: its line and column, from 1. *)
@@ -837,35 +919,54 @@ source that did not interpret is interpreted afresh. *)
 		public reinterpret: w = (
 			(* Make w the source: reparse only what the edit damaged
 (EmmanuelIncremental), or, when that will not do, all of it; then
-interpret. When the change is within one block, it is the patch a view may
-show. *)
+interpret only the block the edit was within (interpretLocally:in:last:moved:),
+or, when that will not do, all of it. The nodes are anchored (Emmanuel
+anchored:): those after the damage are kept and moved by the edit's length;
+when the new source does not interpret they are moved back, so that an edit
+that leaves it uninterpretable leaves the nodes and the tree as they were.
+When the change is within one block, it is the patch a view may show. *)
 			
-			| old = source. oldTree = tree. damage reparsed done |
+			| old = source. oldTree = tree. d = w size - old size. damage site result reparsed local done |
 			source:: w.
 			patch:: nil.
+			interpretedLocally:: false.
 			failed ifTrue: [ ^interpret ].
 			damage:: incremental damageFrom: old to: w.
-			reparsed:: incremental reparse: nodes
+			oldTree isNil ifFalse: [
+					site:: patchSiteIn: oldTree damage: damage size: old size
+				].
+			result:: incremental reparseAnchored: nodes
 				old: old
 				new: w
 				damage: damage
 				name: 'doc'
 				host: host.
-			reparsed isNil ifTrue: [ ^interpret ].
-			done:: (emmanuel Machine host: host) interpret: reparsed
-				root: rootBlock
-				hostState: nil.
-			done isKindOfDone ifFalse: [
-					failed:: true.
-					problem:: problemOf: source.
-					^self
+			result isNil ifTrue: [ ^interpret ].
+			reparsed:: result at: 1.
+			move: reparsed from: (result at: 2) by: d.
+			site isNil ifFalse: [
+					local:: interpretLocally: site in: reparsed last: (result at: 3) moved: d
+				].
+			local isNil ifTrue: [
+					done:: (emmanuel Machine host: host) interpret: reparsed
+						root: rootBlock
+						hostState: nil.
+					done isKindOfDone ifFalse: [
+							move: reparsed from: (result at: 2) by: d negated.
+							failed:: true.
+							problem:: problemOf: source.
+							^self
+						].
+					done hostState isNil ifFalse: [ site:: nil ].
+					tree:: done tree
+				]
+				ifFalse: [
+					interpretedLocally:: true.
+					tree:: splice: local at: (site at: 2) in: oldTree
 				].
 			problem:: nil.
 			nodes:: reparsed.
-			tree:: done tree.
-			(oldTree isNil or: [ done hostState isNil not ]) ifFalse: [
-					patch:: patchFrom: oldTree to: tree old: old new: w damage: damage
-				]
+			site isNil ifFalse: [ patch:: patchAt: site from: oldTree to: tree moved: d ]
 		)
 		public remember: w <Array[Integer]> at: k <Integer | Nil> typing: typing <Boolean> = (
 			(* An undo step: the source was w, the caret at its offset k, before a change; a run of typing is one step, its first. A new change forgets what was undone. *)
@@ -982,6 +1083,27 @@ the view; nil when the source does not interpret, or the point has no offset. *)
 				].
 			^emmanuel stringOfCodePoints: (source copyFrom: 1 to: s span start) , lit , (source copyFrom: s span end + 1
 					to: source size)
+		)
+		splice: sub at: idx in: tr = (
+			(* The tree tr with its subtree at the child indices idx replaced by sub; the rest of it shared. *)
+			
+			| i items |
+			idx isEmpty ifTrue: [ ^sub ].
+			i:: idx first.
+			items:: tr items copy.
+			items at: i
+				put: (emmanuel Child kind: #sub
+					chars: nil
+					span: nil
+					statement: nil
+					ref: (splice: sub
+						at: (idx copyFrom: 2 to: idx size)
+						in: (tr items at: i) ref)).
+			^(emmanuel Tree state: tr state
+				items: items
+				messages: tr messages
+				flag: tr flag) entry: tr entry;
+				yourself
 		)
 		splitAt: pt level: lv = (
 			(* A new section between the two halves of the block at the level lv

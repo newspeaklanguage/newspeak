@@ -29,6 +29,20 @@ and how canonical forms are compared. *)
 		private StringBuilder = p kernel StringBuilder.
 	|
 ) (
+	public class AnchoredSpan origin: o from: i to: j = Span from: i to: j (
+		(* A span of a top-level node's source, held relative to where the node begins (its origin, which every span of the node shares), so that when an edit before it moves the node, moving the origin moves them all (EMMANUEL_INCREMENTAL_EDITING_DESIGN_2026-12-12.md, 8.1). It answers the same as the Span it stands for: start and end are positions in the source as it is now. Positions are for editing, never part of what a tree means. *)
+		
+		|
+			public origin = o.
+		|
+	) (
+		public end = (
+			^origin start + super end
+		)
+		public start = (
+			^origin start + super start
+		)
+	) : ()
 	public class BlockNode contents: u contentSpan: cs statements: ss span: s = (
 		(* A node with a bracket: its text, the span of that text, the statements
 of its bracket, and the span of the whole node. *)
@@ -60,6 +74,9 @@ machine updates records in place. *)
 		
 		|
 			public state ::= k.
+			
+			(* The state the block was pushed with, before any message changed it: where a local interpretation (Machine>>rerun:entry:opener:hostState:) starts it again. *)
+			public entry = k.
 			public kids = List new.
 			public messages = List new.
 			public rejected ::= false.
@@ -580,6 +597,28 @@ state. Answers a Done or a Raised. *)
 			record kids removeAll.
 			record kids addAll: kids
 		)
+		public rerun: items entry: k opener: sigma hostState: chi = (
+			(* Interpret again, on its own, a block that the opener sigma pushed in the state k: items are what it received after sigma, up to and including the message that closed it. Answers the block's new tree, or nil when that is not what happened: something raised, the block was closed before its last item or not by it, or the host state changed. Since a block depends only on its state, its arguments and the host state, the whole interpretation would then give the same tree for it, and leave everything outside it as it was. *)
+			
+			| store = List new. stack = List new. state ::= chi. outcome record |
+			store add: (BlockRecord state: nil).
+			record:: BlockRecord state: k.
+			record messages add: sigma.
+			store add: record.
+			stack add: 0.
+			stack add: 1.
+			items do: [:item |
+					stack size < 2 ifTrue: [ ^nil ].
+					outcome:: step: item store: store stack: stack hostState: state.
+					outcome isKindOfRaised ifTrue: [ ^nil ].
+					state:: outcome
+				].
+			(stack size = 1 and: [ state = chi ]) ifFalse: [ ^nil ].
+			((store at: 1) kids isEmpty and: [ (store at: 1) messages isEmpty ]) ifFalse: [
+					^nil
+				].
+			^treeOf: 1 store: store open: {}
+		)
 		run: items root: block hostState: chi = (
 			| store = List new. stack = List new. state ::= chi. outcome |
 			store add: (BlockRecord state: block).
@@ -687,10 +726,11 @@ state. Answers a Done or a Raised. *)
 						]
 						ifFalse: [ g ]
 				].
-			^Tree state: record state
+			^(Tree state: record state
 				items: items
 				messages: record messages asArray
-				flag: flag
+				flag: flag) entry: record entry;
+				yourself
 		)
 	) : ()
 	public class MarkupError kind: k data: d = (
@@ -744,6 +784,17 @@ span, which includes its brackets. As an argument it evaluates to itself. *)
 				list: nodes;
 				term: span;
 				close
+		)
+	) : ()
+	public class Origin start: k = (
+		(* Where a top-level node begins in the source; the spans of the node are relative to it (AnchoredSpan). Only an editing session moves it, as it applies an edit. *)
+		
+		|
+			public start ::= k.
+		|
+	) (
+		public moveBy: d = (
+			start:: start + d
 		)
 	) : ()
 	public class Parsed nodes: ns = (
@@ -1028,6 +1079,9 @@ and #closed, #unclosed, or #rejected. *)
 			public items = gs.
 			public messages = ms.
 			public flag = f.
+			
+			(* The state the block was pushed with (BlockRecord>>entry), or nil when it is not known (a tree made otherwise than by interpretation). It is not part of the tree's meaning, nor printed. *)
+			public entry ::= nil.
 		|
 	) (
 		public isKindOfTree = (
@@ -1063,6 +1117,15 @@ interpreted to. *)
 				close
 		)
 	) : ()
+	public anchored: n = (
+		(* The top-level node n with its spans anchored to an origin of its own, where n begins (AnchoredSpan): when an edit before n moves it, moving the origin (Origin>>moveBy:) moves every span of n, those the trees interpreted from it share too. *)
+		
+		| base = n span start. origin = Origin start: base. |
+		^respanned: n
+			with: [:sp |
+				AnchoredSpan origin: origin from: sp start - base to: sp end - base
+			]
+	)
 	backslash = (
 		^92
 	)
@@ -1553,6 +1616,11 @@ when no rule applies. *)
 	openSeq = (
 		^{91. 92. }
 	)
+	public originOf: n = (
+		(* The origin of the anchored top-level node n. *)
+		
+		^n span origin
+	)
 	public parse: sourceName source: w host: host = (
 		(* Parses: lex, parse structurally, and resolve. Answers a Parsed, a
 LexFail, a ParseFailure, or nil when the structural parse is stuck. *)
@@ -1748,6 +1816,32 @@ bracket that does not parse. *)
 			contentSpan: raw contentSpan
 			statements: parsed
 			span: raw span
+	)
+	public respanned: n with: f = (
+		(* The node n with each span in it, sp, replaced by f value: sp. *)
+		
+		n isKindOfFinalNode ifTrue: [
+				^FinalNode contents: n contents span: (f value: n span)
+			].
+		^BlockNode contents: n contents
+			contentSpan: (f value: n contentSpan)
+			statements: (n statements collect: [:st | respannedStatement: st with: f ])
+			span: (f value: n span)
+	)
+	respannedLiteral: l with: f = (
+		^MarkupLiteral source: l sourceName
+			nodes: (l nodes collect: [:n | respanned: n with: f ])
+			span: (f value: l span)
+	)
+	respannedStatement: st with: f = (
+		st isComment ifTrue: [ ^CommentStatement span: (f value: st span) ].
+		^SendStatement comments: (st comments collect: [:c | f value: c ])
+			selector: st selector
+			arguments: (st arguments collect: [:e |
+					e respanned: f
+						literals: (e lits collect: [:l | respannedLiteral: l with: f ])
+				])
+			span: (f value: st span)
 	)
 	public rstrip: u = (
 		(* Remove one trailing space. *)

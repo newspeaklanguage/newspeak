@@ -44,14 +44,18 @@ Create a Bus Agent chat in the IDE whose Model field is <agent-name>, and talk.
 
 import argparse
 import atexit
+import base64
 import json
+import mimetypes
 import os
 import queue
 import re
 import shlex
 import signal
+import shutil
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 import urllib.error
@@ -289,22 +293,70 @@ def notices_text(request):
     return sys_text[i:].strip() if i >= 0 else ''
 
 
+_MEDIA_DIR = []
+
+
+def media_dir():
+    """A private directory for the images and documents a chat sends (an
+    upload_file result), made on first use and removed when the bridge exits.
+    Every claude run is given it with --add-dir, so the agent may Read there."""
+    if not _MEDIA_DIR:
+        d = tempfile.mkdtemp(prefix='bus-claude-media-')
+        atexit.register(shutil.rmtree, d, True)
+        _MEDIA_DIR.append(d)
+    return _MEDIA_DIR[0]
+
+
+def media_note(b):
+    """An image or document block, as a line the agent can act on. The prompt
+    is text, so the base64 data is not pasted in (it would be megabytes the agent
+    cannot see as a picture): it is saved to a file in media_dir(), which
+    Claude Code's Read tool shows as an image or reads as a PDF, and the line
+    says where."""
+    src = b.get('source') or {}
+    kind = b.get('type')
+    if src.get('type') != 'base64' or not isinstance(src.get('data'), str):
+        return f'[attached {kind}, not sent inline: {json.dumps(src)[:200]}]'
+    mime = src.get('media_type') or 'application/octet-stream'
+    name = re.sub(r'[^A-Za-z0-9._-]+', '_', str(b.get('title') or kind or 'attachment'))[:80]
+    ext = mimetypes.guess_extension(mime) or ''
+    if ext and not name.lower().endswith(ext):
+        name += ext
+    path = os.path.join(media_dir(), uuid.uuid4().hex[:8] + '-' + name)
+    try:
+        with open(path, 'wb') as f:
+            f.write(base64.b64decode(src['data']))
+    except (ValueError, OSError) as e:
+        return f'[attached {mime} {kind}, which could not be saved: {e}]'
+    return f'[attached {mime} {kind}, saved at {path} - use your Read tool on it to see it]'
+
+
 def block_text(content):
-    """Flatten one message's content to readable text, noting tool traffic."""
+    """Flatten one message's content to readable text, noting tool traffic.
+    Images and documents (an upload_file result, inside a tool_result or not)
+    become notes of where they were saved (media_note)."""
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
         return ''
     out = []
     for b in content:
+        if not isinstance(b, dict):
+            continue
         t = b.get('type')
         if t == 'text':
             out.append(b.get('text', ''))
+        elif t in ('image', 'document'):
+            out.append(media_note(b))
         elif t == 'tool_use':
             out.append(f'[called tool {b.get("name")} with {json.dumps(b.get("input", {}))}]')
         elif t == 'tool_result':
             inner = b.get('content')
-            out.append('[tool result: ' + (inner if isinstance(inner, str) else json.dumps(inner)) + ']')
+            if isinstance(inner, list):
+                inner = block_text(inner)
+            elif not isinstance(inner, str):
+                inner = json.dumps(inner)
+            out.append('[tool result: ' + inner + ']')
     return '\n'.join(out)
 
 
@@ -531,7 +583,11 @@ def run_claude(prompt, args, resume_session=None, hard_deadline=None, progress=N
     passed since the last line - a hung tool is the common failure, and it
     looks exactly like thinking - under `hard_deadline` (the absolute cap for
     the whole answer, retry included; --hard-cap from now by default)."""
-    cmd = [args.claude_bin, '-p', '--output-format', 'stream-json', '--verbose',
+    # --add-dir: where a chat's images and documents are saved (media_note), so
+    # the agent may Read them whatever its permission mode. It takes several
+    # directories, so it goes before an option, never last, where it would take
+    # a prompt passed as the final argument.
+    cmd = [args.claude_bin, '-p', '--add-dir', media_dir(), '--output-format', 'stream-json', '--verbose',
            '--include-partial-messages', '--append-system-prompt', PREAMBLE]
     # Passed on every run, resumed ones included: Claude Code records the system
     # prompt on a conversation's first request and replays that record on

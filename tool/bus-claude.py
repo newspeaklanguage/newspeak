@@ -824,7 +824,7 @@ class Bridge:
                   flush=True)
         except Exception as e:
             # The answer could not be delivered — most likely too large for the
-            # bus (the front door caps a message at 256 KB). Say so in a message
+            # bus (the front door caps a message at 8 MB). Say so in a message
             # small enough to get through, rather than leaving the chat to sit
             # out its watchdog knowing nothing.
             print(f'  [failed to post answer for {corr_id}: {e}]', file=sys.stderr, flush=True)

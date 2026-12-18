@@ -233,7 +233,12 @@ BUS_SUBSCRIBERS = []                                   # list[dict]
 BUS_HISTORY = collections.deque(maxlen=200)            # list[(id, payload_str)]
 BUS_NEXT_ID = [0]
 BUS_KEEPALIVE_S = 20
-BUS_MSG_CAP = 256 * 1024
+# A completion request carries the chat's whole conversation, attachments
+# included (an upload_file image or PDF, base64), so the cap must hold a few of
+# those: 8 MB (Gilad, 2026-12-18; it was 256 KB, which refused most of them).
+# BUS_HISTORY keeps the last 200 messages, so a burst of large ones can hold a
+# lot of memory until newer messages push them out.
+BUS_MSG_CAP = 8 * 1024 * 1024
 
 
 class HostServicesHandler(SimpleHTTPRequestHandler):

@@ -12,6 +12,14 @@ class NativeHost usingPlatform: p = (
 		private Resolver = p actors Resolver.
 		private thePlatform = p.
 		private zipClass ::= nil.
+		private jsonClass ::= nil.
+		private doorOrigin <String | UndefinedObject> (* The origin of the front door found on this machine (whenReady:), nil if none. *)
+		private doorConfig <Map | UndefinedObject> (* Its /_ns/config, decoded. *)
+		private doorState <Symbol | UndefinedObject> (* nil until it is looked for, #looking, then #known. *)
+		private doorWaiters <List | UndefinedObject>
+		private streams <List[EventStream] | UndefinedObject> (* The event streams open (busStream:onEvent:), which the delegate's callbacks find by their task. *)
+		private streamDelegate (* The NSURLSession delegate of every event stream, made once in a process (streamDelegateProcess). *)
+		private streamDelegateProcess
 	|
 ) (
 	lazy public fetcher = (* The host's fetcher (Fetcher): URLs from the network, and what a document reads from its server from local folders instead. *) Fetcher new.
@@ -48,6 +56,104 @@ class NativeHost usingPlatform: p = (
 							ifFalse: [ 'Damaged compressed data: Foundation could not decompress it' ])
 				].
 			^result asByteArray
+		)
+	) : ()
+	class EventStream url: u <String> handler: h <[:String :String | Object]> = (
+		(* A front door's event stream (Server-Sent Events, AI_BUS_GUIDE_2026-09-04.md section 2.3) held open, as a browser's EventSource holds one: NSURLSession delivers the response as it comes, to the session's delegate (streamDelegateInThisProcess) on the main queue, where the VM runs; each event, a run of lines that an empty one ends, goes to handler with its data (its data: lines, joined by line feeds) and its id (nil for none). When the stream ends or fails it is opened again two seconds later, asking for what it missed (Last-Event-ID); a refusal (a status of 400 or more: no bus, or a stale token) ends it for good. *)
+		
+		|
+			url <String> = u.
+			handler = h.
+			pending <String> ::= ''.
+			dataLines <List[String]> ::= List new.
+			eventId <String | UndefinedObject>
+			lastId <String | UndefinedObject>
+			public task
+			session
+		|
+	) (
+		dispatch = (
+			| data id |
+			dataLines isEmpty ifTrue: [ ^eventId:: nil ].
+			data:: dataLines first.
+			2 to: dataLines size
+				do: [:i | data:: data , (String fromRunes: {10. }) , (dataLines at: i) ].
+			id:: eventId.
+			dataLines:: List new.
+			eventId:: nil.
+			[ handler value: data value: id ] on: Error
+				do: [:e | ('[bus] handling an event: ' , e printString) out ]
+		)
+		public ended: error = (
+			| status |
+			streams remove: self ifAbsent: [].
+			status:: [
+				task response isNil ifTrue: [ 0 ] ifFalse: [ task response statusCode ]
+			] on: Error do: [:e | 0 ].
+			session finishTasksAndInvalidate.
+			task:: nil.
+			status >= 400 ifTrue: [
+					^('[bus] the front door refused the event stream (HTTP ' , status printString , ')') out
+				].
+			thePlatform actors Timer after: 2000 do: [ open ]
+		)
+		line: text <String> = (
+			| colon field value |
+			text isEmpty ifTrue: [ ^dispatch ].
+			(text at: 1) = 58 ifTrue: [ ^self ].
+			colon:: text indexOf: ':'.
+			colon = 0 ifTrue: [
+					field:: text.
+					value:: ''
+				]
+				ifFalse: [
+					field:: text copyFrom: 1 to: colon - 1.
+					value:: text copyFrom: colon + 1 to: text size.
+					(value isEmpty not and: [ (value at: 1) = 32 ]) ifTrue: [
+							value:: value copyFrom: 2 to: value size
+						]
+				].
+			field = 'data' ifTrue: [ dataLines add: value ].
+			field = 'id' ifTrue: [
+					eventId:: value.
+					lastId:: value
+				]
+		)
+		public open = (
+			| request |
+			request:: (global at: 'NSMutableURLRequest') requestWithURL: ((global at: 'NSURL') URLWithString: url).
+			request setValue: 'text/event-stream' forHTTPHeaderField: 'Accept'.
+			lastId isNil ifFalse: [
+					request setValue: lastId forHTTPHeaderField: 'Last-Event-ID'
+				].
+			pending:: ''.
+			dataLines:: List new.
+			eventId:: nil.
+			session:: (global at: 'NSURLSession') sessionWithConfiguration: (global at: 'NSURLSessionConfiguration') defaultSessionConfiguration
+				delegate: streamDelegateInThisProcess
+				delegateQueue: (global at: 'NSOperationQueue') mainQueue.
+			task:: session dataTaskWithRequest: request.
+			streams isNil ifTrue: [ streams:: List new ].
+			streams add: self.
+			task resume
+		)
+		public received: bytes <ByteArray> = (
+			| start lf |
+			pending:: pending , (bytes copyStringFrom: 1 to: bytes size).
+			start:: 1.
+			[
+				lf:: pending indexOf: (String fromRunes: {10. }) startingAt: start.
+				lf > 0
+			] whileTrue: [
+					| text |
+					text:: pending copyFrom: start to: lf - 1.
+					(text isEmpty not and: [ (text at: text size) = 13 ]) ifTrue: [
+							text:: text copyFrom: 1 to: text size - 1
+						].
+					line: text.
+					start:: lf + 1
+				].
+			pending:: pending copyFrom: start to: pending size
 		)
 	) : ()
 	public class Fetcher new = (
@@ -663,6 +769,36 @@ class NativeHost usingPlatform: p = (
 				]
 		)
 	) : ()
+	public class Performer new = (
+		(* Host's Performer, with one participant: an exchange (the request's text, and op, which performs it and calls exactly one of an ok block, with the reply's text, and a fail block, with why) is performed here, and answered as a promise of the reply's text. *)
+		
+	) (
+		public performText: request <String> via: op <[:[:String | Object] :[:String | Object] | Object]> ^<Promise[String]> = (
+			| r = Resolver new. |
+			[
+				op value: [:text | [ r fulfill: text ] on: Error do: [:e | nil ] ]
+					value: [:reason | [ r break: reason ] on: Error do: [:e | nil ] ]
+			] on: Error
+				do: [:e |
+					[
+						r break: (e messageText isNil ifTrue: [ e printString ]
+								ifFalse: [ e messageText ])
+					] on: Error do: [:e2 | nil ]
+				].
+			^r promise
+		)
+		public performText: request <String> via: op <[:[:String | Object] :[:String | Object] | Object]> canPerformHere: able <Boolean> ^<Promise[String]> = (
+			(* With no other participant, an exchange that cannot be carried out from here cannot be carried out at all. *)
+			
+			able ifTrue: [ ^performText: request via: op ].
+			^Promise broken: 'This exchange cannot be carried out from here, and this session has no other participant that could carry it out.'
+		)
+		public shareText: request <String> via: op <[:[:String | Object] :[:String | Object] | Object]> ^<Promise[String]> = (
+			(* One participant: its text is the session's. *)
+			
+			^performText: request via: op
+		)
+	) : ()
 	public class Secrets prefix: q <String> = (
 		(* The secrets under prefix, kept in the login Keychain as generic passwords of the service Newspeak, each under the account prefix , key: Keychain Access shows them there. A missing secret is nil; a Keychain failure is signalled with its status (never the secret). *)
 		
@@ -741,13 +877,66 @@ class NativeHost usingPlatform: p = (
 			settingsStore removeKey: prefix , key ifAbsent: []
 		)
 	) : ()
+	public base64OfChosenFile: f ^<Promise[String]> = (
+		(* A promise of the bytes of a file the user chose (ChosenFile), as base64 text (a model's media attachment carries it so), as every host answers it: by Foundation (NSData's base64EncodedStringWithOptions:). *)
+		
+		^[
+			Promise fulfilled: (((global at: 'NSData') dataWithData: f bytes) base64EncodedStringWithOptions: 0)
+		] on: Error
+			do: [:e |
+				Promise broken: 'Could not read ' , (f at: #name) printString , ': ' , (e messageText isNil ifTrue: [
+							e printString
+						]
+						ifFalse: [ e messageText ])
+			]
+	)
 	public busAvailable ^<Boolean> = (
-		^false
+		(* Whether the front door found on this machine (whenReady:) carries the agent bus (it was started with --bus). *)
+		
+		doorConfig isNil ifTrue: [ ^false ].
+		^true = (doorConfig at: 'bus' ifAbsent: [ false ])
+	)
+	public busGet: path <String> headers: hdrs <List[{String. String}] | UndefinedObject> ^<Promise[String]> = (
+		(* The front door's agent bus (AI_BUS_GUIDE_2026-09-04.md), as every host gives it: GET path (/_ns/token, /_ns/bus/agents) at serviceOrigin, with request headers hdrs ({name. value} pairs, or nil): a promise of the response's text, broken with why on a failure or a status that is not a success. *)
+		
+		doorOrigin isNil ifTrue: [
+				^Promise broken: 'No front door was found on this machine'
+			].
+		^fetcher fetchText: doorOrigin , path headers: hdrs body: nil
+	)
+	public busPost: path <String> headers: hdrs <List[{String. String}] | UndefinedObject> body: text <String> ^<Promise[String]> = (
+		(* POST text (JSON, already encoded) to path at serviceOrigin, as busGet:headers: GETs: a promise of the response's text. *)
+		
+		doorOrigin isNil ifTrue: [
+				^Promise broken: 'No front door was found on this machine'
+			].
+		^fetcher fetchText: doorOrigin , path headers: hdrs body: text
+	)
+	public busStream: path <String> onEvent: handler <[:String :String | Object]> = (
+		(* Hold the front door's event stream at path (Server-Sent Events) open, as every host does: handler is given each event's data and its id (nil for none) (EventStream). Answers the stream, nil when there is no front door. *)
+		
+		| stream |
+		doorOrigin isNil ifTrue: [ ^nil ].
+		stream:: EventStream url: doorOrigin , path handler: handler.
+		stream open.
+		^stream
 	)
 	public bytesOfChosenFile: f ^<Promise[ByteArray]> = (
 		(* A promise of the host bytes of a file the user chose (FileChooserFragment's ChosenFile), as every host answers it. *)
 		
 		^f readBytes
+	)
+	candidateOrigin ^<String> = (
+		(* Where a front door is looked for: the origin the environment variable NEWSPEAK_SERVICE_ORIGIN names, else http://localhost:8080, where tool/cors-proxy.py serves by default. *)
+		
+		| named |
+		named:: (global at: 'NSProcessInfo') processInfo environment objectForKey: 'NEWSPEAK_SERVICE_ORIGIN'.
+		^named isNil ifTrue: [ 'http://localhost:8080' ] ifFalse: [ named ]
+	)
+	decodeJSON: text <String> = (
+		jsonClass isNil ifTrue: [ ^nil ].
+		^[ (jsonClass usingPlatform: thePlatform) decode: text ] on: Error
+			do: [:e | nil ]
 	)
 	public fetchAvailable ^<Boolean> = (
 		^false
@@ -790,6 +979,11 @@ class NativeHost usingPlatform: p = (
 			].
 		^path
 	)
+	public jsonModule: module = (
+		(* The JSON module this host reads its front door's answers with, which the platform gives it (NativeRuntime makes its host so). *)
+		
+		jsonClass:: module
+	)
 	makeZip = (
 		zipClass isNil ifTrue: [
 				^Error signal: 'This host was given no Zip module (NativeHost zipModule:)'
@@ -797,7 +991,9 @@ class NativeHost usingPlatform: p = (
 		^zipClass usingPlatform: thePlatform compression: Compression new
 	)
 	public performer = (
-		^nil
+		(* As Host's: the exchanges a caller carries out itself (the agent bus's completions), which a shared session would have one participant perform. Natively there is one participant, so they are performed here (Performer). *)
+		
+		^Performer new
 	)
 	public saveBytes: bytes <ByteArray> suggestedName: name <String> ^<Promise[String]> = (
 		(* Save bytes to a file the user names in the system's Save dialog (NSSavePanel), name suggested: attached as a sheet to the key window (else the main one, else the frontmost), so that only that window waits for it (no modal dialogs: Gilad, 2026-12-04), or, with no window, a dialog of its own that blocks nothing. Answers a promise of the file's path, fulfilled once the file is written (whole, by the VM), broken with 'canceled' if the dialog is dismissed, or with what went wrong if the file cannot be written. The completion handler is an expat the host holds: it is released when it has run. *)
@@ -859,12 +1055,64 @@ class NativeHost usingPlatform: p = (
 		^global
 	)
 	public serviceOrigin = (
-		^nil
+		(* The origin of the front door found on this machine (whenReady:), nil if none. *)
+		
+		^doorOrigin
 	)
 	public settingsFor: prefix <String> ^<Settings> = (
 		(* The settings under prefix, and only those. *)
 		
 		^Settings prefix: prefix
+	)
+	settleDoor = (
+		| waiters |
+		doorState:: #known.
+		waiters:: doorWaiters.
+		doorWaiters:: nil.
+		waiters isNil ifFalse: [
+				waiters do: [:b | [ b value: self ] on: Error do: [:e | nil ] ]
+			]
+	)
+	streamDelegateInThisProcess = (
+		(* The delegate of every event stream's session: an EastasiaEventStreamDelegate, whose class is defined once in a process (defined again in a new one, after the image is restored there), and which hands what its sessions deliver to the stream whose task it is. *)
+		
+		| process class |
+		process:: (global at: 'NSProcessInfo') processInfo processIdentifier.
+		(streamDelegateProcess = process and: [ streamDelegate isNil not ]) ifTrue: [
+				^streamDelegate
+			].
+		class:: global subclassOf: (global at: 'NSObject')
+			named: 'EastasiaEventStreamDelegate'.
+		class addMethod: 'URLSession:dataTask:didReceiveData:'
+			implementation: [:delegate :session :task :data |
+				[
+					| stream = streamOfTask: task. |
+					stream isNil ifFalse: [ stream received: data asByteArray ]
+				] on: Error
+					do: [:e | ('[bus] reading the event stream: ' , e printString) out ].
+				nil
+			]
+			types: 'v@:@@@'.
+		class addMethod: 'URLSession:task:didCompleteWithError:'
+			implementation: [:delegate :session :task :error |
+				[
+					| stream = streamOfTask: task. |
+					stream isNil ifFalse: [ stream ended: error ]
+				] on: Error
+					do: [:e | ('[bus] ending the event stream: ' , e printString) out ].
+				nil
+			]
+			types: 'v@:@@@'.
+		streamDelegate:: class new.
+		streamDelegateProcess:: process.
+		^streamDelegate
+	)
+	streamOfTask: task = (
+		streams isNil ifTrue: [ ^nil ].
+		streams do: [:s |
+				(s task isNil not and: [ s task isSameHostObject: task ]) ifTrue: [ ^s ]
+			].
+		^nil
 	)
 	public textOfChosenFile: f ^<Promise[String]> = (
 		(* A promise of the text (UTF-8) of a file the user chose, as every host answers it. *)
@@ -872,9 +1120,25 @@ class NativeHost usingPlatform: p = (
 		^f text
 	)
 	public whenReady: onKnown <[:NativeHost | Object]> = (
-		(* As Host's: here nothing is discovered, so at once. *)
+		(* As Host's: once it is known whether a front door (tool/cors-proxy.py, which carries the agent bus, AI_BUS_GUIDE_2026-09-04.md) serves this machine at candidateOrigin, asked once, by its /_ns/config; with none there, at once after the connection is refused. The web's front door serves the page, so the browser finds it where the page came from; natively there is no page. *)
 		
-		onKnown value: self
+		#known = doorState ifTrue: [ ^onKnown value: self ].
+		doorWaiters isNil ifTrue: [ doorWaiters:: List new ].
+		doorWaiters add: onKnown.
+		#looking = doorState ifTrue: [ ^self ].
+		doorState:: #looking.
+		Promise when: (fetcher fetchText: candidateOrigin , '/_ns/config'
+				headers: nil
+				body: nil)
+			fulfilled: [:text |
+				| config = decodeJSON: text. |
+				config isKindOfMap ifTrue: [
+						doorConfig:: config.
+						doorOrigin:: candidateOrigin
+					].
+				settleDoor
+			]
+			broken: [:why | settleDoor ]
 	)
 	public zipModule: zipModule = (
 		(* The Zip module this host's zip service is made from, which the platform gives it (NativeRuntime makes its host so). *)

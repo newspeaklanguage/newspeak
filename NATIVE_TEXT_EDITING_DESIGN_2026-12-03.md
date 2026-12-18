@@ -417,6 +417,20 @@ of item 1. Once they are Emmanuel, the scene view shows them. The bubbles
 (`chatBubbleHtml:role:`) become an Emmanuel template's blocks or amplets;
 to be settled with the Emmanuel session.
 
+**Done 2026-12-17.** Chat documents are Emmanuel documents whose turns are
+`chatTurn:role:` amplets. Each Hopscotch answers a turn's bubble as a
+fragment, `chatBubble:role:`: HopscotchForHTML5's is the HTML of
+`chatBubbleHtml:role:`, HopscotchForScenes's a framed paragraph in the same
+colours. The chat's subjects and presenters (`AIChatSetupSubject`,
+`AIChatSetupPresenter`, `ChatSubject`, `ChatPresenter`,
+`ChatStatusPresenter`, `ChatInputPresenter`) moved out of both Hopscotches
+into AI_IDE_Support, one copy for every host. They keep API keys in the
+host's secrets and read time from the platform's clock. The native
+Hopscotch gained `liveLabel:every:`. AI access was already native: AIAccess
+works on Newspeak values, and NativeHost's fetcher uses NSURLSession. A chat
+turn, inline and in a chat document, was checked against a local
+OpenAI-compatible stand-in, natively and on the web.
+
 ## 5. Steps
 
 Each with headless probes (Eastasia and Eurasia) and native-window probes,
@@ -974,7 +988,8 @@ Following the native start-up, failure by failure (`native-ide.sh check`):
    inbox, `chatBubbleHtml:role:`. Placeholders where nothing native exists
    yet: `HTMLFragment` shows its text without tags; `FileChooserFragment`
    and the AI chat's presenters (`NotYetNativePresenter` subclasses) say
-   they are not native yet.
+   they are not native yet. (The chat presenters are native since
+   2026-12-17, shared in AI_IDE_Support; see "AI chat records".)
 
 5. **Browsing's backup pieces removed** (after the Emmanuel session
    committed, 2e0e2d7a): the toolbar's Save button (`saveAll`, with its help

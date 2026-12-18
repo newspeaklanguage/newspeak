@@ -16,8 +16,11 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 	lazy private beforeDisplayActions = (* What runs before each display (beforeDisplay:). *) List new.
 	lazy private bitmaps ::= Map new.
 	lazy private decoded ::= Map new.
+	lazy private drawingNow ::= (* Whether a view is drawing (drawRect:): damage reported meanwhile is kept for after (lateDamage). *) false.
 	lazy private fonts = Map new.
+	lazy private lateDamage ::= (* {view. rectangle} of damage reported while a view drew, to be reported again once it has (repostLateDamage). *) List new.
 	lazy private lines ::= Map new.
+	lazy private repostBlock ::= (* The host block that reports lateDamage again, made when first needed; nil after a restore. *) nil.
 	lazy private runLoopObserver ::= (* The main run loop's observer that runs them, made when the first is added; nil after a restore (forgetHostObjects). *) nil.
 	lazy private textMetrics ::= Map new.
 	lazy private timing = (* Whether to print slow events and drawing (timed:do:): when the environment variable NEWSPEAK_TIMING is set. *) ((global at: 'NSProcessInfo') processInfo environment objectForKey: 'NEWSPEAK_TIMING') isNil not.
@@ -152,7 +155,7 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		)
 	) : ()
 	public beforeDisplay: action <[]> = (
-		(* Run action in every turn of the main run loop, after its events and timers and before AppKit draws (kCFRunLoopBeforeWaiting, ahead of Core Animation's commit), and again as a view begins to draw (drawRect:), since AppKit may draw before the observer runs (the first time a toggle opened, a frame was drawn with its new boxes not yet laid out): where the owner of what a scene shows settles it (SceneLayout's settle), so that what a turn changed is laid out once, and never drawn before it is. Settling a settled tree does nothing. An action added again is not added twice. *)
+		(* Run action in every turn of the main run loop, after its events and timers and before AppKit draws (kCFRunLoopBeforeWaiting, ahead of Core Animation's commit), after each event the scene's view dispatches (timed:do:), since AppKit may draw the window right after an event, before the observer runs, and as a view begins to draw (drawRect:), should anything else have changed it since: where the owner of what a scene shows settles it (SceneLayout's settle), so that what a turn changed is laid out once, and never drawn before it is. Settling a settled tree does nothing. An action added again is not added twice. *)
 		
 		(beforeDisplayActions includes: action) ifFalse: [
 				beforeDisplayActions add: action
@@ -365,8 +368,11 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 			implementation: [:view :info |
 				| p handled |
 				p:: view convertPoint: info draggingLocation fromView: nil.
-				handled:: (dispatcherOf: view) drop: (droppedFilesOf: info)
-					at: (tree Point x: (p at: 'x') y: (p at: 'y')).
+				timed: 'drop'
+					do: [
+						handled:: (dispatcherOf: view) drop: (droppedFilesOf: info)
+							at: (tree Point x: (p at: 'x') y: (p at: 'y'))
+					].
 				handled isNil not
 			]
 			types: 'B@:@'.
@@ -425,14 +431,18 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 			implementation: [:view :dirty |
 				| scene |
 				scene:: sceneOf: view.
-				beforeDisplayActions do: [:each | each value ].
-				scene isNil ifFalse: [
-						timed: 'draw'
-							do: [
-								scene renderOn: (CGCanvas context: (global at: 'NSGraphicsContext') currentContext CGContext)
-									within: (rectFrom: dirty)
-							]
-					].
+				drawingNow:: true.
+				[
+					beforeDisplayActions do: [:each | each value ].
+					scene isNil ifFalse: [
+							timed: 'draw'
+								do: [
+									scene renderOn: (CGCanvas context: (global at: 'NSGraphicsContext') currentContext CGContext)
+										within: (rectFrom: dirty)
+								]
+						]
+				] ensure: [ drawingNow:: false ].
+				lateDamage isEmpty ifFalse: [ repostLateDamage ].
 				nil
 			].
 		class register.
@@ -475,6 +485,9 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		
 		fonts removeAll.
 		runLoopObserver:: nil.
+		repostBlock:: nil.
+		lateDamage:: List new.
+		drawingNow:: false.
 		decoded:: Map new.
 		lines:: Map new.
 		textMetrics:: Map new.
@@ -541,6 +554,26 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 	release: cf = (
 		cf isNil ifFalse: [ fn: 'CFRelease' with: {cf. } ]
 	)
+	repostLateDamage = (
+		(* Report again, once the draw under way is over, the damage reported while it drew (its scene settled as it began, laying out boxes made since the last settle): the draw's rectangle was fixed before, and AppKit does not draw again what is marked while it draws. A block the main run loop runs next (CFRunLoopPerformBlock), and wakes for, reports it. *)
+		
+		| main |
+		repostBlock isNil ifTrue: [
+				repostBlock:: global block: [
+						| late = lateDamage. |
+						lateDamage:: List new.
+						late do: [:each |
+								(each at: 1) setNeedsDisplayInRect: (cgRect: (each at: 2))
+							].
+						nil
+					]
+					signature: 'v'
+			].
+		main:: fn: 'CFRunLoopGetMain' with: {}.
+		fn: 'CFRunLoopPerformBlock'
+			with: {main. global at: 'kCFRunLoopCommonModes'. repostBlock. }.
+		fn: 'CFRunLoopWakeUp' with: {main. }
+	)
 	public sceneOf: view = (
 		(* The scene view shows, or nil. *)
 		
@@ -549,14 +582,17 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		^entry isNil ifTrue: [ nil ] ifFalse: [ entry at: 2 ]
 	)
 	timed: label <String> do: action = (
-		(* Run action; when the environment variable NEWSPEAK_TIMING is set, print how long it took if that was 15 ms or more, for finding what makes the GUI slow. *)
+		(* Run action, an event's dispatch (a mouse's, a wheel's, a key's, and text input in it) or a draw; when the environment variable NEWSPEAK_TIMING is set, print how long it took if that was 15 ms or more, for finding what makes the GUI slow. After an event, what it changed is settled at once (the actions of beforeDisplay:): AppKit may draw the window right after an event, before the run loop's observer, and a scene laid out only as the draw begins (drawRect:) is drawn only where it was damaged before, since what the layout damages then is not redrawn (the first time a toggle opened, only part of what it showed was drawn). *)
 		
 		| start ms |
-		timing ifFalse: [ ^action value ].
-		start:: now.
-		action value.
-		ms:: (now - start * 1000) rounded asInteger.
-		ms >= 15 ifTrue: [ ('[timing] ' , label , ' ' , ms printString , ' ms') out ]
+		timing ifTrue: [
+				start:: now.
+				action value.
+				ms:: (now - start * 1000) rounded asInteger.
+				ms >= 15 ifTrue: [ ('[timing] ' , label , ' ' , ms printString , ' ms') out ]
+			]
+			ifFalse: [ action value ].
+		'draw' = label ifFalse: [ beforeDisplayActions do: [:each | each value ] ]
 	)
 	public viewShowing: scene frame: r = (
 		(* A new SceneView of frame r showing scene. *)
@@ -568,7 +604,10 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		views add: {view. scene. tree Dispatcher scene: scene
 				measurer: (CGCanvas context: nil). }.
 		scene measurer: (CGCanvas context: nil).
-		scene onDamage: [:damage | view setNeedsDisplayInRect: (cgRect: damage) ].
+		scene onDamage: [:damage |
+				drawingNow ifTrue: [ lateDamage add: {view. damage. } ]
+					ifFalse: [ view setNeedsDisplayInRect: (cgRect: damage) ]
+			].
 		^view
 	)
 ) : ()

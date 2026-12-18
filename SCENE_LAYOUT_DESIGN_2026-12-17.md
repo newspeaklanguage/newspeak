@@ -540,7 +540,7 @@ relayout of the manual takes about 50 ms (step 2's took 7), which only
 the checks pay; baselines (L6) are reported but nothing aligns by them
 yet; 6.3's randomized corpus driver is three fixed scenarios so far.
 
-**After the steps (2026-12-17, uncommitted).** Two reports from using it.
+**After the steps (2026-12-17, committed as `4b4a4629`).** Two reports from using it.
 A first-opened toggle showed its text as a dark smudge for a frame: a
 probe found AppKit drawing while the tree was dirty after each toggle
 click (the run loop observer is not always the last thing before a
@@ -556,6 +556,21 @@ now keeps its own maximum across (CSS stretches an auto size, which
 `max-width` still bounds), in rows, columns, wrapped rows, lazy lists and
 stacks. Checks as before, no violation; Example Zero's live view is 400
 points wide and centred beside its raw view.
+
+**Then (2026-12-17, uncommitted).** With the smudge gone, a first-opened
+toggle (a transcluded document's toolbar, a class) showed only part of
+what it held until it was closed and opened again. Stale paint, not
+stale layout: AppKit draws a window right after an event, and after a
+timer, before the run loop's observer settles the scene, so the settle
+that `drawRect:` begins with laid the toggle's new boxes out during the
+draw; AppKit does not draw again what is damaged while it draws, so only
+the rectangle fixed beforehand was painted. A probe counted it: the first
+open reported 384 damages during a draw, a reopen about 30. Now
+`SceneTreeCoreGraphics` settles after every event its view dispatches
+(`timed:do:`), and damage reported while a view draws is kept and
+reported again once the draw is over (`repostLateDamage`, a block the
+main run loop runs next, `CFRunLoopPerformBlock`, and is woken for).
+Checks as before.
 
 Steps 2 and 3 can be one change if the checks of step 1 show it is easier
 that way; step 4 depends on 3, step 5 on 2.

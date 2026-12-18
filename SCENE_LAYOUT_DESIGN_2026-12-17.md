@@ -202,6 +202,41 @@ layout is done:
 `laidOutParagraph` and `surface originOf:` (about 30 sites); they become
 calls on the flow box, and `laidOutParagraph` is no longer exposed.
 
+### 3.7 Zoom (added 2026-12-18, for slides)
+
+A slide on the web is a canvas 1080 CSS pixels wide (at least 675 high),
+zoomed to the width it has, never above 1 (`zoom` on the slide element), so
+that its text, images and layout shrink together. Natively a box may be
+**zoomed**: given a natural width `w` (`zoomWidth: w`), it lays its content
+out as a stack whose width is exactly `w`, and draws it scaled by
+`s = min(1, maxWidth / w)` of the constraint it is given (1 when there is no
+bound); it takes `s` times its content's size in its parent. Heights in its
+constraint are divided by `s` on the way down. It has no padding of its own
+(a zoomed box wraps the box that has the slide's padding and background), so
+that everything it holds is scaled alike.
+
+The scale lives where the scroll offset already does: in the transform of
+the box's inner group, which maps its children's coordinates to its own.
+Children keep their frames in unscaled coordinates; drawing, hit-testing
+and damage go through the scene tree's transforms and need nothing new.
+
+What does not go through transforms today is `viewOrigin`, which adds
+frames and scroll offsets, and the clients that add a rectangle to it (an
+input method's caret rectangle, scrolling a caret or a block into view, a
+menu's anchor, Ampleforth's marks and its point-to-place arithmetic in the
+surface's coordinates). Two queries replace that arithmetic:
+
+- `transformTo: ancestor` (an `Affine` from the box's coordinates to the
+  ancestor's; to the view with nil), of which `viewOrigin` is the image of
+  the origin;
+- `rect: r in: ancestor` (a rectangle in the box's coordinates as it is in
+  the ancestor's: scaled and moved; zoom never rotates, so it stays a
+  rectangle).
+
+The checks (6.1) compare a zoomed box's child with the box's size divided by
+its scale. A scrolling box inside a zoomed one scrolls in its own
+(unscaled) units; scrolling into view converts the distance with the scale.
+
 ## 4. Invalidation and timing
 
 - **Every mutation invalidates.** Adding, removing or reordering children,
@@ -571,6 +606,25 @@ open reported 384 damages during a draw, a reopen about 30. Now
 reported again once the draw is over (`repostLateDamage`, a block the
 main run loop runs next, `CFRunLoopPerformBlock`, and is woken for).
 Checks as before.
+
+**Zoom (2026-12-18, uncommitted at writing).** Section 3.7, for slides. In
+SceneLayout: `zoomWidth:` makes a box zoomed (`arrangeZoomed:measuring:`,
+its scale `zoom`, kept in the inner group's transform with the scroll
+offset, `innerTransform`); `transformTo:` and `rect:in:` answer geometry
+through frames, scroll offsets and zooms, and `viewOrigin` is now
+`transformTo: nil` of the origin; the checks compare a zoomed box's
+children with its size divided by its scale. In HopscotchForScenes: a
+`ZoomComposer` (`zoomed:width:`), a `minHeight` on `PaddedFrameComposer`,
+and the editing surface's `rect:of:` and `pointIn:at:` beside `originOf:`;
+the text editor's caret rectangle for input methods and a menu's anchor go
+through `rect:in:`. EmmanuelScenePresenters' `DocumentPresenter` shows a
+slide as the HTML library does: 1080 wide, at least 675 high, padded 12 by
+20, zoomed to fit. AmpleforthScene's marks, its nearest place to a point,
+its moves up and down a line, its caret rectangle for input methods and
+keeping the caret in view all map through the surface's transforms instead
+of adding an origin, so editing a scaled slide places the caret where it is
+clicked. Checked natively: a slide beside the raw view, drawn at about
+three quarters, a click at the end of a word and typing there.
 
 Steps 2 and 3 can be one change if the checks of step 1 show it is easier
 that way; step 4 depends on 3, step 5 on 2.

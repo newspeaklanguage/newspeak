@@ -35,22 +35,6 @@ if [ ! -f "${REFLECTOR}/reflector.js" ]; then
     exit 1
 fi
 
-# The node on PATH if it works (fnm's native default, from ~/.bash_profile); else
-# fnm's default by its stable path. (emsdk's node, once the last resort, went
-# with psoup's build.)
-for NODE_BIN in "$HOME/.local/share/fnm/aliases/default/bin"; do
-    node --version > /dev/null 2>&1 && break
-    if [ -n "${NODE_BIN}" ] && [ -x "${NODE_BIN}/node" ]; then
-        PATH="${NODE_BIN}:${PATH}"
-        export PATH
-        hash -r  # forget the node already looked up on the old PATH
-    fi
-done
-if ! node --version > /dev/null 2>&1; then
-    printf "\nERROR: no usable node found (looked on PATH and in fnm's default).\n\n"
-    exit 1
-fi
-
 if lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN > /dev/null 2>&1; then
     printf "A server is already listening on port %s:\n" "${PORT}"
     lsof -nP -iTCP:"${PORT}" -sTCP:LISTEN
@@ -63,7 +47,9 @@ if [ ! -d "${REFLECTOR}/node_modules" ]; then
     ( cd "${REFLECTOR}" && npm install --no-audit --no-fund )
 fi
 
-printf "node      %s\n" "$(node --version)"
+. ./croquet-node.sh
+select_croquet_node
+printf "node      %s\n" "$("$CROQUET_NODE" --version)"
 printf "reflector %s\n" "${REFLECTOR}"
 printf "listening ws://localhost:%s/\n\n" "${PORT}"
 
@@ -73,4 +59,4 @@ printf "listening ws://localhost:%s/\n\n" "${PORT}"
 # npm start would pipe through pino-pretty; raw JSON is easier to grep, e.g.
 #   grep '"event":"join"' reflector.log
 cd "${REFLECTOR}"
-exec node reflector.js --standalone --storage=none --no-loglatency
+exec "$CROQUET_NODE" reflector.js --standalone --storage=none --no-loglatency

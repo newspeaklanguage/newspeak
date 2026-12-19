@@ -98,6 +98,8 @@ reflector_pids() {
 }
 
 if [ "${RESTART}" = yes ]; then
+    . ./croquet-node.sh
+    select_croquet_node
     PIDS="$(reflector_pids)"
     if [ -n "${PIDS}" ]; then
         printf "Stopping reflector (pid %s)...\n" "${PIDS}"
@@ -110,17 +112,8 @@ if [ "${RESTART}" = yes ]; then
         printf "ERROR: reflector not found at %s -- not restarting.\n" "${REFLECTOR}"
         exit 1
     fi
-    # As run-croquet-reflector.sh: node on PATH, else fnm's default.
-    for NODE_BIN in "$HOME/.local/share/fnm/aliases/default/bin"; do
-        node --version > /dev/null 2>&1 && break
-        if [ -n "${NODE_BIN}" ] && [ -x "${NODE_BIN}/node" ]; then
-            PATH="${NODE_BIN}:${PATH}"
-            export PATH
-            hash -r  # forget the node already looked up on the old PATH
-        fi
-    done
     printf "Starting reflector (log: %s/reflector.log)...\n" "${REFLECTOR}"
-    ( cd "${REFLECTOR}" && nohup node reflector.js --standalone --storage=none --no-loglatency > reflector.log 2>&1 & )
+    ( cd "${REFLECTOR}" && nohup "$CROQUET_NODE" reflector.js --standalone --storage=none --no-loglatency > reflector.log 2>&1 & )
     sleep 1
     if [ -n "$(reflector_pids)" ]; then
         printf "Reflector restarted; all previous in-memory session state is gone.\n"

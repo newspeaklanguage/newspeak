@@ -1,44 +1,24 @@
-/* Typing in an Ampleforth document's LIVE (WYSIWYG) view must reach the other
-   clients. It did not between 2026-09-12 (9141e50, which stopped publishing
-   programmatic editor changes) and 2026-09-19: the live view writes what was
-   typed into the raw pane, that write was a plain setValue, setValue-origin
-   changes are not published, and native contenteditable insertion is not a
-   Newspeak event either - so nothing was published at all. Every client
-   replayed the recorded history, stopped where it ended, and then edited
-   locally with no effect on the others, with no console error, because the
-   divergence alarm only fires for events that WERE recorded. The fix tags the
-   live view's write 'liveview' (Documents updater, CodeMirrorFragment
-   text:origin:), which isUserOrigin: accepts.
+/* Two independent Chrome clients on the local reflector and file server.
+   Default: the Eurasia IDE. A late joiner must follow workspace navigation
+   and evaluation, then receive edits typed with the raw pane closed.
+   Check recorded events as well as text: matching stale views can otherwise
+   look synchronized. Viewer mode tests replay and reverse navigation.
 
-     croquet-probes/run.sh ampleforth-sync-probe.js [js]
+     croquet-probes/run.sh ampleforth-sync-probe.js [viewer|js]
 
-   N (12 characters)  CADENCE_MS (120)  NS_PAGE (croquetpsoup-test.html)
-   NS_SNAPSHOT (CroquetHopscotchWebIDE-TEST.vfuel)
-
-   Negative control - a green probe proves nothing on its own. Build the same
-   tree with the fix undone and run against it; the first assertion must fail:
-
-     cd tool && ./build-bugged-test-vfuel.sh
-     NS_SNAPSHOT=CroquetHopscotchWebIDE-BUG.vfuel \
-       croquet-probes/run.sh ampleforth-sync-probe.js
-
-   The first assertion is the regression itself: typing in the live view must
-   record events. A probe that only compared the two views would have passed
-   for a week while nothing synchronized, because both views were equally
-   stale.
-
-   The navigation was the hard part and is now solved with no production code
-   at all: `ide browsing navigateTo:` (see openDocument below). An earlier note
-   here concluded that only a click from a presenter could navigate, because
-   the verb is on neither the Workspace model nor `ide`; it is on the Browsing
-   module, put there for the AI tools, which have no presenter either. */
+   N (12 characters), CADENCE_MS (120). NS_PAGE or NS_SNAPSHOT selects
+   the legacy snapshot page. */
 const { spawn } = require('child_process');
 const http = require('http');
 const WebSocket = require('ws');
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
-const SESSION = 'ample' + Math.floor(Date.now() / 1000);
+const SESSION = 'ample-' + process.pid + '-' + Date.now();
 const JS = process.argv[2] === 'js';
-const PAGE = JS ? 'CroquetJSIDE-TEST.html?sessionId='
+const VIEWER = process.argv[2] === 'viewer';
+const PAGE = VIEWER ? 'eurasia-croquet.html?app=viewer&docName=About&sessionId='
+                : !JS && !process.env.NS_PAGE && !process.env.NS_SNAPSHOT
+                ? 'eurasia-croquet.html?app=ide&sessionId='
+                : JS ? 'CroquetJSIDE-TEST.html?sessionId='
                 : (process.env.NS_PAGE || 'croquetpsoup-test.html') + '?snapshot=' +
                   (process.env.NS_SNAPSHOT || 'CroquetHopscotchWebIDE-TEST.vfuel') + '&sessionId=';
 const URL = 'http://localhost:8080/' + PAGE + SESSION + '&pwd=test&appId=org.newspeaklanguage.evprobe&apiKey=none&reflector=ws://localhost:9090&files=/files';
@@ -51,9 +31,8 @@ const CM = "document.querySelectorAll('.CodeMirror')[document.querySelectorAll('
    controls as several kinds of node (button:, link:, image buttons), so this
    deliberately does not restrict the tag. */
 const click = label => `(function(){var m=Array.from(document.querySelectorAll('*')).filter(e=>(e.innerText||'').trim()===${JSON.stringify(label)});if(!m.length)return 'NOBTN';var e=m[m.length-1];['mousedown','mouseup','click'].forEach(t=>e.dispatchEvent(new MouseEvent(t,{bubbles:true,cancelable:true,view:window})));return 'C'})()`;
-const nearLabel = label => `(function(){var out=[];Array.from(document.querySelectorAll('*')).forEach(function(e){var t=(e.innerText||'').trim();if(t.indexOf(${JSON.stringify(label)})>=0&&t.length<60&&e.children.length<3)out.push(e.tagName+':'+JSON.stringify(t))});return out.slice(-12).join(' | ')})()`;
 /* The live view: the document body's contenteditable host. */
-const LIVE = "document.querySelector('.self_ampleforth')";
+const LIVE = "document.querySelector('[data-fragment=EditorFragment][contenteditable=true]')";
 const LIVE_TEXT = `(${LIVE}?${LIVE}.innerText.replace(/\\s+/g,' ').trim():'(none)')`;
 const EVENTS = "(typeof theModel==='undefined'||!theModel?-1:theModel.newspeakEvents.length)";
 const live = [];
@@ -63,18 +42,24 @@ function bail(why) {
   process.exit(1);
 }
 setTimeout(() => bail('overall deadline passed'), Number(process.env.DEADLINE_MS || 420000)).unref();
-async function browser(port, tag) {
-  const proc = spawn(CHROME, ['--headless=new','--remote-debugging-port='+port,'--remote-allow-origins=*','--user-data-dir=/tmp/cq-amp-'+tag+'-'+SESSION,'--no-first-run','--window-size=1400,1000','--disable-gpu','--disable-background-timer-throttling','--disable-renderer-backgrounding','about:blank'], {stdio:'ignore'});
-  let page; for (let i=0;i<300;i++){ try { const t=await getJson(port,'/json'); page=t&&t.find(x=>x.type==='page'); if(page)break;}catch(e){} await sleep(300); }
+async function browser(tag) {
+  const profile = '/tmp/cq-amp-'+tag+'-'+SESSION;
+  let port;
+  const proc = spawn(CHROME, ['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--no-first-run','--window-size=1400,1000','--disable-gpu','--disable-background-timer-throttling','--disable-renderer-backgrounding','about:blank'], {stdio:'ignore'});
+  let page; for (let i=0;i<300;i++){ try { port = Number(require('fs').readFileSync(profile+'/DevToolsActivePort','utf8').split('\n')[0]); const t=await getJson(port,'/json'); page=t&&t.find(x=>x.type==='page'); if(page)break;}catch(e){} await sleep(300); }
   if (!page) { try { proc.kill(); } catch (e) {} bail('no page target on port ' + port); }
   const ws = new WebSocket(page.webSocketDebuggerUrl,{perMessageDeflate:false});
   await new Promise(r=>ws.on('open',r));
   let id=0; const pending=new Map(); const log=[];
   const send=(m,p)=>new Promise(res=>{const mid=++id;pending.set(mid,res);ws.send(JSON.stringify({id:mid,method:m,params:p||{}}));});
   ws.on('message',raw=>{try{const m=JSON.parse(raw); if(m.id&&pending.has(m.id)){pending.get(m.id)(m.result);pending.delete(m.id);return;}
+    if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'log') {
+      const line = m.params.args.map(x => x.value || x.description).join(' ');
+      if (/Exception in a callback|MessageNotUnderstood|Emmanuel editor:|Eurasia failed/.test(line)) log.push(line);
+    }
     if(m.method==='Runtime.consoleAPICalled'&&(m.params.type==='error'||m.params.type==='warning'))log.push('['+m.params.type+'] '+m.params.args.map(x=>x.value!==undefined?String(x.value):(x.description||x.type)).join(' ').slice(0,200));
     if(m.method==='Runtime.exceptionThrown')log.push('[THROWN] '+((m.params.exceptionDetails.exception||{}).description||'').slice(0,300));}catch(e){}});
-  await send('Runtime.enable'); await send('Page.enable');
+  await send('Runtime.enable'); await send('Page.enable'); await send('Emulation.setFocusEmulationEnabled',{enabled:true});
   const ev = async e => { const r = await send('Runtime.evaluate',{expression:e,returnByValue:true}); if (r&&r.exceptionDetails) return 'EVAL-THREW: '+((r.exceptionDetails.exception||{}).description||r.exceptionDetails.text); return r&&r.result&&r.result.value; };
   const b = { proc, ev, send, log, tag };
   live.push(b);
@@ -86,61 +71,48 @@ async function boot(b) {
   if (!await waitFor(b, "!!(document.body && document.body.innerText.includes('Workspaces'))", 150000)) bail(b.tag + ' never showed the home page');
   console.log(b.tag + ' booted'); await sleep(4000);
 }
-/* Open a document. The IDE has no one-click 'new document', so the workspace
-   evaluates one into existence AND navigates to it.
-
-   An evaluation can navigate after all. Browsing>>navigateTo: (public, it
-   just sends currentWindow enterSubject:) exists precisely for "callers that
-   need to drive navigation without holding a presenter" - the AI tools are in
-   that position too, and AI_IDE_Support drives a document with exactly the
-   expression below. The earlier belief that only a click from a presenter
-   could navigate came from looking for the verb on the Workspace model and on
-   `ide`, where it is indeed absent; it lives on the Browsing module.
-
-   `ide documents DocumentSubject` is the right subject, not
-   TwoViewEditorSubject: its presenter is DocumentPresenter, which HOLDS a
-   TwoViewEditorPresenter (slot `twoViewEditor`) and is what the IDE shows for
-   a document, chrome and all. TwoViewEditorSubject alone would still render a
-   live view, but through a presenter no IDE path builds, so a break in the
-   IDE's own wrapper would go unseen.
-
-   The candidates are kept as a list so that a scope change names itself: the
-   first expression that puts a .self_ampleforth host on the page wins, and
-   every failure prints what the workspace answered. */
-const MAKE = "(ide documents freshDocumentNamed: #ProbeDoc initialText: 'Probe body.')";
-const CANDIDATES = [
-  'ide browsing navigateTo: (ide documents DocumentSubject onModel: ' + MAKE + ')',
-  'ide browsing navigateTo: (ide documents TwoViewEditorSubject onModel: ' + MAKE + ')',
-];
-/* The workspace's control is 'Evaluate Selection': it evaluates what is
-   selected, and replaceSelection leaves the caret after the insertion with
-   nothing selected, so the text is selected again before the click. */
-async function evaluateInWorkspace(b, src) {
-  await b.ev(`(function(){var cm=${CM};cm.focus();cm.execCommand('selectAll');cm.replaceSelection(${JSON.stringify(src)},null,'+input');cm.execCommand('selectAll');return 1})()`);
-  await sleep(800);
-  const r = await b.ev(click('Evaluate Selection'));
-  if (r === 'NOBTN') bail('no Evaluate Selection control in the workspace; candidates: ' + await b.ev(nearLabel('Evaluate')));
-  await sleep(3000);
-}
-/* What the workspace shows after an evaluation: its printString, or the error
-   it reported. Printed for every attempt, so a wrong name or scope names
-   itself instead of just failing to produce a document. */
-const TAIL = "document.body.innerText.replace(/\\s+/g,' ').trim().slice(-260)";
-async function openDocument(b) {
-  for (const src of (process.env.SCOUT ? ['1 + 1', 'ide printString', 'ide documents printString'] : []).concat(CANDIDATES)) {
-    await evaluateInWorkspace(b, src);
-    const answered = await b.ev(TAIL);
-    if (await waitFor(b, `!!${LIVE}`, 12000)) { console.log('  opened with: ' + src); return true; }
-    console.log('  no document from: ' + src + '\n      answered: ' + JSON.stringify(answered));
+const MAKE = "(ide documents freshDocumentNamed: #ProbeDoc source: '[\\paragraph\\]Probe body.[\\endParagraph\\]')";
+const OPEN = 'ide browsing navigateTo: (ide documents DocumentSubject onModel: ' + MAKE + ')';
+const TAIL = "document.body.innerText.slice(-260)";
+async function openDocument(a, b) {
+  // Headless clients need focus emulation and a real blur. Croquet records
+  // the selection on blur, and Evaluate Selection reads that shared range.
+  await a.ev(`(function(){
+    const cm = ${CM};
+    cm.focus();
+    cm.execCommand('selectAll');
+    cm.replaceSelection(${JSON.stringify(OPEN)}, null, '+input');
+    cm.execCommand('selectAll');
+    cm.getInputField().blur();
+  })()`);
+  if (!await waitFor(b, `${CM}.getValue() === ${JSON.stringify(OPEN)} &&
+      theModel.newspeakEvents.some(e => e.eventSpec === 'model_codeMirror_beforeSelectionChange')`, 30000))
+    bail('workspace text or selection did not reach B');
+  if (await a.ev(click('Evaluate Selection')) === 'NOBTN')
+    bail('missing Evaluate Selection control');
+  for (const client of [a, b]) {
+    if (!await waitFor(client, `${LIVE_TEXT} === 'Probe body.'`, 60000))
+      bail(client.tag + ' did not open the document: ' + await client.ev(TAIL));
   }
-  return false;
 }
 /* Type into the live view: focus the contenteditable and put the caret at the
    very end, then send real key events, so the browser inserts the characters
    itself exactly as it does for a person - which is the whole point, that
    insertion being what no Newspeak event describes. */
 async function typeIntoLiveView(b, ch, n) {
-  await b.ev(`(function(){var el=${LIVE};el.focus();var r=document.createRange();r.selectNodeContents(el);r.collapse(false);var s=getSelection();s.removeAllRanges();s.addRange(r);return 1})()`);
+  await b.send('Page.bringToFront');
+  await b.ev(`(function(){
+    const el = ${LIVE};
+    el.focus();
+    const walker = document.createTreeWalker(el, NodeFilter.SHOW_TEXT);
+    while (walker.nextNode() && !walker.currentNode.data.includes('Probe body')) {}
+    const range = document.createRange();
+    range.selectNodeContents(walker.currentNode);
+    range.collapse(false);
+    const selection = getSelection();
+    selection.removeAllRanges();
+    selection.addRange(range);
+  })()`);
   for (let i = 0; i < n; i++) {
     const t0 = Date.now();
     await b.send('Input.dispatchKeyEvent', { type: 'keyDown', text: ch, unmodifiedText: ch, key: ch });
@@ -150,21 +122,33 @@ async function typeIntoLiveView(b, ch, n) {
 }
 let fails = 0;
 const ok = (name, pass, detail) => { if (!pass) fails++; console.log((pass ? '  PASS  ' : '  FAIL  ') + name + (detail ? '   ' + detail : '')); };
-async function main() {
-  console.log('N=' + N + ' CADENCE_MS=' + CADENCE + '  ' + PAGE);
-  const A = await browser(9495, 'A'); await boot(A);
+async function viewer() {
+  const A = await browser('viewerA');
+  const B = await browser('viewerB');
+  const shows = title => 'document.body.innerText.includes(' + JSON.stringify(title) + ')';
+  async function expectPage(b, title) {
+    if (!await waitFor(b, shows(title), 45000)) bail(b.tag + ' expected ' + title + ', saw ' + await b.ev(TAIL));
+    console.log(b.tag + ' shows ' + title);
+  }
+  await A.send('Page.navigate', {url:URL});
+  await expectPage(A, 'About this Site');
+  await A.ev(click('Bio'));
+  await expectPage(A, 'Bio Blurb');
+  await B.send('Page.navigate', {url:URL});
+  await expectPage(B, 'Bio Blurb');
+  await B.ev(click('Contact'));
+  await expectPage(B, 'Contact Information');
+  await expectPage(A, 'Contact Information');
+}
+async function ide() {
+  const A = await browser('A'); await boot(A);
   await A.ev(click('Workspaces'));
   if (!await waitFor(A, "document.body.innerText.includes('Evaluate')", 40000)) bail('A never reached the workspace');
-  const B = await browser(9496, 'B'); await boot(B);
+  const B = await browser('B'); await boot(B);
   if (!await waitFor(B, "document.body.innerText.includes('Evaluate')", 60000)) bail('B never followed A to the workspace');
   await sleep(3000);
 
-  if (!await openDocument(A)) bail('no candidate expression opened a document on A');
-  if (!await waitFor(B, `!!${LIVE}`, 60000)) bail('B never followed A into the document');
-  await sleep(3000);
-  console.log('A live view: ' + JSON.stringify(await A.ev(LIVE_TEXT)));
-  console.log('B live view: ' + JSON.stringify(await B.ev(LIVE_TEXT)));
-
+  await openDocument(A, B);
   const evBefore = await A.ev(EVENTS);
   await typeIntoLiveView(A, 'z', N);
   console.log('typed ' + N + " 'z' into A's live view; settling...");
@@ -180,13 +164,19 @@ async function main() {
 
   const zs = s => (String(s).match(/z/g) || []).length;
   ok('LIVE-VIEW TYPING RECORDS EVENTS', evAfter > evBefore, 'events ' + evBefore + ' -> ' + evAfter);
-  ok('B RECEIVES THE TYPED TEXT', zs(tb) >= N, "B has " + zs(tb) + " 'z' of " + N);
+  ok('B RECEIVES THE TYPED TEXT', tb === 'Probe body.' + 'z'.repeat(N), "B has " + zs(tb) + " 'z' of " + N);
   ok('LIVE VIEWS AGREE', ta === tb);
-  const divs = [await A.ev('String(nsDivergences.length)'), await B.ev('String(nsDivergences.length)')];
-  ok('NO DIVERGENCE REPORTED', divs[0] === '0' && divs[1] === '0', 'A=' + divs[0] + ' B=' + divs[1]);
-  console.log('errors/warnings A/B: ' + A.log.length + ' / ' + B.log.length + (A.log.length + B.log.length ? '\n  ' + A.log.concat(B.log).slice(-6).join('\n  ') : ''));
-  console.log('==== ' + (fails ? fails + ' FAILED' : 'all passed') + ' ====');
-  for (const b of live) { try { b.proc.kill(); } catch (e) {} }
+}
+
+async function main() {
+  console.log(PAGE);
+  if (VIEWER) await viewer();
+  else await ide();
+  for (const b of live) {
+    ok(b.tag + ' no divergence', await b.ev('nsDivergences.length') === 0);
+    ok(b.tag + ' clean console', b.log.length === 0, b.log.slice(-6).join(' | '));
+    b.proc.kill();
+  }
   process.exit(fails ? 1 : 0);
 }
 main().catch(e => bail('probe threw: ' + (e && e.stack || e)));

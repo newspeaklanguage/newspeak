@@ -2,32 +2,41 @@
 
 Living reference for the collaborative platform described in
 `newspeaklanguage.github.io/pubs/newspeak_on_croquet.pdf`. Companion to
-`BUILD_NOTES.md`. Last verified 2026-08-16: the IDE syncing live across Chrome,
-Safari and Firefox.
+`BUILD_NOTES.md`.
 
-## TL;DR
+## Local development on Eurasia
+
+From the Newspeak checkout, build and stage the web apps, serve `out/` at
+`http://localhost:8080/` with the file server, and run the reflector in
+another terminal.
 
 ```sh
-cd tool && ./run-croquet-reflector.sh          # ws://localhost:9090
-```
-```
-http://localhost:8080/croquetpsoup.html
-    ?snapshot=CroquetHopscotchWebIDE.vfuel
-    &sessionId=<something-fresh>
-    &pwd=<anything>
-    &appId=org.newspeaklanguage.ide
-    &reflector=ws://localhost:9090
+../eurasia/scripts/ide.sh
+(cd out && python3 server3.py 8080)
 ```
 
-## On Eurasia (2026-11-23)
+```sh
+(cd tool && ./run-croquet-reflector.sh)
+```
 
-The same sessions run on Eurasia, with the same reflector, file server and
-parameters. `eurasia/scripts/ide.sh` builds and stages it:
+The launcher tests whether Node can load the reflector's installed
+`jsonwebtoken`. The current dependency works with Node 22 and fails under
+Node 26. Set `CROQUET_NODE` to an absolute executable path to try it first.
+
+Open the same URL on both clients. Use a fresh sessionId for each test
+and separate sessions for the IDE and viewer.
 
 ```
-http://localhost:8080/eurasia-croquet.html?app=viewer&docName=About
-    &sessionId=<fresh>&pwd=x&appId=org.newspeaklanguage.eurasia.viewer
-    &apiKey=none&reflector=ws://localhost:9090&files=http://localhost:8080/files
+http://localhost:8080/eurasia-croquet.html?app=ide&sessionId=<fresh>&pwd=x&appId=org.newspeaklanguage.ide&apiKey=none&reflector=ws://localhost:9090&files=/files
+http://localhost:8080/eurasia-croquet.html?app=viewer&docName=About&sessionId=<fresh>&pwd=x&appId=org.newspeaklanguage.eurasia.viewer&apiKey=none&reflector=ws://localhost:9090&files=/files
+```
+
+The two-client Chrome probes create fresh sessions automatically. The viewer
+probe needs About.zip, Bio.zip and Contact.zip served alongside the page.
+
+```sh
+croquet-probes/run.sh ampleforth-sync-probe.js
+croquet-probes/run.sh ampleforth-sync-probe.js viewer
 ```
 
 `app=ide` runs the IDE instead (the image `ide/croquet.eus`); `app=viewer` is the default
@@ -45,14 +54,14 @@ http://localhost:8080/eurasia-croquet.html?app=viewer&docName=About
   `croquet-glue.js`, which `tool/mirror-croquet-glue.py --emit` makes.
   `nsProgramSrc` names `croquet-boot.js`, which starts Eurasia once
   `Session.join` has produced the view.
-- **Verified 2026-11-23**, in two tabs:
+- **Verified 2026-12-19** in separate Chrome profiles on Eurasia:
   - the viewer synchronises navigation;
   - a late joiner catches up by replay;
   - the IDE shares typing and evaluation in a workspace;
-  - there are no console errors.
+  - live Emmanuel edits reach the other client with the raw pane closed;
+  - neither client reports divergence or console errors.
 - **Not yet tried on Eurasia:**
   - other browsers;
-  - the probes in `croquet-probes/`;
   - large edits;
   - file drops.
 

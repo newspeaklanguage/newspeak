@@ -293,26 +293,42 @@ def notices_text(request):
     return sys_text[i:].strip() if i >= 0 else ''
 
 
-_MEDIA_DIR = []
+_MEDIA_ROOT = []
+_CHAT_MEDIA = {}                # chat name -> its own media directory
+_MEDIA_LOCK = threading.Lock()
 
 
-def media_dir():
-    """A private directory for the images and documents a chat sends (an
+def media_dir(chat):
+    """A private directory for the images and documents one chat sends (an
     upload_file result), made on first use and removed when the bridge exits.
-    Every claude run is given it with --add-dir, so the agent may Read there."""
-    if not _MEDIA_DIR:
-        d = tempfile.mkdtemp(prefix='bus-claude-media-')
-        atexit.register(shutil.rmtree, d, True)
-        _MEDIA_DIR.append(d)
-    return _MEDIA_DIR[0]
+    That chat's claude runs, and only those, are given it with --add-dir, so
+    its agent may Read there.
+
+    One per CHAT, not one per bridge: a bridge serves every chat on the bus
+    (a native IDE's and a web IDE's, say), and with a shared directory one
+    chat's agent could find - and did, 2026-12-18, take for its own - a file
+    uploaded in another. The directories sit under one root, so a single
+    rmtree at exit removes them all."""
+    with _MEDIA_LOCK:
+        if not _MEDIA_ROOT:
+            root = tempfile.mkdtemp(prefix='bus-claude-media-')
+            atexit.register(shutil.rmtree, root, True)
+            _MEDIA_ROOT.append(root)
+        d = _CHAT_MEDIA.get(chat)
+        if d is None:
+            # mkdtemp, not the bare name: two chat names may sanitize alike.
+            tag = re.sub(r'[^A-Za-z0-9._-]+', '_', str(chat))[:40] or 'chat'
+            d = tempfile.mkdtemp(prefix=tag + '-', dir=_MEDIA_ROOT[0])
+            _CHAT_MEDIA[chat] = d
+        return d
 
 
-def media_note(b):
+def media_note(b, media):
     """An image or document block, as a line the agent can act on. The prompt
     is text, so the base64 data is not pasted in (it would be megabytes the agent
-    cannot see as a picture): it is saved to a file in media_dir(), which
-    Claude Code's Read tool shows as an image or reads as a PDF, and the line
-    says where."""
+    cannot see as a picture): it is saved to a file in `media`, the sending
+    chat's media_dir, which Claude Code's Read tool shows as an image or reads
+    as a PDF, and the line says where."""
     src = b.get('source') or {}
     kind = b.get('type')
     if src.get('type') != 'base64' or not isinstance(src.get('data'), str):
@@ -322,7 +338,7 @@ def media_note(b):
     ext = mimetypes.guess_extension(mime) or ''
     if ext and not name.lower().endswith(ext):
         name += ext
-    path = os.path.join(media_dir(), uuid.uuid4().hex[:8] + '-' + name)
+    path = os.path.join(media, uuid.uuid4().hex[:8] + '-' + name)
     try:
         with open(path, 'wb') as f:
             f.write(base64.b64decode(src['data']))
@@ -331,10 +347,11 @@ def media_note(b):
     return f'[attached {mime} {kind}, saved at {path} - use your Read tool on it to see it]'
 
 
-def block_text(content):
+def block_text(content, media):
     """Flatten one message's content to readable text, noting tool traffic.
     Images and documents (an upload_file result, inside a tool_result or not)
-    become notes of where they were saved (media_note)."""
+    are saved in `media`, the chat's media_dir, and become notes of where
+    (media_note)."""
     if isinstance(content, str):
         return content
     if not isinstance(content, list):
@@ -347,13 +364,13 @@ def block_text(content):
         if t == 'text':
             out.append(b.get('text', ''))
         elif t in ('image', 'document'):
-            out.append(media_note(b))
+            out.append(media_note(b, media))
         elif t == 'tool_use':
             out.append(f'[called tool {b.get("name")} with {json.dumps(b.get("input", {}))}]')
         elif t == 'tool_result':
             inner = b.get('content')
             if isinstance(inner, list):
-                inner = block_text(inner)
+                inner = block_text(inner, media)
             elif not isinstance(inner, str):
                 inner = json.dumps(inner)
             out.append('[tool result: ' + inner + ']')
@@ -424,7 +441,7 @@ def killed_notice(reason, cold=False):
             'long step alone in a later turn.')
 
 
-def first_prompt(request, killed=None):
+def first_prompt(request, media, killed=None):
     """Full context for turn 1: preamble + the chat's system prompt + the
     conversation so far. This becomes the resumed session's cached prefix.
 
@@ -439,7 +456,7 @@ def first_prompt(request, killed=None):
     parts.append('\n--- Conversation so far ---')
     for m in request.get('messages', []):
         who = 'User' if m.get('role') == 'user' else 'Assistant'
-        parts.append(f'{who}: {block_text(m.get("content"))}')
+        parts.append(f'{who}: {block_text(m.get("content"), media)}')
     if killed:
         # Last, so it is the freshest thing before the agent starts writing.
         parts.append('\n' + killed_notice(killed, cold=True))
@@ -447,7 +464,7 @@ def first_prompt(request, killed=None):
     return '\n'.join(parts)
 
 
-def delta_prompt(request, killed=None):
+def delta_prompt(request, media, killed=None):
     """For a resumed turn: only the newest message (the session already holds
     everything before it). Usually the user's new input; after a TOOL_CALL it is
     the IDE's tool result, which we frame so the agent knows to continue.
@@ -472,10 +489,10 @@ def delta_prompt(request, killed=None):
     content = last.get('content')
     if isinstance(content, list) and any(
             isinstance(b, dict) and b.get('type') == 'tool_result' for b in content):
-        return (prefix + 'The IDE ran your tool call. Result:\n\n' + block_text(content) +
+        return (prefix + 'The IDE ran your tool call. Result:\n\n' + block_text(content, media) +
                 '\n\nContinue: either make another TOOL_CALL, or give your final '
                 'answer as plain text.')
-    return prefix + block_text(content)
+    return prefix + block_text(content, media)
 
 
 def extract_first_json(s):
@@ -569,7 +586,7 @@ _SESSION_GONE = re.compile(
     re.IGNORECASE)
 
 
-def run_claude(prompt, args, resume_session=None, hard_deadline=None, progress=None):
+def run_claude(prompt, args, media, resume_session=None, hard_deadline=None, progress=None):
     """One `claude -p` run, streamed. Returns (result_text, session_id).
 
     The run is watched line by line (--output-format stream-json, with partial
@@ -583,11 +600,12 @@ def run_claude(prompt, args, resume_session=None, hard_deadline=None, progress=N
     passed since the last line - a hung tool is the common failure, and it
     looks exactly like thinking - under `hard_deadline` (the absolute cap for
     the whole answer, retry included; --hard-cap from now by default)."""
-    # --add-dir: where a chat's images and documents are saved (media_note), so
-    # the agent may Read them whatever its permission mode. It takes several
-    # directories, so it goes before an option, never last, where it would take
-    # a prompt passed as the final argument.
-    cmd = [args.claude_bin, '-p', '--add-dir', media_dir(), '--output-format', 'stream-json', '--verbose',
+    # --add-dir `media`: where THIS chat's images and documents are saved
+    # (media_dir, media_note), so its agent may Read them whatever its
+    # permission mode - and no other chat's. It takes several directories, so
+    # it goes before an option, never last, where it would take a prompt passed
+    # as the final argument.
+    cmd = [args.claude_bin, '-p', '--add-dir', media, '--output-format', 'stream-json', '--verbose',
            '--include-partial-messages', '--append-system-prompt', PREAMBLE]
     # Passed on every run, resumed ones included: Claude Code records the system
     # prompt on a conversation's first request and replays that record on
@@ -755,17 +773,18 @@ class Bridge:
         # The absolute cap for the whole answer, retry included; the silence
         # budget (IDLE_S) restarts with every sign of life under it.
         hard = hard_deadline_from(self.args)
+        media = media_dir(chat)
 
         def remaining():
             return hard - time.monotonic()      # inf when --hard-cap 0
 
         if sid is None:
-            text, new_sid = run_claude(first_prompt(request, killed=killed), self.args,
-                                       hard_deadline=hard, progress=progress)
+            text, new_sid = run_claude(first_prompt(request, media, killed=killed), self.args,
+                                       media, hard_deadline=hard, progress=progress)
         else:
             try:
-                text, new_sid = run_claude(delta_prompt(request, killed=killed), self.args,
-                                           resume_session=sid, hard_deadline=hard,
+                text, new_sid = run_claude(delta_prompt(request, media, killed=killed), self.args,
+                                           media, resume_session=sid, hard_deadline=hard,
                                            progress=progress)
             except SessionGone as e:
                 # Only a dead session earns a cold re-run. A run that timed out
@@ -777,8 +796,8 @@ class Bridge:
                         f'the session was gone ({e}) and there was no time left '
                         f'in this turn to start a fresh one') from e
                 print(f'  [session {sid} is gone ({e}); starting a fresh session]', flush=True)
-                text, new_sid = run_claude(first_prompt(request, killed=killed), self.args,
-                                           hard_deadline=hard, progress=progress)
+                text, new_sid = run_claude(first_prompt(request, media, killed=killed), self.args,
+                                           media, hard_deadline=hard, progress=progress)
         if new_sid:
             with self.lock:
                 self.sessions[chat] = new_sid

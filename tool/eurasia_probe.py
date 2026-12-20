@@ -89,6 +89,10 @@ def serve(images):
             shutil.copy(WEB / f, root / f)
         shutil.copy(WASM, root / "eurasia_web.wasm")
         shutil.copytree(WEB / "libs", root, dirs_exist_ok=True, ignore=shutil.ignore_patterns("README.md"))
+        # The boot of a deployed document page, which Deploy for Web bundles from
+        # beside the IDE's page (Host ideFileBytes:); eurasia's scripts copy it
+        # from the newspeak checkout too.
+        shutil.copy(NEWSPEAK / "deploy-boot.js", root / "deploy-boot.js")
         for png in NEWSPEAK.glob("*.png"):
             shutil.copy(png, root / png.name)
         (root / "probes").mkdir()

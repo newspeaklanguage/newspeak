@@ -82,7 +82,7 @@ Copyright Gilad Bracha 2022-2025 *)
 	lazy serverLoadsInFlight <Map[String, List]> = (* Document name -> the {ifSuccess. ifFailure. } pairs waiting on a load of it that has been started but has not installed yet. loadFromServerNamed:'s only other guard is `Root at: n`, which is not populated until the fetch, the unzip and the install have all completed; two overlapping loads of one document would otherwise each start a fetch. That used to be harmless, because the coordination key was the constant 'document:' , n and the second request simply joined the first's pending list. It is not harmless now: the host mints a per-request key (URL digest plus an ordinal), so a second request is a DIFFERENT resource as far as coordination is concerned, and under Croquet it elects a second initiator and fetches the bytes again. Deduplicating here is the right place regardless - it also stops us unzipping the same archive twice. *) Map new.
 	lazy private URL = retainedPlatform js global at: 'URL'.
 	public class ArchiveFolder named: n <String> root: r path: p <String> = (
-		(* A document's folder for its zip, on every host, written by the host's zip writer (platform host zip writer) and saved with the host's saveBytes:suggestedName:. Its protocol is addFolder:, getFolder:, file:contents:, addFile:contents:, addTextFile:contents:, addDocument: (a subdocument, as its own zip), save, and whenBytes:ifFailure:. A file's contents are a string, host bytes, a folder (a document embedded in this one, written as its own zip), or a promise of host bytes (a document's zip from the server): writing waits for them. The folder named n is the root; its subfolders record their files in it. *)
+		(* A document's folder for its zip, on every host, written by the host's zip writer (platform host zip writer) and saved with the host's saveBytes:suggestedName:. A root of path '' holds its files at the top of the zip (WebSiteDeployer's bundle). Its protocol is addFolder:, getFolder:, file:contents:, addFile:contents:, addTextFile:contents:, addDocument: (a subdocument, as its own zip), save, and whenBytes:ifFailure:. A file's contents are a string, host bytes, a folder (a document embedded in this one, written as its own zip), or a promise of host bytes (a document's zip from the server): writing waits for them. The folder named n is the root; its subfolders record their files in it. *)
 		
 		|
 			public name <String> = n.
@@ -91,7 +91,7 @@ Copyright Gilad Bracha 2022-2025 *)
 			files <List> = List new.
 			folders <List[String]> = List new.
 		|
-		root addFolderPath: p.
+		p isEmpty ifFalse: [ root addFolderPath: p ].
 	) (
 		public addDocument: d <Document> = (
 			(* A subdocument of this folder's document, saved here as its own zip (d name, '.zip'), as the parent's own class keeps it: what its loadContentsUsingFolder:ifSuccess:ifFail: gets back as a Subdocuments. *)
@@ -1207,10 +1207,17 @@ menu of them). *)
        button whose click provides fresh activation to write the finished blob. *)
 			
 			outer Documents deployForWeb: subject document
-				whenReady: [:blob :fileName |
+				whenReady: [:bytes :fileName |
 					enterSubject: (ide browsing InteractionSubject confirm: fileName , ' is ready. Save it?'
 							yesLabel: 'Save'
-							onYes: [ ide webFiles downloadFileName: fileName blob: blob ]
+							onYes: [
+								Promise when: (retainedPlatform host saveBytes: bytes
+										suggestedName: fileName)
+									fulfilled: [:where | ('Saved ' , fileName) out ]
+									broken: [:reason |
+										('Did not save ' , fileName , ': ' , reason printString) out
+									]
+							]
 							returnTo: subject)
 				]
 		)
@@ -2001,12 +2008,16 @@ PDF (the print dialog's destinations): a view made for printing. *)
      deploy-boot.js. A loaded doc is zipped from memory (freshest); an unloaded
      one is fetched from the server. Runtime assets (viewer vfuel, primordialsoup,
      vendored libs) are NOT bundled - they are a one-time server setup. Fully
-     async: downloads deploy.<root>.zip once everything settles. *)
+     async: hands the zip's bytes to readyBlock once everything settles. The
+     bundle is an ArchiveFolder written by the host's zip writer, so it is made
+     the same way on every host. *)
 		
 		|
 			root = rootDoc.
 			ready = readyBlock.
-			bundle = JSZip new.
+			bundle = ArchiveFolder named: 'deploy.' , rootDoc name asString
+				root: nil
+				path: ''.
 			seen = Set new.
 			errors = List new.
 			outstanding ::= 0.
@@ -2016,8 +2027,8 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		addToBundle: doc <Document> named: name <String> asIndex: isRoot <Boolean> = (
 			(* Add doc's page + zip and recurse. The zip is added when its folder has
        written it (whenBytes:ifFailure:), counted as outstanding until then; its
-       media are host bytes, which JSZip takes. Guarded so one bad doc is
-       reported, not fatal. *)
+       media are host bytes, which the host's zip writer takes. Guarded so one
+       bad doc is reported, not fatal. *)
 			
 			('  + ' , name) out.
 			[
@@ -2061,8 +2072,8 @@ PDF (the print dialog's destinations): a view made for printing. *)
 				]
 		)
 		checkDone = (
-			(* All loads settled - the bundle now holds every page + a zip promise;
-       generateAsync resolves the promises and we download. *)
+			(* All loads settled - the bundle now holds every page and zip, and a
+       promise of deploy-boot.js, which writing it waits for. *)
 			
 			(outstanding = 0 and: [ finalized not ]) ifTrue: [
 					finalized:: true.
@@ -2072,13 +2083,12 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		public deploy = (
 			('Deploying ' , root name asString , ' …') out.
 			
-			(* Its bytes, not its text: JSZip takes a promise of a string for a binary
-	   string, a byte per character code, which cut every non-ASCII character of
-	   deploy-boot.js to its low byte (an em dash became 0x14). *)
+			(* Its bytes, not its text (a text would be cut to a byte per character
+	   on the web: an em dash became 0x14), from where the IDE's page is served
+	   (the host's ideFileBytes:: the page's server, or natively the newspeak
+	   checkout). *)
 			bundle file: 'deploy-boot.js'
-				contents: ((retainedPlatform js global fetch: 'deploy-boot.js') then: (retainedPlatform js once: [:r |
-							r arrayBuffer
-						])).
+				contents: (retainedPlatform host ideFileBytes: 'deploy-boot.js').
 			seen add: root name asString.
 			addToBundle: root named: root name asString asIndex: true.
 			checkDone
@@ -2135,23 +2145,21 @@ PDF (the print dialog's destinations): a view made for printing. *)
 				]
 		)
 		generateAndReady = (
-			(* Generate the bundle blob, then hand it to `ready`. The blob is fully
-       built here (the slow part); the caller writes it under a fresh user
-       gesture so Chrome's download-activation window is not exhausted. *)
+			(* Write the bundle, then hand its bytes to `ready`. The zip is fully
+       written here (the slow part); the caller saves it under a fresh user
+       gesture, which a browser's save needs. *)
 			
-			| opts = JSObject new. |
-			('Generating deploy.' , root name asString , '.zip (' , seen size printString , ' doc[s]) …') out.
-			opts at: #type put: #blob.
-			promise: (bundle generateAsync: opts)
-				then: [:blob |
-					('deploy.' , root name asString , '.zip ready (' , seen size printString , ' doc[s])') out.
+			| fileName = 'deploy.' , root name asString , '.zip'. |
+			('Generating ' , fileName , ' (' , seen size printString , ' doc[s]) …') out.
+			bundle whenBytes: [:bytes |
+					(fileName , ' ready (' , seen size printString , ' doc[s])') out.
 					reportErrors.
-					[ ready value: blob value: 'deploy.' , root name asString , '.zip' ] on: Exception
+					[ ready value: bytes value: fileName ] on: Exception
 						do: [:e | ('deploy ready-callback failed: ' , e printString) out ].
 					nil
 				]
-				onError: [:ex |
-					('deploy failed (generate): ' , ex printString) out.
+				ifFailure: [:m |
+					('deploy failed (generate): ' , m) out.
 					reportErrors.
 					nil
 				]
@@ -2924,7 +2932,12 @@ PDF (the print dialog's destinations): a view made for printing. *)
      (EmmanuelHTMLPresenters' ensurePrintStyle:), for a deployed page's static
      prose; empty when no view has been rendered. *)
 		
-		| s = (retainedPlatform js global at: #document) getElementById: 'emmanuel-view-style'. |
+		| s |
+		
+		(* Natively there is no page, so no stylesheet: a deployed page's live view puts its own in when it starts. *)
+		s:: [
+			(retainedPlatform js global at: #document) getElementById: 'emmanuel-view-style'
+		] on: Error do: [:e | nil ].
 		s isNil ifTrue: [ ^'' ].
 		^s at: #textContent
 	)

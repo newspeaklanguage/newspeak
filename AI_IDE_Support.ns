@@ -731,13 +731,59 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			inputEditor
 		|
 	) (
+		attach: files <List> = (
+			(* Read each dropped file through the host, as base64 if it is media (isBinaryMime:: an image, a PDF, audio, video), else as text, and attach it to the next message (the subject's attachments). Its type is the file's own where it has one, else guessed from its name (mimeOfName:). A file that cannot be read is reported in the chat's status. *)
+			
+			files do: [:f |
+					| name mime read |
+					name:: [ (f at: 'name') , '' ] on: Exception do: [:e | 'file' ].
+					mime:: [ (f at: 'type') , '' ] on: Exception do: [:e | '' ].
+					(mime isEmpty or: [ mime = 'application/octet-stream' ]) ifTrue: [
+							mime:: mimeOfName: name
+						].
+					read:: (isBinaryMime: mime) ifTrue: [ host base64OfChosenFile: f ]
+						ifFalse: [ host textOfChosenFile: f ].
+					Promise when: read
+						fulfilled: [:contents |
+							updateGUI: [
+									subject attachments add: (Map new at: 'name' put: name;
+											at: 'mimeType' put: mime;
+											at: ((isBinaryMime: mime) ifTrue: [ 'dataBase64' ]
+													ifFalse: [ 'text' ])
+												put: contents;
+											yourself)
+								]
+						]
+						broken: [:why |
+							updateGUI: [
+									subject errorMessage: 'Could not attach ' , name , ': ' , why printString
+								]
+						]
+				]
+		)
+		attachmentsRow = (
+			(* The files attached to the next message, each with a way to take it off; nothing when there are none. *)
+			
+			| items = List new. |
+			subject attachments do: [:a |
+					items add: (label: 'Attached: ' , (a at: 'name')).
+					items add: smallBlank.
+					items add: (link: '✕'
+							action: [ updateGUI: [ subject attachments remove: a ] ]).
+					items add: mediumBlank
+				].
+			^row: items asArray
+		)
 		definition = (
 			inputEditor:: codeMirror: subject draft.
 			
 			(* Sync draft on each keystroke so it survives presenter refreshes. *)
 			inputEditor changeResponse: [:frag | subject draft: frag textBeingAccepted ].
 			inputEditor acceptResponse: [:frag | respondToSend ].
-			^column: {inputEditor. }
+			
+			(* Files dropped on the input are attached to the next message. *)
+			^dropTarget: (column: {attachmentsRow. inputEditor. })
+				onFiles: [:files | attach: files ]
 		)
 		public isKindOfChatInputPresenter ^<Boolean> = (
 			^true
@@ -752,12 +798,20 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 	   the already-clean editor rather than a fresh one whose JS visual
 	   keeps isInEditState true. *)
 			
-			| promise <Promise | UndefinedObject> text <String> |
+			| promise <Promise | UndefinedObject> text <String> files <List> |
 			text:: inputEditor textBeingAccepted.
-			text isEmpty ifTrue: [ ^self ].
+			files:: subject attachments asArray.
+			(text isEmpty and: [ files isEmpty ]) ifTrue: [ ^self ].
+			text isEmpty ifTrue: [ text:: 'See the attached file(s).' ].
 			inputEditor text: ''.
 			inputEditor leaveEditState.
-			updateGUI: [ promise:: subject sendText: text ].
+			updateGUI: [
+					files isEmpty ifTrue: [ promise:: subject sendText: text ]
+						ifFalse: [
+							subject attachments removeAll.
+							promise:: subject sendText: text attachments: files
+						]
+				].
 			promise isNil ifTrue: [ ^self ].
 			Promise when: promise
 				fulfilled: [:reply | updateGUI: [ subject markComplete ] ]
@@ -1079,8 +1133,15 @@ The picker is hidden while a request is in flight, to avoid switching in the mid
 			public draft <String> ::= ''.
 			public waiting <Boolean> ::= false.
 			public errorMessage <String | UndefinedObject>
+			attachmentsSlot <List | UndefinedObject>
 		|
 	) (
+		public attachments ^<List[Map]> = (
+			(* The files attached to the next message (dropped on the input: ChatInputPresenter), each a Map: name, mimeType, and either text (a text file's) or dataBase64 (an image's, a PDF's, ...), as the session takes them (Session sendMessage:attachments:). Made at first use, so a chat of a hot-loaded image, whose slot is nil, has them too. *)
+			
+			attachmentsSlot isNil ifTrue: [ attachmentsSlot:: List new ].
+			^attachmentsSlot
+		)
 		public cancelWaiting = (
 			(* Release the UI latch on a turn that is not coming back, so the
 	   user gets the input editor and a Retry button instead of a
@@ -1155,9 +1216,9 @@ The picker is hidden while a request is in flight, to avoid switching in the mid
 			^session sendMessage: text
 		)
 		public sendText: text <String> attachments: docs <List> ^<Promise | UndefinedObject> = (
-			(* Like sendText: but forwards document attachments to the session.
-	   docs is a List of { filename <String>. content <String> } tuples.
-	   sendText: is unchanged and remains the normal no-attachment path. *)
+			(* Like sendText: but forwards attachments to the session: docs is a
+	   List of Maps as attachments holds them (name, mimeType, and text or
+	   dataBase64). sendText: remains the path with none. *)
 			
 			text isEmpty ifTrue: [ ^nil ].
 			draft:: ''.
@@ -1292,13 +1353,19 @@ The picker is hidden while a request is in flight, to avoid switching in the mid
 			^promise
 		)
 		public sendText: text <String> attachments: docs <List> ^<Promise | UndefinedObject> = (
-			(* Like sendText: but forwards document attachments down the chain.
-	   docs is a List of { filename <String>. content <String> } tuples.
-	   Mirrors the structure of sendText: exactly. *)
+			(* Like sendText: but forwards attachments down the chain (docs: Maps,
+	   as ChatSubject attachments holds them); the document's turn names
+	   them after the text. Mirrors the structure of sendText: exactly. *)
 			
-			| promise <Promise | UndefinedObject> |
+			| promise <Promise | UndefinedObject> names |
 			text isEmpty ifTrue: [ ^nil ].
-			document appendUserSection: text.
+			names:: ''.
+			docs do: [:d |
+					names:: (names isEmpty ifTrue: [ '' ] ifFalse: [ names , ', ' ]) , (d at: 'name'
+						ifAbsent: [ 'file' ])
+				].
+			document appendUserSection: (names isEmpty ifTrue: [ text ]
+					ifFalse: [ text , String lf , '[attached: ' , names , ']' ]).
 			lastTurnIndexBeforeSend:: session displayMessages size.
 			promise:: super sendText: text attachments: docs.
 			

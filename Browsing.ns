@@ -58,13 +58,7 @@ class Browsing usingPlatform: p ide: webIde
 	p hopscotch installStyleRules: diffSideBySideStyleRules
 		named: 'nsbDiffSideBySideStyles'.
 ) (
-	lazy body = document at: 'body'.
-	lazy document = cachedPlatform js global at: 'document'.
-	lazy private JSArray = cachedPlatform js global at: 'Array'.
 	lazy private JSObject = (* A host object: a lazy slot, so that a restore into a new host (Eurasia) looks it up again. *) cachedPlatform js global at: 'Object'.
-	lazy private JSPromise = cachedPlatform js global at: 'Promise'.
-	lazy private JSUint8Array = cachedPlatform js global at: #Uint8Array.
-	lazy public JSZip = cachedPlatform js global at: 'JSZip'.
 	lazy prettyCompilationUnitCache <Map[Symbol, Array]> = (* Per top-level class name: {raw compilation-unit source. its pretty-printed form}.
 Saving a class must hand the browser its file within the user-activation window
 (a few seconds after the click). Pretty-printing used to take ~6 s on deeply nested
@@ -1539,8 +1533,14 @@ per class keeps it bounded. *) Map new.
 			^f isKindOfCompareToLiveDecorator
 		)
 		public noticeExposure = (
+			(* Applied while the entry compares to live; else what it applied is taken off (clearDiffFrom:), since a Newspeak editor keeps its tints when it is reconciled with itself (the entry keeps one editor), where CodeMirror's setValue wipes them. *)
+			
 			super noticeExposure.
-			entry compareLiveActive ifFalse: [ ^self ].
+			entry compareLiveActive ifFalse: [
+					| cm = entry editor. |
+					(cm isNil not and: [ cm hasVisual ]) ifTrue: [ clearDiffFrom: cm ].
+					^self
+				].
 			applyDiff
 		)
 		updateVisualsFromSameKind: oldFragment ^<Alien[Element]> = (
@@ -1775,11 +1775,12 @@ which it uses to access the needed factories. *)
    is the first hook the framework guarantees AFTER the visual tree
    is mounted, so it's the simplest correct hook.
 
-   We guard with applied_slot so a second noticeExposure (e.g. from
-   refresh propagation through helpHolder, or a re-expose after
-   tab-switching) doesn't re-apply over the existing decorations.
-   This is a v1 trade-off: if the user edits a side, the decorations
-   become stale -- a v2 follow-up could clear and re-compute on edit.
+   It applies the diff on every exposure, as CompareToLiveDecorator
+   does: a refresh wipes the editors' decorations (CodeMirror's setValue
+   on the web, the native editor's reconciliation), and the exposure
+   that follows puts them back, once for each pair of editor fragments
+   (decorated): a refresh makes new ones. applied_slot records whether
+   the last exposure found both editors mounted.
 
    Note that the entrySubject's `editor` is the CodeMirrorFragment;
    the fragment's `editor` is the JS CM5 alien. The path
@@ -1790,6 +1791,8 @@ which it uses to access the needed factories. *)
 			private oldEntry = oe.
 			private newEntry = ne.
 			applied_slot <Boolean> ::= false.
+			decorated <Array | UndefinedObject> (* The two editor fragments the diff was last applied to: until a refresh makes new ones (which wipes what decorates them), it is not applied again. *)
+			public placeholder <Fragment> (* A blank fragment (its presenter's nothing), whose visual this trigger, which shows nothing, uses: each host makes it its own way. *)
 		|
 	) (
 		public applied ^<Boolean> = (
@@ -1807,6 +1810,10 @@ which it uses to access the needed factories. *)
 			rightCM:: newEntry editor.
 			(leftCM isNil or: [ rightCM isNil ]) ifTrue: [ ^false ].
 			(leftCM hasVisual and: [ rightCM hasVisual ]) ifFalse: [ ^false ].
+			(decorated isNil not and: [
+					(decorated at: 1) == leftCM and: [ (decorated at: 2) == rightCM ]
+				]) ifTrue: [ ^true ].
+			decorated:: {leftCM. rightCM. }.
 			diff:: SideBySideDiff onOld: leftCM text new: rightCM text.
 			diff applyToOldEditor: leftCM.
 			diff applyToNewEditor: rightCM.
@@ -1818,10 +1825,9 @@ which it uses to access the needed factories. *)
 			
 		)
 		public createVisual = (
-			| div |
-			div:: document createElement: 'div'.
-			(div at: 'style') at: 'display' put: 'none'.
-			^div
+			(* Nothing to show: its placeholder's visual (a blank, on any host). *)
+			
+			^placeholder visual
 		)
 		public isKindOfDiffSideBySideTrigger ^<Boolean> = (
 			^true
@@ -1830,8 +1836,9 @@ which it uses to access the needed factories. *)
 			^f isKindOfDiffSideBySideTrigger
 		)
 		public noticeExposure = (
+			(* Apply the diff on every exposure, as CompareToLiveDecorator does: a refresh wipes the editors' decorations (CodeMirror's setValue on the web, the native editor's reconciliation), and the exposure that follows it is when they are put back. *)
+			
 			super noticeExposure.
-			applied_slot ifTrue: [ ^self ].
 			applied_slot:: applyDiffIfReady
 		)
 		updateVisualsFromSameKind: oldFragment ^<Alien[Element]> = (
@@ -7067,18 +7074,6 @@ chooser supports both the browser and native IDE. *)
 				]
 				ifFailure: failureBlock
 		)
-		public compilePromises: ps <JSArray[JSPromise[String]]> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:List[String] | Object]> = (
-			(* Compile the sources that the JavaScript promises ps answer (compileSources:ifSuccess:ifFailure:). *)
-			
-			promise: (JSPromise all: ps)
-				then: [:sources <JSArray[String]> |
-					| ss = List new. |
-					0 to: (sources at: #length) - 1
-						do: [:i <Integer> | ss add: (sources at: i) ].
-					compileSources: ss ifSuccess: successBlock ifFailure: failureBlock
-				]
-				onError: [:ex | failureBlock value: ex printString ]
-		)
 		public compileSources: sources <List[String]> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:List[String] | Object]> = (
 			(* Compile the class sources (each a compilation unit) into this namespace, on any host; a failure to compile goes to failureBlock, since this may run in a JavaScript callback, and successBlock runs after, outside the handler, so that what it does is not taken for a failure to compile. *)
 			
@@ -7123,27 +7118,25 @@ chooser supports both the browser and native IDE. *)
 					^blk value: 'Loading an app (.nso) needs a deserializer, which ' , cachedPlatform vmName , ' does not have yet'
 				].
 			loadBytesFromNSO: f
-				ifSuccess: [:bytes <Alien[Uint8Array]> |
+				ifSuccess: [:bytes |
 					| app = deserializer new deserialize: bytes. |
 					app main: AppPlatform new args: {}.
 					nil
 				]
 				ifFailure: [:msg | blk value: msg ]
 		)
-		loadBytesFromNSO: f <Alien[File]> ifSuccess: successBlock <[Alien[Uint8Array]]> ifFailure: failBlock <[String]> = (
-			| promise <Alien[JSPromise[ArrayBuffer]]> = f arrayBuffer. |
-			promise: promise
-				then: [:ab <Alien[ArrayBuffer]> |
-					| jsArray = JSUint8Array new: ab. nsArray = Array new: (jsArray at: #length). |
-					1 to: nsArray size do: [:i | nsArray at: i put: (jsArray at: i - 1) ].
-					[ successBlock value: nsArray ] on: Error
+		loadBytesFromNSO: f ifSuccess: successBlock <[:Object | Object]> ifFailure: failBlock <[String]> = (
+			(* The bytes of a chosen or dropped file, through the host (bytesOfChosenFile:), on any host. *)
+			
+			cachedPlatform actors Promise when: (cachedPlatform host bytesOfChosenFile: f)
+				fulfilled: [:bytes |
+					[ successBlock value: bytes ] on: Error
 						do: [:ex |
 							failBlock value: 'Error loading app from file ' , (f at: #name) , ' :' , ex printString
 						]
 				]
-				onError: [:ex |
-					failBlock value: 'Error loading app from file ' , (f at: #name) , ' :' , ex printString.
-					nil
+				broken: [:why |
+					failBlock value: 'Error loading app from file ' , (f at: #name) , ' :' , why printString
 				]
 		)
 		public loadDocuments: fs <List> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:List[String] | Object]> = (
@@ -8761,6 +8754,9 @@ are presenting. *)
 			(e isNil not and: [ e isKindOfJSAlien ]) ifTrue: [
 					^applyToCodeMirror: e usingOps: ops
 				].
+			
+			(* What an earlier diff left is taken off first, so applying again (each exposure) never adds to it. *)
+			clearDiffFrom: fragment.
 			ops do: [:op |
 					(op at: #kind) = #line ifTrue: [
 							fragment lineBackground: (colorOfClass: (op at: #className))
@@ -9304,6 +9300,20 @@ are presenting. *)
 		
 		| key = 'isKindOf' , interface. entry = objectViews at: key ifAbsent: []. |
 		objectViews at: key put: (entry isNil ifTrue: [ vs ] ifFalse: [ entry , vs ])
+	)
+	clearDiffFrom: fragment = (
+		(* Take a side-by-side diff's tints off a Newspeak editor (SideBySideDiff applyTo:usingOps:): its line backgrounds, and the spans in a diff's colours (hexOfClass:), not the colorizer's. A CodeMirror editor's go when its text is set (setValue). *)
+		
+		| e = fragment editor. |
+		(e isNil not and: [ e isKindOfJSAlien ]) ifTrue: [ ^self ].
+		fragment clearLineBackgrounds.
+		fragment removeStylesWhere: [:style |
+				style isKindOfString and: [
+						(style includesSubstring: '#fbcdcd') or: [
+								style includesSubstring: '#cdf3cd'
+							]
+					]
+			]
 	)
 	colorizingBlockFor: cm <CodeMirrorFragment> = (
 		cm resetStyles.

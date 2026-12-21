@@ -152,7 +152,7 @@ def with_stylesheet(body, expression):
 def renamed(data, renames, edit=lambda path, text: text):
     """The zip data with the names renames maps (old to new) replaced in
     every entry's path, its nested zips' too, and edit applied to each text
-    entry (.ems, .class) given its new path."""
+    entry (.ems, .ns, .class) given its new path."""
     old = zipfile.ZipFile(io.BytesIO(data))
     out = io.BytesIO()
     with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as z:
@@ -163,7 +163,7 @@ def renamed(data, renames, edit=lambda path, text: text):
             body = old.read(entry)
             if path.endswith(".zip"):
                 body = renamed(body, renames, edit)
-            elif path.endswith((".ems", ".class")):
+            elif path.endswith((".ems", ".ns", ".class")):
                 body = edit(path, body.decode("utf-8")).encode("utf-8")
             z.writestr(path, body)
     return out.getvalue()
@@ -183,7 +183,7 @@ def telescreen_templates(data):
     template = renamed(data, {"NewspeakMasterSlide": "MasterSlide"}, plain)
     if b"NewspeakMasterSlide" in b"".join(zipfile.ZipFile(io.BytesIO(template)).read(n)
                                           for n in zipfile.ZipFile(io.BytesIO(template)).namelist()
-                                          if n.endswith(".class")):
+                                          if n.endswith((".ns", ".class"))):
         raise SystemExit("the Telescreen template still names NewspeakMasterSlide")
     return {"TelescreenTemplate.zip": template,
             "NewspeakTelescreenTemplate.zip": renamed(data, {"TelescreenTemplate": "NewspeakTelescreenTemplate"})}

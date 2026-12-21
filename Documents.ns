@@ -80,6 +80,7 @@ Copyright Gilad Bracha 2022-2025 *)
 		own moduleClass == htmlClass ifTrue: [ own ]
 			ifFalse: [ own newPresenters: htmlClass platform: retainedPlatform ]
 	] value.
+	lazy private loadedModules <Map[String, List[Array]]> = (* The modules of documents' classes loaded so far, by the source they were compiled from, each with the superclass it was given and its source as it was then (moduleFrom:inheriting:). Lazy, so that a live module gains it on hot-load. *) Map new.
 	lazy serverLoadsInFlight <Map[String, List]> = (* Document name -> the {ifSuccess. ifFailure. } pairs waiting on a load of it that has been started but has not installed yet. loadFromServerNamed:'s only other guard is `Root at: n`, which is not populated until the fetch, the unzip and the install have all completed; two overlapping loads of one document would otherwise each start a fetch. That used to be harmless, because the coordination key was the constant 'document:' , n and the second request simply joined the first's pending list. It is not harmless now: the host mints a per-request key (URL digest plus an ordinal), so a second request is a DIFFERENT resource as far as coordination is concerned, and under Croquet it elects a second initiator and fetches the bytes again. Deduplicating here is the right place regardless - it also stops us unzipping the same archive twice. *) Map new.
 	lazy private URL = retainedPlatform js global at: 'URL'.
 	public class ArchiveFolder named: n <String> root: r path: p <String> = (
@@ -477,6 +478,8 @@ media. *)
 			^clone
 		)
 		public cloneNamed: newName <String> ^<Document> = (
+			(* Duplicate: a copy of this document named newName, of a class of its own, a copy of this one's (cloneButDontInstall:), so that its class can change without changing this one's; bound in Root iff this document is. To share the class, make an instance instead (instanceNamed:). *)
+			
 			| clone = cloneButDontInstall: newName. |
 			
 			(* Iff this is a top level document, install the clone *)
@@ -592,6 +595,22 @@ bothered writing code for mortals like you to use?</p>'
 		)
 		inspectObjectMirror: om <ObjectMirror> = (
 			enterSubject:: ObjectSubject onModel: om
+		)
+		public instanceButDontInstall: newName <String> ^<Document> = (
+			(* A new document named newName of this document's own class (DOCUMENT_MODULES_PLAN_2026-12-19.md, section 7.3: New from Template), not bound in Root. It shares the class, so its archive carries this document's module, and an edit to the class is an edit to both; it starts with this document's source and media, which are its own from then on. To change the class for one document only, Duplicate it instead (cloneNamed:). *)
+			
+			| instance = class named: newName asSymbol contents: contents. |
+			mediaRegistry keysAndValuesDo: [:k :v | instance mediaRegistry at: k put: v ].
+			^instance
+		)
+		public instanceNamed: newName <String> ^<Document> = (
+			(* A new document named newName of this document's own class (instanceButDontInstall:), bound in Root iff this document is, as cloneNamed: binds its copy. *)
+			
+			| instance = instanceButDontInstall: newName. |
+			(ide namespacing Root at: name ifAbsent: []) = self ifTrue: [
+					ide namespacing Root at: newName put: instance
+				].
+			^instance
 		)
 		public isKindOfDocument ^<Boolean> = (
 			^true
@@ -927,7 +946,9 @@ look: [:p :args | p textColor: 'crimson']. *)
 			^editors blocks StyleSpec
 		)
 		public transclone: documentName <Symbol> as: newName <Symbol> = (
-			^transclude: ((ide namespacing Root at: documentName) cloneNamed: newName) name
+			(* Transclude a new document named newName of the class of the document named documentName, a template (instanceNamed:), starting from its source. *)
+			
+			^transclude: ((ide namespacing Root at: documentName) instanceNamed: newName) name
 		)
 		transclude: documentName <String> ^<Fragment> = (
 			(* Eager transclusion. Deploy-aware: the returned WebTransclusionFragment
@@ -1651,6 +1672,11 @@ not offer it: its template's stylesheet lacks it. *)
 				].
 			names remove: c name ifAbsent: []
 		)
+		public instanceNamed: n <String> ^<DocumentSubject> = (
+			(* A subject on a new document named n of the class of this subject's document (Document>>instanceButDontInstall:), not bound in Root. *)
+			
+			^class onModel: (document instanceButDontInstall: n)
+		)
 		public isKindOfDocumentSubject ^<Boolean> = (
 			^true
 		)
@@ -2242,6 +2268,11 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		quote = 0 ifTrue: [ ^nil ].
 		^expr copyFrom: quote + 1 to: (expr indexOf: '''' startingAt: quote + 1) - 1
 	)
+	canonicalModuleSource: src <String> ^<String> = (
+		(* src in canonical form, as Document>>moduleSource saves a module; src itself if it will not print. *)
+		
+		^[ ide prettyPrinter prettyPrintClass: src ] on: Error do: [:e | src ]
+	)
 	public createDocumentSubclassNamed: n <Symbol> body: b <String> ^<Class>
 	(* :exemplar: createDocumentSubclassNamed: #ADoc body: '()()' *)
 	 = (
@@ -2402,14 +2433,16 @@ PDF (the print dialog's destinations): a view made for printing. *)
 			lazyChildren: children
 	)
 	public documentClassFrom: classFile <String> named: n <Symbol> ^<Class> = (
-		(* The class of the document named n, from what its class file holds: the source of its module (DOCUMENT_MODULES_PLAN_2026-12-19.md, section 3.1), or, in an archive written before modules, a bare class body, which documentModuleSourceNamed:body: wraps in one. The module is compiled as a top-level class of its own, bound nowhere, so that documents whose classes share a name never meet; it is given Document to inherit from, and answers the document's class (documentClass). *)
+		(* The class of the document named n, from what its class file holds: the source of its module (DOCUMENT_MODULES_PLAN_2026-12-19.md, section 3.1), or, in an archive written before modules, a bare class body, which documentModuleSourceNamed:body: wraps in one, printed in canonical form as a save would print it (canonicalModuleSource:), so that a template still in the old form and the instances saved from it hold the same module. The module is a top-level class of its own, bound nowhere, so that documents whose classes share a name never meet; it is given Document to inherit from, and answers the document's class (documentClass). Documents whose class files hold the same module share it, and so share their class (moduleFrom:inheriting:). *)
 		
 		| src = (isDocumentModuleSource: classFile) ifTrue: [ classFile ]
-			ifFalse: [ documentModuleSourceNamed: n body: classFile ]. moduleClass = (ClassDeclarationBuilder fromSource: src) install applyToObject reflectee. |
-		^(moduleClass usingDocument: Document) documentClass
+			ifFalse: [
+				canonicalModuleSource: (documentModuleSourceNamed: n body: classFile)
+			]. |
+		^(moduleFrom: src inheriting: Document) documentClass
 	)
 	public documentModuleSourceNamed: n <Symbol> body: b <String> ^<String> = (
-		(* The source of a module for a document class named n with the class body b (DOCUMENT_MODULES_PLAN_2026-12-19.md, sections 3.1 and 3.4): the top-level class n_Module, whose factory takes the class to inherit from, and whose nested class n is the document's class. EmmanuelDocument and ide are there for old bodies, as the DocumentHolder had them; ide is a name here so that classes nested in the document's class reach it too. EmmanuelSceneDocuments>>documentModuleSourceNamed:body: makes the same source natively; the two must agree. *)
+		(* The source of a module for a document class named n with the class body b (DOCUMENT_MODULES_PLAN_2026-12-19.md, sections 3.1 and 3.4): the top-level class n_Module, whose factory takes the class to inherit from, and whose nested class n is the document's class. EmmanuelDocument and ide are there for old bodies, as the DocumentHolder had them; ide is a name here so that classes nested in the document's class reach it too. *)
 		
 		^'class ' , n , '_Module usingDocument: D = (
 	(* The module of the document class ' , n , '. *)
@@ -2830,6 +2863,23 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		
 		^ex isKindOfString ifTrue: [ ex ] ifFalse: [ ex printString ]
 	)
+	public moduleFrom: src <String> inheriting: superclass <Class> = (
+		(* The module compiled from src, the source of a document's module, and given superclass to inherit from (DOCUMENT_MODULES_PLAN_2026-12-19.md, section 7.2): the one already loaded from the same source with the same superclass, if its source has not changed since it was loaded (an edit in this session makes it another version, which a copy of the old one must not get; what is compared is the module's source as its members reassemble it, kept when it was compiled, since that is never the text it was compiled from); otherwise a new one, kept for the next. So the instances of a class, and the documents transcluded or loaded more than once, share one class, while modules that merely share a name never meet. *)
+		
+		| kept = loadedModules at: src ifAbsentPut: [ List new ]. current = List new. module |
+		kept do: [:each |
+				(sourceOfModule: (each at: 2)) = (each at: 3) ifTrue: [
+						current add: each.
+						(each at: 1) == superclass ifTrue: [ module:: each at: 2 ]
+					]
+			].
+		module isNil ifTrue: [
+				module:: (ClassDeclarationBuilder fromSource: src) install applyToObject reflectee usingDocument: superclass.
+				current add: {superclass. module. sourceOfModule: module. }
+			].
+		loadedModules at: src put: current.
+		^module
+	)
 	navBarStaticHtml: items <List> collectingInto: children <List[String]> ^<String> = (
 		| html <String> ::= '<nav>'. |
 		items do: [:item |
@@ -2949,6 +2999,11 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		waiting isNil ifTrue: [ ^self ].
 		serverLoadsInFlight removeKey: n.
 		waiting do: [:pair | (pair at: 1) value: doc ]
+	)
+	sourceOfModule: module ^<String> = (
+		(* The source of module's class as it is now, edits in this session included. *)
+		
+		^(ObjectMirror reflecting: module) getClass mixin declaration source
 	)
 	staticFormOfAmplet: code <String> in: doc <Document> inlineStack: stack <Set[String]> lazyChildren: children <List[String]> ^<String> = (
 		(* The static form of an Emmanuel amplet, whose code is a block: the

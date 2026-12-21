@@ -42,6 +42,8 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 	lazy private menuTarget = makeMenuTarget.
 	lazy public pasteboard ::= host isNil ifTrue: [ nil ]
 		ifFalse: [ (global at: 'NSPasteboard') generalPasteboard ].
+	lazy public printDestination ::= (* For tests: a PDF file that print:titled:width:pageFor: saves to, with no print panel; nil to show the panel (--printTo=). *) nil.
+	lazy private printing ::= (* The PDF document last printed (print:titled:width:pageFor:), kept until the next print: the print panel prints it after the panel is closed. *) nil.
 	lazy private synchronizedInboxHandlers <Map[String, [:String | Object]]> = Map new.
 	lazy private synchronizedInboxSeen <Map[String, Map[String, Boolean]]> = (* topic -> the ids already delivered; see synchronizedInbox:post:payload: *) Map new.
 	public class AIColors new = (
@@ -4676,6 +4678,27 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		image isKindOfImageResource ifTrue: [ ^image bitmap ].
 		^nil
 	)
+	breakAfter: top <Number> within: room <Number> avoiding: spans <List[{Number. Number}]> ^<Number> = (
+		(* Where a page that starts at top and holds room ends: at top + room, or above the first span it would cut (a line, a picture: SceneLayout's unbreakableSpans), and above any that one's top then cuts; anywhere, if that leaves the page empty, or the span is taller than a page. *)
+		
+		| bottom moved |
+		bottom:: top + room.
+		moved:: true.
+		[ moved ] whileTrue: [
+				moved:: false.
+				spans do: [:span |
+						((span at: 1) < bottom and: [
+								(span at: 2) > bottom and: [
+										(span at: 1) > top and: [ (span at: 2) - (span at: 1) <= room ]
+									]
+							]) ifTrue: [
+								bottom:: span at: 1.
+								moved:: true
+							]
+					]
+			].
+		^bottom
+	)
 	public captureHostState = (
 		(* Before the image is saved (Actors>>saveImage:), as HopscotchForHTML5's: fragments that keep state only in host objects would copy it into their own slots. Natively none does (an editor's text, selection and undo live in its TextEditor), so the windows only note how far they are scrolled. *)
 		
@@ -4875,6 +4898,68 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 					each isEmpty ifTrue: [ BlankFragment new size: style font size ]
 						ifFalse: [ RichTextFragment pieces: {{each. style. }. } ]
 				])
+	)
+	public print: fragment <Fragment> titled: name <String> width: w <Number> pageFor: pageBlock <[:Number | Array]> = (
+		(* Print fragment, alone and laid out w pixels wide, with the print panel, whose destinations include Save as PDF, on the pages pageBlock gives for its height in pixels: {paper width. paper height. top and bottom margin. side margin}, in points. A pixel is printed as three quarters of a point, 96 to the inch, as a browser prints a CSS pixel, so that a page's paper and margins leave w pixels across, as HopscotchForHTML5 prints it (where the browser breaks the pages). The pages are drawn here, each a PDF page (the scene in a page's view, its content area scrolled to the page), a page ending above a line or a picture it would cut (breakAfter:within:avoiding:), and PDFKit prints the document they make: the print panel then draws no Newspeak, which could not run while AppKit runs the panel's loop inside a host operation. The print job is named name. With printDestination set (a test's), the document is saved there instead, without the panel. *)
+		
+		| width = w asFloat. box height page paperWidth paperHeight vertical side across down pageView view pages top bottom spans info op window |
+		host isNil ifTrue: [ ^self ].
+		box:: layout Box new.
+		box direction: 'column'.
+		box fill: tree Color white.
+		box add: fragment visual.
+		box layoutIn: (tree Rect x: 0 y: 0 width: width height: 1000000)
+			measuring: (host CGCanvas context: nil).
+		height:: fragment visual frame bottom ceiling.
+		box layoutIn: (tree Rect x: 0 y: 0 width: width height: height)
+			measuring: (host CGCanvas context: nil).
+		page:: pageBlock value: height.
+		paperWidth:: (page at: 1) asFloat.
+		paperHeight:: (page at: 2) asFloat.
+		vertical:: (page at: 3) asFloat.
+		side:: (page at: 4) asFloat.
+		across:: paperWidth - (2 * side).
+		down:: paperHeight - (2 * vertical).
+		((global at: 'NSBundle') bundleWithPath: '/System/Library/Frameworks/PDFKit.framework') load.
+		view:: host viewShowing: box node
+			frame: (tree Rect x: 0 y: 0 width: width height: height).
+		pageView:: (global at: 'NSView') alloc initWithFrame: ((global at: 'CGRect') newWithArguments: {0.0 asFloat. 0.0 asFloat. paperWidth. paperHeight. }).
+		pageView addSubview: view.
+		spans:: box unbreakableSpans.
+		pages:: (global at: 'PDFDocument') alloc init.
+		top:: 0.
+		[ top < height ] whileTrue: [
+				| one slice |
+				bottom:: breakAfter: top within: down * 4 / 3 avoiding: spans.
+				slice:: bottom - top.
+				view setFrame: ((global at: 'CGRect') newWithArguments: {side. (paperHeight - vertical - (slice * 3 / 4)) asFloat. across. (slice * 3 / 4) asFloat. }).
+				view setBoundsSize: ((global at: 'CGSize') newWithArguments: {width. slice asFloat. }).
+				view setBoundsOrigin: ((global at: 'CGPoint') newWithArguments: {0.0 asFloat. top asFloat. }).
+				one:: (global at: 'PDFDocument') alloc initWithData: (pageView dataWithPDFInsideRect: pageView bounds).
+				pages insertPage: (one pageAtIndex: 0) atIndex: pages pageCount.
+				top:: bottom
+			].
+		view removeFromSuperview.
+		host forgetView: view.
+		printing:: pages.
+		printDestination isNil ifFalse: [ ^pages writeToFile: printDestination ].
+		info:: (global at: 'NSPrintInfo') sharedPrintInfo copy.
+		info setPaperSize: ((global at: 'CGSize') newWithArguments: {paperWidth. paperHeight. }).
+		info setTopMargin: 0.0 asFloat.
+		info setBottomMargin: 0.0 asFloat.
+		info setLeftMargin: 0.0 asFloat.
+		info setRightMargin: 0.0 asFloat.
+		op:: pages printOperationForPrintInfo: info scalingMode: 0 autoRotate: false.
+		op setJobTitle: name.
+		window:: (currentHopscotchWindow isNil not and: [
+				currentHopscotchWindow isKindOfHopscotchWindow
+			]) ifTrue: [ currentHopscotchWindow nativeWindow ]
+			ifFalse: [ (global at: 'NSApplication') sharedApplication keyWindow ].
+		window isNil ifTrue: [ ^op runOperation ].
+		op runOperationModalForWindow: window
+			delegate: nil
+			didRunSelector: nil
+			contextInfo: nil
 	)
 	replace: old <String> with: new <String> in: s <String> ^<String> = (
 		(* s with each occurrence of old replaced by new, left to right. *)

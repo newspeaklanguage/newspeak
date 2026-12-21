@@ -75,11 +75,11 @@ Copyright Gilad Bracha 2022-2025 *)
 	lazy private ClassDeclarationBuilder = (* The mirror builder that compiles a document's module (documentClassFrom:named:): lazy, so that a live module gains it on hot-load. *) retainedPlatform mirrors ClassDeclarationBuilder.
 	lazy deployedPageLocation <String> = (* The path and query of the page as it was opened, read the first time a document viewer asks for its page (DocumentViewerPresenter>>pageURL), before any viewer has changed the address bar: the URL the page's own document goes back to. *) ((retainedPlatform js global at: #location) at: #pathname) , ((retainedPlatform js global at: #location) at: #search).
 	lazy public emmanuel = (* The Ampleforth module: the editor and viewer of documents' Emmanuel sources, their evaluator, and the converters; made on first use from the Emmanuel modules in Root, which the IDE loads with itself. *) emmanuelModule.
-	lazy private JSArray = retainedPlatform js global at: 'Array'.
-	lazy private JSObject = (* A host object: a lazy slot, so that a restore into a new host (Eurasia) looks it up again. *) retainedPlatform js global at: 'Object'.
-	lazy private JSPromise = retainedPlatform js global at: 'Promise'.
-	lazy private JSString = retainedPlatform js global at: 'String'.
-	lazy public JSZip = retainedPlatform js global at: 'JSZip'.
+	lazy private htmlPresenters = (* The HTML presenters library (EmmanuelHTMLPresenters), which writes a document's view as HTML without a page, for deployed pages (staticProseFor:, viewStyleText): the editors' own in the browser, natively one made on the native editors' core and blocks (newPresenters:platform:). *) [
+		| own = emmanuel editors presenters. htmlClass = ide namespacing Root at: #EmmanuelHTMLPresenters. |
+		own moduleClass == htmlClass ifTrue: [ own ]
+			ifFalse: [ own newPresenters: htmlClass platform: retainedPlatform ]
+	] value.
 	lazy serverLoadsInFlight <Map[String, List]> = (* Document name -> the {ifSuccess. ifFailure. } pairs waiting on a load of it that has been started but has not installed yet. loadFromServerNamed:'s only other guard is `Root at: n`, which is not populated until the fetch, the unzip and the install have all completed; two overlapping loads of one document would otherwise each start a fetch. That used to be harmless, because the coordination key was the constant 'document:' , n and the second request simply joined the first's pending list. It is not harmless now: the host mints a per-request key (URL digest plus an ordinal), so a second request is a DIFFERENT resource as far as coordination is concerned, and under Croquet it elects a second initiator and fetches the bytes again. Deduplicating here is the right place regardless - it also stops us unzipping the same archive twice. *) Map new.
 	lazy private URL = retainedPlatform js global at: 'URL'.
 	public class ArchiveFolder named: n <String> root: r path: p <String> = (
@@ -1685,7 +1685,7 @@ not offer it: its template's stylesheet lacks it. *)
      names, e.g. a Telescreen deck's master slide. Eager cycles are broken by
      `ancestors`. *)
 			
-			| docs <JSZip> = folder addFolder: 'documents'. classes <JSZip> = folder addFolder: 'classes'. importedClasses <List[Class]> = (dependenciesUsing: exprs) select: [:o |
+			| docs <ArchiveFolder> = folder addFolder: 'documents'. classes <ArchiveFolder> = folder addFolder: 'classes'. importedClasses <List[Class]> = (dependenciesUsing: exprs) select: [:o |
 					o isKindOfClass
 				]. embeddedDocs <List[String]> = eagerTransclusionsIn: exprs. |
 			
@@ -2506,12 +2506,29 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		^retainedPlatform host zip
 	)
 	htmlEscape: s <String> ^<String> = (
-		| t <String> ::= s. |
-		t:: (JSString new: t) replaceAll: '&' with: '&amp;'.
-		t:: (JSString new: t) replaceAll: '<' with: '&lt;'.
-		t:: (JSString new: t) replaceAll: '>' with: '&gt;'.
-		t:: (JSString new: t) replaceAll: '"' with: '&quot;'.
-		^t
+		(* s with the characters HTML gives meaning to (&, <, >, ") written as their entities, on any host. *)
+		
+		| out = List new. start ::= 1. |
+		1 to: s size
+			do: [:i |
+				| c = s copyFrom: i to: i. entity |
+				entity:: c = '&' ifTrue: [ '&amp;' ]
+					ifFalse: [
+						c = '<' ifTrue: [ '&lt;' ]
+							ifFalse: [
+								c = '>' ifTrue: [ '&gt;' ]
+									ifFalse: [ c = '"' ifTrue: [ '&quot;' ] ifFalse: [ nil ] ]
+							]
+					].
+				entity isNil ifFalse: [
+						start < i ifTrue: [ out add: (s copyFrom: start to: i - 1) ].
+						out add: entity.
+						start:: i + 1
+					]
+			].
+		out isEmpty ifTrue: [ ^s ].
+		start <= s size ifTrue: [ out add: (s copyFrom: start to: s size) ].
+		^out inject: '' into: [:a :b | a , b ]
 	)
 	installDocumentFrom: archive named: n <String> source: source classFile: classFile into: namespace <NamespaceSubject> ifSuccess: successBlock <[]> ifFailure: failureBlock <[:String | Object]> = (
 		(* Make the document n of archive, from its source and class body, with its media (images/, video/, audio/, as host bytes) in its registry; bind it in namespace, and let its class read its contents/ folder (loadContentsUsingFolder:ifSuccess:ifFail:, given a Subdocuments). *)
@@ -2966,7 +2983,8 @@ PDF (the print dialog's destinations): a view made for printing. *)
 	)
 	staticProseFor: doc <Document> inlineStack: stack <Set[String]> lazyChildren: children <List[String]> ^<String> = (
 		(* The document's crawlable static prose: its rendering as its viewer
-     shows it, as HTML, with each amplet replaced by its deploy-aware static
+     shows it, as HTML, written without a page on any host (the HTML presenters'
+     staticHtmlOf:evaluator:), with each amplet replaced by its deploy-aware static
      form (staticFormOfAmplet:in:inlineStack:lazyChildren:: NavBarFragment ->
      <a> links; WebTransclusionFragment -> a link for a lazy transclusion, or
      the child's inlined prose for an eager one; a class or method presenter
@@ -2983,15 +3001,9 @@ PDF (the print dialog's destinations): a view made for printing. *)
 				staticFormOfAmplet: code in: doc inlineStack: stack lazyChildren: children
 			]. |
 		^[
-			| visual = (emmanuel editors viewOn: doc contents evaluator: evaluator) visual. bodies = visual querySelectorAll: 'body'. |
-			
-			(* An HTMLFragment's visual, each static form's, is the body of the document its HTML parses into: put its content in its place. *)
-			0 to: (bodies at: 'length') - 1
-				do: [:i |
-					| b = bodies item: i. |
-					b at: 'outerHTML' put: (b at: 'innerHTML')
-				].
-			visual at: 'outerHTML'
+			htmlPresenters staticHtmlOf: (emmanuel editors Session source: doc contents
+					evaluator: evaluator) tree
+				evaluator: evaluator
 		] on: Error
 			do: [:e |
 				ide noteSwallowed: e in: 'rendering the static prose of ' , doc name.
@@ -3016,17 +3028,8 @@ PDF (the print dialog's destinations): a view made for printing. *)
 		^s copyFrom: first to: last
 	)
 	viewStyleText ^<String> = (
-		(* The stylesheet a document's view puts in the page once
-     (EmmanuelHTMLPresenters' ensurePrintStyle:), for a deployed page's static
-     prose; empty when no view has been rendered. *)
+		(* The stylesheet a document's view puts in the page, which a deployed page includes with its static prose: the HTML presenters' (viewStyleText), on any host. *)
 		
-		| s |
-		
-		(* Natively there is no page, so no stylesheet: a deployed page's live view puts its own in when it starts. *)
-		s:: [
-			(retainedPlatform js global at: #document) getElementById: 'emmanuel-view-style'
-		] on: Error do: [:e | nil ].
-		s isNil ifTrue: [ ^'' ].
-		^s at: #textContent
+		^htmlPresenters viewStyleText
 	)
 ) : ()

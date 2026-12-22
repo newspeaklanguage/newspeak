@@ -5,6 +5,10 @@
    look synchronized. Viewer mode tests replay and reverse navigation.
 
      croquet-probes/run.sh ampleforth-sync-probe.js [viewer|js]
+     croquet-probes/run.sh ampleforth-sync-probe.js samples counter
+
+   The samples checkout is served on port 8186, files on 8080. The second
+   client of each small sample enters via an old bookmark.
 
    N (12 characters), CADENCE_MS (120). NS_PAGE or NS_SNAPSHOT selects
    the legacy snapshot page. */
@@ -14,14 +18,21 @@ const WebSocket = require('ws');
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const SESSION = 'ample-' + process.pid + '-' + Date.now();
 const JS = process.argv[2] === 'js';
-const VIEWER = process.argv[2] === 'viewer';
+const SITE = process.argv[2] === 'samples';
+const APP = SITE ? process.argv[3] : process.argv[2];
+const VIEWER = APP === 'viewer';
 const PAGE = VIEWER ? 'eurasia-croquet.html?app=viewer&docName=About&sessionId='
                 : !JS && !process.env.NS_PAGE && !process.env.NS_SNAPSHOT
                 ? 'eurasia-croquet.html?app=ide&sessionId='
                 : JS ? 'CroquetJSIDE-TEST.html?sessionId='
                 : (process.env.NS_PAGE || 'croquetpsoup-test.html') + '?snapshot=' +
                   (process.env.NS_SNAPSHOT || 'CroquetHopscotchWebIDE-TEST.vfuel') + '&sessionId=';
-const URL = 'http://localhost:8080/' + PAGE + SESSION + '&pwd=test&appId=org.newspeaklanguage.evprobe&apiKey=none&reflector=ws://localhost:9090&files=/files';
+const siteBase = 'http://localhost:8186/samples/';
+const siteParams = '&sessionId=' + SESSION +
+  '&pwd=test&reflector=ws://localhost:9090&files=http://localhost:8080/files';
+const URL = SITE ? siteBase + 'eurasia-croquet.html?app=' + APP + siteParams
+  : 'http://localhost:8080/' + PAGE + SESSION +
+    '&pwd=test&appId=org.newspeaklanguage.evprobe&apiKey=none&reflector=ws://localhost:9090&files=/files';
 const N = Number(process.env.N || 12), CADENCE = Number(process.env.CADENCE_MS || 120);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 function getJson(port, path) { return new Promise((res, rej) => { http.get({host:'127.0.0.1',port,path}, r => { let b=''; r.on('data',c=>b+=c); r.on('end',()=>{try{res(JSON.parse(b))}catch(e){rej(e)}}); }).on('error', rej); }); }
@@ -131,14 +142,14 @@ async function viewer() {
     console.log(b.tag + ' shows ' + title);
   }
   await A.send('Page.navigate', {url:URL});
-  await expectPage(A, 'About this Site');
-  await A.ev(click('Bio'));
-  await expectPage(A, 'Bio Blurb');
+  await expectPage(A, SITE ? 'Some Newspeak programs' : 'About this Site');
+  await A.ev(click(SITE ? 'Papers' : 'Bio'));
+  await expectPage(A, SITE ? 'Emmanuel, a User' : 'Bio Blurb');
   await B.send('Page.navigate', {url:URL});
-  await expectPage(B, 'Bio Blurb');
-  await B.ev(click('Contact'));
-  await expectPage(B, 'Contact Information');
-  await expectPage(A, 'Contact Information');
+  await expectPage(B, SITE ? 'Emmanuel, a User' : 'Bio Blurb');
+  await B.ev(click(SITE ? 'Talks' : 'Contact'));
+  await expectPage(B, SITE ? 'Online Collaboration for Free' : 'Contact Information');
+  await expectPage(A, SITE ? 'Online Collaboration for Free' : 'Contact Information');
 }
 async function ide() {
   const A = await browser('A'); await boot(A);
@@ -168,9 +179,46 @@ async function ide() {
   ok('LIVE VIEWS AGREE', ta === tb);
 }
 
+async function sample(app) {
+  const tests = {
+    counter: ["document.body.innerText.includes('increment')", click('increment'),
+      "/^1\\b/.test(document.body.innerText.trim())"],
+    demo: ["document.body.innerText.includes('Puck')", click('Puck'),
+      "document.body.innerText.includes('Yet but three')"],
+    font: ["!!document.querySelector('input[type=color]')",
+      "(()=>{const c=document.querySelector('input[type=color]'); c.value='#123456'; c.dispatchEvent(new Event('input',{bubbles:true}))})()",
+      "document.querySelector('input[type=color]').value==='#123456'"],
+    gesture: ["!!document.querySelector('input[type=range]')",
+      "(()=>{const s=document.querySelector('input[type=range]'); s.value='37'; s.dispatchEvent(new Event('input',{bubbles:true}))})()",
+      "document.querySelector('input[type=range]').value==='37'"],
+    todomvc: ["!!document.querySelector('.CodeMirror')",
+      CM + ".replaceSelection('Test todo',null,'+input')", CM + ".getValue()==='Test todo'"],
+  };
+  const old = { counter: 'CounterApp', demo: 'HopscotchDemo', font: 'HopscotchFontDemo',
+    gesture: 'HopscotchGestureDemo', todomvc: 'TodoMVCApp' };
+  const bookmark = siteBase + 'croquetpsoup.html?snapshot=Croquet' + old[app] + '.vfuel' + siteParams;
+  const [ready, act, changed] = tests[app];
+  const a = await browser(app+'A'), b = await browser(app+'B');
+  for (const client of [a,b]) {
+    await client.send('Page.navigate', {url: client === a ? URL : bookmark});
+    if (!await waitFor(client, ready, 25000)) bail(client.tag+' boot: '+await client.ev(TAIL));
+    console.log(client.tag, 'booted');
+  }
+  const before = await a.ev(EVENTS);
+  await a.ev(act);
+  for (const client of [a,b]) {
+    if (!await waitFor(client, '('+changed+') && '+EVENTS+' > '+before, 12000)) {
+      console.log(await client.ev("JSON.stringify(theModel.newspeakEvents).slice(-420)"));
+      bail(client.tag+' failed: '+await client.ev(TAIL));
+    }
+    console.log(client.tag, 'received edit');
+  }
+}
+
 async function main() {
-  console.log(PAGE);
+  console.log(SITE ? APP : PAGE);
   if (VIEWER) await viewer();
+  else if (SITE && APP !== 'ide') await sample(APP);
   else await ide();
   for (const b of live) {
     ok(b.tag + ' no divergence', await b.ev('nsDivergences.length') === 0);

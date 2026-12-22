@@ -235,3 +235,62 @@ An override must repeat `public`; omitting it narrows access silently.
   exercised on NS2JS; the Croquet IDE as a JS app stays blocked on the WeakRef
   ceiling.
 - Offline work is out of scope by design (paper §7).
+
+## Website samples on Eurasia (2026-12-20)
+
+From Newspeak, run `python3 tool/deploy-croquet-samples.py SITE` to build
+and update a local newspeaklanguage.org checkout. The site needs its root
+Eurasia runtime, libraries, documents and icons. The script checks that
+the VM and loader agree, then installs the seven images, Croquet client,
+glue and boot script. It doesn't publish. Use `--build DIR` with an already
+built directory containing `croquet-*/base.eus` and the image manifests.
+
+Serve SITE as the web root on localhost:8186. For the local probes, the
+reflector runs on 9090 and the separate file server on 8080. For example,
+
+```
+http://localhost:8186/samples/eurasia-croquet.html?app=counter&sessionId=ROOM&pwd=PASSWORD&reflector=ws://localhost:9090&files=http://localhost:8080/files
+```
+
+Use a fresh session name for each application. The viewer opens Demos by
+default. Supply `docName` to read a different Emmanuel archive from the
+site root. For a public HTTPS page supply a WSS reflector and HTTPS file
+service with cross-origin access for the site. Neither service runs on
+GitHub Pages. The app ID defaults to org.newspeaklanguage.croquet.APP.
+
+```sh
+for app in counter todomvc demo font gesture viewer ide; do
+  croquet-probes/run.sh ampleforth-sync-probe.js samples "$app" || exit 1
+done
+```
+
+The two legacy launch pages forward their query strings to the new page,
+which recognizes the seven old snapshot names. For the one-time migration
+remove the old general-purpose loaders croquetpsoup.js and plasmapsoup.js
+and the Croquet*.vfuel files from the samples root. Keep the old viewer
+under samples/ukstug-legacy/ and adjust the fetch in ukstug.html. Its 2025
+presentation uses the old HTML archive format. Keep ukstug.js and
+croquetpsoup.wasm for that page. Other psoup samples are independent.
+
+## Native client feasibility (2026-12-20)
+
+Eastasia can read the Croquet Counter image, but opening its window asks
+HopscotchForHTML5 for the document body. On the native host that fails at
+AlienAt. NativeRuntime uses HopscotchForScenes and NativeHost. Its JS
+interface reaches Objective-C objects, with no DOM or Croquet view.
+
+A small interoperability experiment would run the same Croquet model in
+a companion process and relay ordered events to native Newspeak. Start
+with Counter. Give the three native buttons the addresses the web client
+actually subscribes to. Route native presses through the companion and run
+the action only on the model echo. Verify late join, increments from both
+hosts and a reset. The Croquet fork has a Node build target. Verify that
+the model registration and session identity match the web build before
+relying on it. An embedded browser running just the session client is a
+second option. Both need a bridge and native fragment integration.
+
+The IDE would additionally need equivalent fragment identities, shared
+text and selection semantics, and coordinated I/O across both hosts.
+Current web and native images close over different platform classes. For
+cross-host checkpoints we would need either host-independent state with
+reattachment or a compatible checkpoint per host at the same event number.

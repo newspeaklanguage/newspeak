@@ -124,7 +124,10 @@ def para(*items, closer=True):
     return sub(T(st('para'), list(items), [S('paragraph')] + ([S('endParagraph')] if closer else [])))
 def simple(name, opener, closer, *items, flag='CLOSED'):
     return sub(T(st(name), list(items), [S(opener)] + ([S(closer)] if closer else []), flag))
-def doc(fields, items, msgs=()): return T(st('doc', *fields), items, list(msgs))
+def doc(fields, items, msgs=(), align=NIL):
+    # fields: title, subtitle, background, page, then the authors; the
+    # title's alignment (title:aligned:) goes after the page.
+    return T(st('doc', *(tuple(fields[:4]) + (align,) + tuple(fields[4:]))), items, list(msgs))
 DOCF = (NIL, NIL, NIL, NIL)   # title, subtitle, background, page; no authors
 
 rows = []
@@ -207,6 +210,7 @@ s_tf, s_lx = S('title:', C('nil')), S('label:', C('nil'))
 sec5b = sub(T(st('section', '(INTV 1)', sym('intro'), NIL), [refused(s_lx)],
               [S('section:', C('#intro')), S('endSection')]))
 tree('lib-refusal-args', W5b, doc((inline('A'), NIL, NIL, NIL), [mut(s_ta), refused(s_tf), sec5b], [s_ta]))
+
 
 # Displays, a figure, and a quote. A figure opens with its caption and a
 # quote with its attribution, taken as inline content.
@@ -367,7 +371,7 @@ def refusedE(*offers): return 'REFUSEDEDIT %s' % seq(*offers)
 def edit(name, doc, op, result, templates=False, out=None):
     register(doc)
     if out is not None: register(plain(out))
-    rel(name, 'Edit', '(%s, "doc", HOSTSTATE 0, STATE "doc" (NILV NILV NILV NILV), %s)'
+    rel(name, 'Edit', '(%s, "doc", HOSTSTATE 0, STATE "doc" (NILV NILV NILV NILV NILV), %s)'
         % (image(doc, templates), op), result)
 
 # Links: an inline block whose target is a string; its text is inline
@@ -513,6 +517,24 @@ refs('lib-refs-amplet', WR7,
 # and fail:, which fails.
 CONST.update({"'forbidden'": 1030})
 extra_defs.append('def $const(1030) = STRV (%s)' % chars('forbidden'))
+
+CONST.update({"'center'": 1080, "'left'": 1081, "'middle'": 1082, "#right": 1083})
+for k, v in (("'center'", 'center'), ("'left'", 'left'), ("'middle'", 'middle'), ('#right', 'right')):
+    extra_defs.append('def $const(%d) = STRV (%s)' % (CONST[k], chars(v)))
+# A title with its alignment (title:aligned:); the alignment is left, center,
+# or right, and the title is still set at most once.
+WA = "[\\title: [\\A\\] aligned: 'center'. title: [\\B\\] aligned: 'left'. title: [\\C\\]\\]"
+s_tac = S('title:aligned:', LIT(FIN('A')), C("'center'"))
+s_tal = S('title:aligned:', LIT(FIN('B')), C("'left'"))
+s_tc = S('title:', LIT(FIN('C')))
+tree('lib-title-aligned', WA, doc((inline('A'), NIL, NIL, NIL), [mut(s_tac), refused(s_tal), refused(s_tc)], [s_tac],
+                                  align=strv('center')))
+WAb = "[\\title: [\\A\\] aligned: 'middle'. title: [\\A\\] aligned: #right\\]"
+s_tam = S('title:aligned:', LIT(FIN('A')), C("'middle'"))
+s_tar = S('title:aligned:', LIT(FIN('A')), C('#right'))
+tree('lib-title-aligned-refused', WAb, doc((inline('A'), NIL, NIL, NIL), [refused(s_tam), mut(s_tar)], [s_tar],
+                                           align=sym('right')))
+# (No round trip: the fixture host prints a literal only as a send's sole argument.)
 WT1 = "[\\verbatim: 'forbidden'\\]"
 tree('lib-template-override', WT1, doc(DOCF, [refused(S('verbatim:', C("'forbidden'")))]))
 WT2 = "[\\verbatim: 'x := 1'\\]"
@@ -933,7 +955,7 @@ def KSTYLE(x): return '(KSTYLE "%s")' % x
 def view(name, doc, p, q, key, result, templates=False, out=None):
     register(doc)
     if out is not None: register(plain(out))
-    rel(name, 'ViewKey', '(%s, "doc", HOSTSTATE 0, STATE "doc" (NILV NILV NILV NILV), %s, %s, %s)'
+    rel(name, 'ViewKey', '(%s, "doc", HOSTSTATE 0, STATE "doc" (NILV NILV NILV NILV NILV), %s, %s, %s)'
         % (image(doc, templates), ex(p), ex(q), key), result)
 def view1(name, doc, p, key, result, **kw): view(name, doc, p, p, key, result, **kw)
 

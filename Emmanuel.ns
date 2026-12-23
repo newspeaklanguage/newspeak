@@ -165,6 +165,120 @@ the store, a block index from 0), and #sub (in a tree, a subtree). *)
 				close
 		)
 	) : ()
+	public class CompiledArgument value: v isComputed: b = (
+		(* An argument of a markup expression in compiled code (CompiledHost): a constant, or the closure of an expression, which computes it. *)
+		
+		|
+			public value = v.
+			public isComputed = b.
+		|
+	) (
+		public erased = (
+			^self
+		)
+		public printTermOn: t = (
+			t open.
+			isComputed ifTrue: [ t atom: 'COMPUTED' ]
+				ifFalse: [
+					t atom: 'CONSTANT'.
+					printValue: value on: t
+				].
+			t close
+		)
+		public span = (
+			^zeroSpan
+		)
+	) : ()
+	public class CompiledHost new = (
+		(* The host of a markup expression in compiled code (DocumentBlock>>interpretMarkup:). The compiler has parsed the expression already, and describes it with tuples:
+
+markup    = {#markup. span. items}
+item      = {#text. string. span} or {#bracket. span. statements}
+statement = {#send. selector. arguments. span} or {#comment. span}
+argument  = {#const. value}, {#computed. closure}, or {#literal. markup}
+
+A span is {start. end}, positions in the source of the method, the end exclusive. A #computed argument's closure is run when the interpretation reaches its statement; a #literal is a markup expression that is itself an argument, which is passed uninterpreted.
+
+An exception an argument raises is not caught: it is raised by the evaluation of the markup expression. *)
+		
+	) (
+		argumentOf: d = (
+			| kind = d at: 1. |
+			kind = #const ifTrue: [ ^CompiledArgument value: (d at: 2) isComputed: false ].
+			kind = #computed ifTrue: [
+					^CompiledArgument value: (d at: 2) isComputed: true
+				].
+			kind = #literal ifTrue: [
+					^CompiledArgument value: (literalOf: (d at: 2)) isComputed: false
+				].
+			malformed: d
+		)
+		public eval: expr hostState: chi = (
+			^Evaluated state: chi
+				value: (expr isComputed ifTrue: [ expr value value ] ifFalse: [ expr value ])
+		)
+		public isComputed: expr = (
+			^expr isComputed
+		)
+		literalOf: d = (
+			^MarkupLiteral source: '' nodes: (nodesOf: d) span: (spanOf: (d at: 2))
+		)
+		malformed: d = (
+			^Error signal: 'Malformed description of a markup expression'
+		)
+		public nodesOf: d = (
+			(* The nodes of the markup expression d describes, as the parser of a source makes them: a node for each bracket, with the text before it, then the text after the last. *)
+			
+			| nodes = List new. chars ::= {}. span ::= nil. end ::= (d at: 2) at: 1. |
+			(d at: 1) = #markup ifFalse: [ malformed: d ].
+			(d at: 3) do: [:item |
+					| kind = item at: 1. |
+					kind = #text ifTrue: [
+							chars:: chars , (codePointsOf: (item at: 2)).
+							span:: spanOf: (item at: 3).
+							end:: span end
+						]
+						ifFalse: [
+							| s |
+							kind = #bracket ifFalse: [ malformed: item ].
+							s:: spanOf: (item at: 2).
+							span isNil ifTrue: [ span:: Span from: s start to: s start ].
+							nodes add: (BlockNode contents: chars
+									contentSpan: span
+									statements: (statementsOf: (item at: 3))
+									span: (Span from: span start to: s end)).
+							chars:: {}.
+							span:: nil.
+							end:: s end
+						]
+				].
+			span isNil ifTrue: [ span:: Span from: end to: end ].
+			nodes add: (FinalNode contents: chars span: span).
+			^nodes asArray
+		)
+		spanOf: d = (
+			^Span from: (d at: 1) to: (d at: 2)
+		)
+		statementsOf: ds = (
+			(* A comment before a message in its bracket is recorded in the send, and one after the last is a statement (H5). *)
+			
+			| out = List new. comments = List new. |
+			ds do: [:d |
+					| kind = d at: 1. |
+					kind = #comment ifTrue: [ comments add: (spanOf: (d at: 2)) ]
+						ifFalse: [
+							kind = #send ifFalse: [ malformed: d ].
+							out add: (SendStatement comments: comments asArray
+									selector: (d at: 2) asString
+									arguments: ((d at: 3) collect: [:a | argumentOf: a ])
+									span: (spanOf: (d at: 4))).
+							comments removeAll
+						]
+				].
+			comments do: [:c | out add: (CommentStatement span: c) ].
+			^out asArray
+		)
+	) : ()
 	public class DocumentBlock new = (
 		(* The state of a block, and its part of the block signature. Each kind
 of block is a subclass. A state is a value: a message that changes it
@@ -198,6 +312,20 @@ fields, does not join, and is not split by Enter. *)
 		)
 		public fields: messages = (
 			^{}
+		)
+		public interpretMarkup: description <Array> ^<Tree> = (
+			(* What a markup expression in compiled code evaluates to: the tree of this block, the root, after interpreting the expression, which description describes (CompiledHost). A message that is refused or not understood leaves an error in the tree (Tree>>errors) and is not raised; an exception that an argument or a command's method raises passes through. *)
+			
+			| host = CompiledHost new. outcome |
+			outcome:: (Machine host: host) interpret: (host nodesOf: description)
+				root: self
+				hostState: #compiled.
+			
+			(* The host answers no Raised, but a block's effect may. *)
+			outcome isKindOfRaised ifTrue: [
+					^Error signal: 'A command of a markup expression failed: ' , outcome exception printString
+				].
+			^outcome tree
 		)
 		public isKindOfDocumentBlock = (
 			^true
@@ -1107,6 +1235,16 @@ and #closed, #unclosed, or #rejected. *)
 			public entry ::= nil.
 		|
 	) (
+		public errors ^<Array[MarkupError]> = (
+			(* The markup errors of this tree, in document order, with those of the trees its blocks' fields hold, such as a title's (Section 6). *)
+			
+			| out = List new. |
+			fieldErrorsOf: self into: out.
+			^out asArray
+		)
+		public hasErrors ^<Boolean> = (
+			^errors isEmpty not
+		)
 		public isKindOfTree = (
 			^true
 		)
@@ -1519,6 +1657,27 @@ nil unless the lexer ends there in the text mode. *)
 			].
 		flushRun: run kind: runKind from: runStart to: last on: out.
 		^out asArray
+	)
+	fieldErrorsOf: tree into: out = (
+		(* libErrors(tree) (Section 6): errorsOf:into:, and after a block's own flag the errors of the trees its fields hold. *)
+		
+		tree flag = #unclosed ifTrue: [
+				out add: (MarkupError kind: #unclosedBlock data: tree messages)
+			].
+		tree flag = #rejected ifTrue: [
+				out add: (MarkupError kind: #rejectedBlock data: tree messages)
+			].
+		tree state stateValues do: [:v |
+				v isKindOfTreeValue ifTrue: [ fieldErrorsOf: v tree into: out ]
+			].
+		tree items do: [:g |
+				g kind = #sub ifTrue: [ fieldErrorsOf: g ref into: out ]
+					ifFalse: [
+						({#dnu. #stray. #rootPop. #refused. } includes: g kind) ifTrue: [
+								out add: (MarkupError kind: #errorLeaf data: g)
+							]
+					]
+			]
 	)
 	flagAtom: f = (
 		f = #closed ifTrue: [ ^'CLOSED' ].

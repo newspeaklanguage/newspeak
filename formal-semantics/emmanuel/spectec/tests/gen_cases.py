@@ -4,7 +4,7 @@ Run from emmanuel/spectec: python3 tests/gen_cases.py tests/cases.tsv tests/host
 Expected values are hand-written, never computed.
 """
 import sys
-ESC = {'\\': '\\\\', '\n': '\\n', '\t': '\\t', '\r': '\\r', '\x0b': '\\u{0B}', '\x0c': '\\u{0C}'}
+ESC = {'\\': '\\\\', '"': '\\"', '\n': '\\n', '\t': '\\t', '\r': '\\r', '\x0b': '\\u{0B}', '\x0c': '\\u{0C}'}
 def q(ch): return '"%s"' % ESC.get(ch, ch)
 def chars(s): return ' '.join(q(c) for c in s) if s else 'eps'
 def loc(lx, i, j): return '(LOC %s (SPAN %d %d))' % (lx, i, j)
@@ -32,6 +32,10 @@ lexes('lex-nested-markup', '[\\t: [\\y\\]\\]', lexed(
 lexes('lex-string-hides-close', "[\\'\\]'\\]", lexed(loc('OPENMESSAGES',0,2), loc(code("'\\]'"),2,6), loc('CLOSEMESSAGES',6,8)))
 lexes('lex-string-doubled-quote', "[\\'a''b'\\]", lexed(loc('OPENMESSAGES',0,2), loc(code("'a''b'"),2,8), loc('CLOSEMESSAGES',8,10)))
 lexes('lex-string-then-string', "[\\'a' 'b'\\]", lexed(loc('OPENMESSAGES',0,2), loc(code("'a'"),2,5), loc(code(' '),5,6), loc(code("'b'"),6,9), loc('CLOSEMESSAGES',9,11)))
+lexes('lex-double-quoted-string', '[\\"don\'t \\]"\\]', lexed(loc('OPENMESSAGES',0,2), loc(code('"don\'t \\]"'),2,12), loc('CLOSEMESSAGES',12,14)))
+lexes('lex-double-quote-doubled', '[\\"a""b"\\]', lexed(loc('OPENMESSAGES',0,2), loc(code('"a""b"'),2,8), loc('CLOSEMESSAGES',8,10)))
+lexes('lex-double-quote-in-string', "[\\'\"'\\]", lexed(loc('OPENMESSAGES',0,2), loc(code("'\"'"),2,5), loc('CLOSEMESSAGES',5,7)))
+lexes('lex-operator-symbol-close', '[\\#+\\]', lexed(loc('OPENMESSAGES',0,2), loc(code('#'),2,3), loc(code('+'),3,4), loc('CLOSEMESSAGES',4,6)))
 lexes('lex-nested-comment-hides-close', '[\\(*(*\\]*)*)\\]', lexed(loc('OPENMESSAGES',0,2), loc(code('(*(*\\]*)*)'),2,12), loc('CLOSEMESSAGES',12,14)))
 lexes('lex-code-modulo', '[\\a\\\\b\\]', lexed(loc('OPENMESSAGES',0,2), loc(code('a'),2,3), loc(code('\\'),3,4), loc(code('\\'),4,5), loc(code('b'),5,6), loc('CLOSEMESSAGES',6,8)))
 lexes('lex-code-bracket-escape-not-escape', '[\\\\[x\\]', lexed(loc('OPENMESSAGES',0,2), loc(code('\\'),2,3), loc(code('['),3,4), loc(code('x'),4,5), loc('CLOSEMESSAGES',5,7)))
@@ -41,6 +45,7 @@ lexes('lex-stray-close', 'a\\]', '(LEXERROR STRAYCLOSE 1)')
 lexes('lex-unclosed-bracket', '[\\a', '(LEXERROR UNCLOSEDBRACKET 3)')
 lexes('lex-unclosed-markup', '[\\[\\x', '(LEXERROR UNCLOSEDBRACKET 5)')
 lexes('lex-unclosed-string', "[\\'a\\]", '(LEXERROR UNCLOSEDLITERAL 2)')
+lexes('lex-unclosed-double-quoted', '[\\"a\'\\]', '(LEXERROR UNCLOSEDLITERAL 2)')
 lexes('lex-unclosed-comment', '[\\(*a*\\]', '(LEXERROR UNCLOSEDLITERAL 2)')
 lexes('lex-unclosed-nested-comment', '[\\(*(*a*)\\]', '(LEXERROR UNCLOSEDLITERAL 2)')
 rows.append('# Negative queries: wrong results are not derivable.')
@@ -52,10 +57,10 @@ rel('step-text-char', 'LexStep', '(TEXTMODE, %s) => (CHAR "a", TEXTMODE, %s)' % 
 rel('step-open-messages', 'LexStep', '(TEXTMODE, %s) => (OPENMESSAGES, TEXTMODE CODEMODE, eps)' % chars('[\\'), 'true')
 rel('step-stray-close-stuck', 'LexStep', '(TEXTMODE, %s) => (CHAR "\\\\", TEXTMODE, %s)' % (chars('\\]'), chars(']')), 'false')
 rows.append('# Readers.')
-val('lit-simple', 'scan', '$lit(%s)' % chars("ab'cd"), 'SCANNED %s REST %s' % (chars("ab'"), chars('cd')))
-val('lit-doubled', 'scan', '$lit(%s)' % chars("a'''x"), 'SCANNED %s REST %s' % (chars("a'''"), chars('x')))
-val('lit-at-end', 'scan', '$lit(%s)' % chars("a'"), 'SCANNED %s REST eps' % chars("a'"))
-val('lit-unclosed', 'scan', '$lit(%s)' % chars("a''"), 'UNCLOSED')
+val('lit-simple', 'scan', '$lit("\'", %s)' % chars("ab'cd"), 'SCANNED %s REST %s' % (chars("ab'"), chars('cd')))
+val('lit-doubled', 'scan', '$lit("\'", %s)' % chars("a'''x"), 'SCANNED %s REST %s' % (chars("a'''"), chars('x')))
+val('lit-at-end', 'scan', '$lit("\'", %s)' % chars("a'"), 'SCANNED %s REST eps' % chars("a'"))
+val('lit-unclosed', 'scan', '$lit("\'", %s)' % chars("a''"), 'UNCLOSED')
 val('com-flat', 'scan', '$com(1, %s)' % chars('a*)b'), 'SCANNED %s REST %s' % (chars('a*)'), chars('b')))
 val('com-nested', 'scan', '$com(1, %s)' % chars('(*x*)*)y'), 'SCANNED %s REST %s' % (chars('(*x*)*)'), chars('y')))
 val('com-star-paren-split', 'scan', '$com(1, %s)' % chars('(*)*)'), 'UNCLOSED')

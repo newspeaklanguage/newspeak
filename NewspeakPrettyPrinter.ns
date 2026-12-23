@@ -758,6 +758,45 @@ Slots:
 			
 			^emitCommentsUpTo: pos
 		)
+		emitMarkup: node <MarkupAST> = (
+			(* A markup expression made without a source: each text with its
+	   delimiters escaped, and each statement as an expression is
+	   printed. The comments, which have no text without a source, are
+	   left out. *)
+			
+			emit: '[\'.
+			node items do: [:item |
+					item isKindOfMarkupTextAST ifTrue: [
+							emitVerbatim: (escapeMarkupText: item value)
+						]
+						ifFalse: [
+							| first ::= true. |
+							emit: '[\'.
+							item statements do: [:s |
+									s isKindOfMessageNode ifTrue: [
+											first ifFalse: [ emit: '. ' ].
+											first:: false.
+											emitMarkupMessage: s
+										]
+								].
+							
+							(* The space keeps the delimiter apart from an operator. *)
+							emit: ' \]'
+						]
+				].
+			emit: '\]'
+		)
+		emitMarkupMessage: msg <MessageAST> = (
+			| parts |
+			msg arguments isEmpty ifTrue: [ ^emit: msg selector ].
+			parts:: splitKeywordSelector: msg selector.
+			msg arguments keysAndValuesDo: [:i :argument |
+					i = 1 ifFalse: [ space ].
+					emit: (parts at: i).
+					space.
+					printAtLevel: argument minLevel: levelBinary
+				]
+		)
 		emitMember: member of: side from: entryPos <Integer> with: visitBlock = (
 			(* Print one class-body member with the comment cursor positioned
 	   at the member's own window. Restores the enclosing window
@@ -908,6 +947,11 @@ Slots:
 					emit: ']'
 				]
 		)
+		emitString: s <String> in: quote <String> = (
+			emit: quote.
+			emit: (escape: s in: quote).
+			emit: quote
+		)
 		emitSuperclassClause: header = (
 			header superclassCall isNil ifTrue: [
 					header superclassName isNil ifFalse: [ emit: header superclassName ]
@@ -1022,6 +1066,15 @@ Slots:
 					emit: ']'
 				]
 		)
+		emitVerbatim: s <String> = (
+			(* Emit s, which may be several lines, where the text of each is
+	   significant. The column is then that of the last one. *)
+			
+			| lastBreak |
+			emit: s.
+			lastBreak:: s lastIndexOf: lf.
+			lastBreak > 0 ifTrue: [ column:: s size - lastBreak ]
+		)
 		emitWhereClauseOf: pattern = (
 			(pattern inferenceClauses isNil or: [ pattern inferenceClauses isEmpty ]) ifTrue: [
 					^self
@@ -1042,24 +1095,40 @@ Slots:
 					1 to: commentTable size do: [:i | consumedFlags add: false ]
 				]
 		)
-		escapeStringContents: s = (
-			(* Double each single-quote. Copies the runs between quotes into
+		escape: s in: quote <String> = (
+			(* Double each quote. Copies the runs between quotes into
 	   a StringBuilder: appending char by char with , is quadratic,
 	   and a deploy script held as one 80K literal took seconds. *)
 			
 			| sb pos q |
-			(s indexOf: '''') = 0 ifTrue: [ ^s ].
+			(s indexOf: quote) = 0 ifTrue: [ ^s ].
 			sb:: StringBuilder new.
 			pos:: 1.
 			[
-				q:: s indexOf: '''' startingAt: pos.
+				q:: s indexOf: quote startingAt: pos.
 				q > 0
 			] whileTrue: [
 					sb add: (s copyFrom: pos to: q).
-					sb add: ''''.
+					sb add: quote.
 					pos:: q + 1
 				].
 			pos <= s size ifTrue: [ sb add: (s copyFrom: pos to: s size) ].
+			^sb asString
+		)
+		escapeMarkupText: s <String> ^<String> = (
+			(* A backslash is always escaped. A left bracket is when the next
+	   character, which may be that of the delimiter that ends the text,
+	   is a backslash. *)
+			
+			| sb = StringBuilder new. |
+			1 to: s size
+				do: [:i |
+					| c = s at: i. |
+					(c = 92 or: [ c = 91 and: [ i = s size or: [ (s at: i + 1) = 92 ] ] ]) ifTrue: [
+							sb add: '\'
+						].
+					sb add: (s copyFrom: i to: i)
+				].
 			^sb asString
 		)
 		extractCommentAt: openerPos <Integer> size: size <Integer> into: comments <List> ^<Integer> = (
@@ -1362,6 +1431,9 @@ Slots:
 			consumedFlags at: idx put: true.
 			consumedUndo isNil ifFalse: [ consumedUndo add: idx ]
 		)
+		public markupNode: node = (
+			visitMarkup: node
+		)
 		membersOf: side do: block = (
 			(* Every member of a side, in bin order. Callers that care about
 	   source order sort or scan for themselves. *)
@@ -1477,21 +1549,22 @@ Slots:
 		)
 		scanComments ^<List> = (
 			(* One forward pass over source. Recognises Newspeak nested
-	   comments, quoted-string literals -- where two consecutive
-	   single-quotes escape one -- and character literals, which in
-	   psoup are exactly three chars: open-quote, the char, close-
-	   quote.
+	   comments, string literals between single or double quotes --
+	   where two consecutive quotes of the same kind escape one -- and
+	   markup expressions.
 
 	   Returns a List of 3-element list entries: openerPos,
 	   closerEnd, trimmedBody, in source order.
 
 	   The byte-code constants below are: 39 = single-quote, 34 =
-	   double-quote, 40 = open-paren, 42 = star.
+	   double-quote, 40 = open-paren, 42 = star, 91 = left bracket,
+	   92 = backslash.
 
-	   String and character literals are skipped because they can
-	   contain bytes that look like comment delimiters; without this,
-	   an open-marker sitting inside a string would falsely register
-	   as a comment open. *)
+	   String literals are skipped because they can contain bytes
+	   that look like comment delimiters; without this, an open-marker
+	   sitting inside a string would falsely register as a comment
+	   open. Markup expressions are skipped because they are printed
+	   as they are in the source, with the comments in them. *)
 			
 			| comments pos size |
 			comments:: List new.
@@ -1501,16 +1574,14 @@ Slots:
 			[ pos <= size ] whileTrue: [
 					| ch |
 					ch:: source at: pos.
-					ch = 39 ifTrue: 
-						(* ' *)
-						[ pos:: skipStringLiteralFrom: pos + 1 size: size ]
+					(ch = 39 or: [ ch = 34 ]) ifTrue: [
+							pos:: skipStringLiteralFrom: pos + 1 size: size
+						]
 						ifFalse: [
-							ch = 34 ifTrue: 
-								(* " *)
-								[ pos:: pos + 3 ]
-								ifFalse: 
-								(* character literal "X" is exactly 3 chars *)
-								[
+							(ch = 91 and: [ pos < size and: [ (source at: pos + 1) = 92 ] ]) ifTrue: 
+								(* [\ *)
+								[ pos:: skipMarkupFrom: pos + 2 size: size ]
+								ifFalse: [
 									(ch = 40 and: 
 										(* ( *)
 										[ pos + 1 <= size and: [ (source at: pos + 1) = 42 ] ]) ifTrue: 
@@ -1552,17 +1623,79 @@ Slots:
 				]) ifTrue: [ cursor:: member start ].
 			^lo
 		)
+		skipMarkupFrom: startPos <Integer> size: size <Integer> ^<Integer> = (
+			(* startPos is the first char after the opening delimiter of a
+	   markup expression. Returns the position just after its closing
+	   delimiter. Nothing but the delimiters and the escapes of a
+	   backslash and a left bracket means anything in its text. *)
+			
+			| pos ::= startPos. |
+			[ pos < size ] whileTrue: [
+					| ch = source at: pos. next = source at: pos + 1. |
+					(ch = 92 and: [ next = 93 ]) ifTrue: 
+						(* \] *)
+						[ ^pos + 2 ].
+					(ch = 91 and: [ next = 92 ]) ifTrue: 
+						(* [\ *)
+						[ pos:: skipMarkupMessagesFrom: pos + 2 size: size ]
+						ifFalse: [
+							(ch = 92 and: [ next = 91 or: [ next = 92 ] ]) ifTrue: [ pos:: pos + 2 ]
+								ifFalse: [ pos:: pos + 1 ]
+						]
+				].
+			^size + 1
+		)
+		skipMarkupMessagesFrom: startPos <Integer> size: size <Integer> ^<Integer> = (
+			(* startPos is the first char after the delimiter that opens a
+	   bracket in the text of a markup expression. Returns the position
+	   just after the delimiter that closes it. The messages are code;
+	   the closing delimiter is not one after the pound sign of a symbol
+	   or at the end of a longer operator. *)
+			
+			| pos ::= startPos. ch next |
+			[ pos <= size ] whileTrue: [
+					ch:: source at: pos.
+					next:: pos < size ifTrue: [ source at: pos + 1 ] ifFalse: [ 0 ].
+					(ch = 92 and: [ next = 93 ]) ifTrue: 
+						(* \] *)
+						[ ^pos + 2 ].
+					(ch = 39 or: [ ch = 34 ]) ifTrue: [
+							pos:: skipStringLiteralFrom: pos + 1 size: size
+						]
+						ifFalse: [
+							(ch = 40 and: [ next = 42 ]) ifTrue: [
+									pos:: extractCommentAt: pos size: size into: List new
+								]
+								ifFalse: [
+									(ch = 91 and: [ next = 92 ]) ifTrue: 
+										(* [\ *)
+										[ pos:: skipMarkupFrom: pos + 2 size: size ]
+										ifFalse: [
+											pos:: pos + 1.
+											(ch = 35 or: [ isBinaryByte: ch ]) ifTrue: 
+												(* # *)
+												[
+													[ pos <= size and: [ isBinaryByte: (source at: pos) ] ] whileTrue: [
+															pos:: pos + 1
+														]
+												]
+										]
+								]
+						]
+				].
+			^pos
+		)
 		skipStringLiteralFrom: startPos <Integer> size: size <Integer> ^<Integer> = (
-			(* startPos is the first char inside the opening single-quote.
-	   Returns the position just after the closing quote. Two
-	   consecutive single-quotes form an escaped quote inside the
+			(* startPos is the first char inside the opening quote, single or
+	   double. Returns the position just after the closing quote. Two
+	   consecutive quotes of that kind form an escaped quote inside the
 	   string, not a terminator. *)
 			
-			| pos |
+			| pos quote = source at: startPos - 1. |
 			pos:: startPos.
 			[ pos <= size ] whileTrue: [
-					(source at: pos) = 39 ifTrue: [
-							(pos + 1 <= size and: [ (source at: pos + 1) = 39 ]) ifTrue: [
+					(source at: pos) = quote ifTrue: [
+							(pos + 1 <= size and: [ (source at: pos + 1) = quote ]) ifTrue: [
 									pos:: pos + 2
 								]
 								ifFalse: [ ^pos + 1 ]
@@ -1822,18 +1955,10 @@ Slots:
 				]
 		)
 		visitCharacter: node = (
-			(* Use the "x" character-literal syntax (per
-	   NewspeakPredictiveParsing scanCharacter at line 1442). Newspeak-
-	   on-psoup uses 1-char Strings instead of Characters at runtime,
-	   but the source-level literal must still be a *character literal*
-	   — emitting it as a string literal '...' changes the AST kind
-	   (StringAST vs CharacterAST) and breaks code that pattern-matches
-	   on the literal. Even for the character "double-quote", '"""'
-	   parses correctly (open " + " + close "). *)
+			(* The parsers make no CharacterASTs: "x" is a string. One made
+	   otherwise prints as such a string. *)
 			
-			emit: '"'.
-			emit: node value.
-			emit: '"'
+			emitString: node value in: '"'
 		)
 		visitClassDeclaration: node = (
 			visitClassHeader: node header.
@@ -1974,6 +2099,18 @@ Slots:
 			node literal isNil ifFalse: [
 					printAtLevel: node literal minLevel: levelPrimary
 				]
+		)
+		visitMarkup: node = (
+			(* The source of the expression, as it is: its white space is text.
+	   Its comments are not in the comment table (see scanComments).
+	   Without a source, it is made from the node. *)
+			
+			(source isNil or: [
+					node markupStart isNil or: [
+							node markupEnd isNil or: [ node markupEnd > source size ]
+						]
+				]) ifTrue: [ ^emitMarkup: node ].
+			emitVerbatim: (source copyFrom: node markupStart to: node markupEnd)
 		)
 		visitMessage: msg = (
 			emitMessage: msg
@@ -2220,9 +2357,8 @@ Slots:
 				]
 		)
 		visitString: node = (
-			emit: ''''.
-			emit: (escapeStringContents: node value).
-			emit: ''''
+			emitString: node value
+				in: (node isDoubleQuoted ifTrue: [ '"' ] ifFalse: [ '''' ])
 		)
 		visitSymbol: node = (
 			| v |

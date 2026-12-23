@@ -17,9 +17,54 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 		private CollectingCommentParser = parsers CollectingCommentParser.
 		private CombinatorialParser = parsers CombinatorialParser.
 		private Token = parsers Token.
+		private TokenizingParser = parsers TokenizingParser.
 		public ParserError = parsers ParserError.
 	|
 ) (
+	class MarkupTextParser new = CombinatorialParser new (
+		(* As an optimization, we process the text of a markup expression with a dedicated scanning parser. It should be equivalent to:
+
+lMarkup = '[\'.
+rMarkup = '\]'.
+textCharacter = '\\' | '\[' | (lMarkup | rMarkup) not , any.
+text = textCharacter star.
+
+It answers the text with each escape replaced by the character it stands for: a backslash or a left bracket. *)
+		
+	) (
+		public parse: input <ReadStream> inContext: context ifError: blk ^<String> = (
+			| text = List new. |
+			[ input atEnd ] whileFalse: [
+					| pos = input position. c = input next. |
+					c = 91 ifTrue: 
+						(* [ *)
+						[
+							input peek = 92 ifTrue: [
+									input position: pos.
+									^String fromRunes: text
+								].
+							text add: c
+						]
+						ifFalse: [
+							c = 92 ifFalse: 
+								(* \ *)
+								[ text add: c ]
+								ifTrue: [
+									| next = input peek. |
+									next = 93 ifTrue: 
+										(* ] *)
+										[
+											input position: pos.
+											^String fromRunes: text
+										].
+									(next = 91 or: [ next = 92 ]) ifTrue: [ text add: input next ]
+										ifFalse: [ text add: c ]
+								]
+						]
+				].
+			^String fromRunes: text
+		)
+	) : ()
 	class NS3Grammar new = ExecutableGrammar new (
 		(* Grammar for Newspeak3 (without types). *)
 		
@@ -71,12 +116,18 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 					String fromRunes: {first. } , second asArray
 				].
 			public identifier = tokenFor: id.
-			charIncludingQuotesAndSpace = character | (char: "'") | (char: """) | (char: " ").
-			characterConstant = tokenFor: (char: """) , charIncludingQuotesAndSpace , (char: """).
-			str = (char: "'") , stringBody , (char: "'") wrapper: [:oq :es :eq |
+			
+			(* A string is written between single quotes or double quotes; its own quotes are doubled. *)
+			sqStr = (char: "'") , (stringBodyEndedBy: 39) , (char: "'") wrapper: [:oq :es :eq |
 					String fromRunes: es
 				].
-			string = tokenFor: str.
+			dqStr = (char: '"') , (stringBodyEndedBy: 34) , (char: '"') wrapper: [:oq :es :eq |
+					String fromRunes: es
+				].
+			str = sqStr | dqStr.
+			singleQuotedString = tokenFor: sqStr.
+			doubleQuotedString = tokenFor: dqStr.
+			string = singleQuotedString | doubleQuotedString.
 			kw = id , (char: ":") wrapper: [:i :c | i , ':' ].
 			kwds = kw plus wrap: [:c | c inject: '' into: [:s :e | s , e ] ].
 			public keyword = tokenFor: kw.
@@ -101,13 +152,13 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			(* patterns *)
 			
 			(* adding literals for patterns *)
-			literal = pattern | number | symbolConstant | characterConstant | string | tuple.
+			literal = pattern | number | symbolConstant | string | markupExpression | tuple.
 			pattern = (tokenFromChar: "<") , patternLiteral , (tokenFromChar: ">").
 			patternLiteral = wildcardPattern | literalPattern | keywordPattern.
 			wildcardPattern = tokenFromChar: "_".
 			
 			(* values which are comparable by means of #= *)
-			literalPattern = tokenFor: number | symbolConstant | characterConstant | string | tuple.
+			literalPattern = tokenFor: number | symbolConstant | string | tuple.
 			
 			(* keyword patterns *)
 			keywordPattern = kwPatternPair plus.
@@ -127,6 +178,26 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			binaryExpression = unaryExpression , binaryMsg star.
 			keywordMsg = eventualSendOperator opt , (keyword , binaryExpression) plus.
 			message = keywordMsg | binaryMsg | unaryMsg.
+			
+			(* Markup expressions. The text of a markup expression is raw: white space and comment delimiters are characters in it. markupText takes all the text there is, so no white space or comment is left for the delimiter after it to skip. *)
+			openMarkup = tokenFromSymbol: #'[\'.
+			closeMarkup = tokenFromSymbol: #'\]'.
+			markupText = TokenizingParser withSubparser: MarkupTextParser new.
+			markupExpression = openMarkup , documentMarkup , closeMarkup.
+			documentMarkup = documentSegment star , markupText.
+			documentSegment = markupText , openMarkup , implicitReceiverMessages , closeMarkup.
+			
+			(* Equivalent to (implicitReceiverMsg , dot) star , (implicitReceiverMsg , dot opt) opt, which would parse a message without a dot twice, and one nested n deep 2 ** n times. The comments are kept, because those after the last message are statements of the bracket. *)
+			implicitReceiverMessages = (implicitReceiverMsg , (markupComments , dot , implicitReceiverMsg) star , (markupComments , dot) opt) opt , markupComments.
+			markupComments = (whitespace opt , comment) star.
+			implicitReceiverMsg = markupKeywordMsg | markupUnaryMsg.
+			
+			(* A token, because its end takes in the parenthesis that may end its last argument. *)
+			markupKeywordMsg = TokenizingParser withSubparser: (keyword , binaryExpression) plus.
+			
+			(* self, super and outer are not messages to an implicit receiver. *)
+			markupUnaryMsg = receiverWord not , unarySelector.
+			receiverWord = tokenFor: (tokenFromSymbol: #self) | (tokenFromSymbol: #super) | (tokenFromSymbol: #outer) , (letter | digit | _) not.
 			nontrivialUnaryMessages = unaryMsg plus , binaryMsg star , keywordMsg opt.
 			nontrivialBinaryMessages = binaryMsg plus , keywordMsg opt.
 			keywordMessages = keywordMsg.
@@ -227,11 +298,11 @@ It would be nice to just say messagePattern opt]. Alas, because the '|' operator
 		_ = (
 			^char: "_"
 		)
-		stringBody = (
+		stringBodyEndedBy: quote <Integer> = (
 			(* As an optimization, we process the body of a string with a dedicated scanning parser.
 It should be equivalent to:
 
-	^(self character | self aWhitespaceChar | (self char: """ ) | self twoQuotes) star *)
+	((char: quote) not , any | (two quotes)) star *)
 			
 			^CollectingCommentParser new termBlock: [:input |
 					| c = input peek. |
@@ -239,14 +310,12 @@ It should be equivalent to:
 						ifFalse: 
 						(* let main routine handle end of input *)
 						[
-							c = 39 ifFalse: 
-								(* $' asInteger *)
-								[ false ]
+							c = quote ifFalse: [ false ]
 								ifTrue: [
 									| pos |
 									pos: input position.
 									input next.
-									input peek = 39 ifTrue: [ false ]
+									input peek = quote ifTrue: [ false ]
 										ifFalse: [
 											input position: pos.
 											true

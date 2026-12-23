@@ -211,6 +211,30 @@ class NewspeakRoundTripCheckApp packageUsing: manifest = (
 				].
 			^true
 		)
+		equivalentMarkupItem: i1 <MarkupTextAST | MarkupBracketAST> to: i2 <MarkupTextAST | MarkupBracketAST> ^<Boolean> = (
+			i1 isKindOfMarkupTextAST ifTrue: [
+					(i2 isKindOfMarkupTextAST and: [ i1 value = i2 value ]) ifFalse: [
+							^fail: 'Markup text'
+						].
+					^true
+				].
+			i2 isKindOfMarkupBracketAST ifFalse: [ ^fail: 'expected MarkupBracketAST' ].
+			i1 statements size = i2 statements size ifFalse: [
+					^fail: 'Markup statements'
+				].
+			1 to: i1 statements size
+				do: [:i |
+					| s1 = i1 statements at: i. s2 = i2 statements at: i. |
+					s1 isKindOfMarkupCommentAST ifTrue: [
+							s2 isKindOfMarkupCommentAST ifFalse: [ ^fail: 'Markup comment' ]
+						]
+						ifFalse: [
+							s2 isKindOfMessageNode ifFalse: [ ^fail: 'Markup message' ].
+							(equivalent: s1 to: s2) ifFalse: [ ^false ]
+						]
+				].
+			^true
+		)
 		equivalentMembers: l1 to: l2 named: tag by: nameBlock ^<Boolean> = (
 			(* Compare two bins of class members by NAME, not by position.
 
@@ -294,6 +318,19 @@ class NewspeakRoundTripCheckApp packageUsing: manifest = (
 				].
 			n2:: other.
 			(equivalent: n1 literal to: n2 literal) ifFalse: [ ^false ].
+			^true
+		)
+		public markupNode: n1 ^<Boolean> = (
+			| n2 |
+			other isKindOfMarkupAST ifFalse: [ ^fail: 'expected MarkupAST' ].
+			n2:: other.
+			n1 items size = n2 items size ifFalse: [ ^fail: 'Markup items' ].
+			1 to: n1 items size
+				do: [:i |
+					(equivalentMarkupItem: (n1 items at: i) to: (n2 items at: i)) ifFalse: [
+							^false
+						]
+				].
 			^true
 		)
 		public messageNode: n1 ^<Boolean> = (
@@ -421,6 +458,7 @@ class NewspeakRoundTripCheckApp packageUsing: manifest = (
 			other isKindOfStringAST ifFalse: [ ^fail: 'expected StringAST' ].
 			n2:: other.
 			n1 value = n2 value ifFalse: [ ^fail: 'String value' ].
+			n1 isDoubleQuoted = n2 isDoubleQuoted ifFalse: [ ^fail: 'String quotes' ].
 			^true
 		)
 		public symbolNode: n1 ^<Boolean> = (
@@ -771,31 +809,26 @@ class NewspeakRoundTripCheckApp packageUsing: manifest = (
 	   comment's text — matches the printer's emit-verbatim
 	   behaviour.
 
-	   Quoted string literals are skipped so an open-comment marker
-	   inside a string is not mistaken for a real comment.
+	   String literals, between single or double quotes, are skipped so
+	   an open-comment marker inside a string is not mistaken for a real
+	   comment. Two quotes of the same kind in a row inside a string are
+	   the escaped quote, not a terminator.
 
-	   Two single-quotes in a row inside a string are the escaped
-	   single-quote, not a terminator.
+	   In a markup expression, only the comments among the messages of
+	   its brackets are comments: its text is skipped.
 
 	   In Newspeak-on-psoup, String>>at: returns the rune as an
 	   Integer (Unicode code point), so all character comparisons
 	   are against the corresponding integer codes:
-	     squote = 39   lparen = 40   rparen = 41   star = 42 *)
+	     dquote = 34   squote = 39   lparen = 40   rparen = 41   star = 42
+	     lbracket = 91   backslash = 92 *)
 		
 		| comments pos size normalized |
 		comments:: platform collections List new.
 		pos:: 1.
 		size:: src size.
 		[ pos <= size ] whileTrue: [
-				(src at: pos) = 39 ifTrue: [
-						pos:: skipStringFrom: pos + 1 in: src size: size
-					]
-					ifFalse: [
-						(isCommentOpenAt: pos in: src size: size) ifTrue: [
-								pos:: extractCommentFrom: pos + 2 in: src size: size into: comments
-							]
-							ifFalse: [ pos:: pos + 1 ]
-					]
+				pos:: scanCodeFrom: pos in: src size: size into: comments
 			].
 		
 		(* Normalize each comment's interior whitespace so cosmetic
@@ -896,6 +929,16 @@ class NewspeakRoundTripCheckApp packageUsing: manifest = (
 		pos + 1 > size ifTrue: [ ^false ].
 		^(src at: pos + 1) = 42
 	)
+	isOperatorCharacter: ch <Integer> ^<Boolean> = (
+		1 to: '!%&*+,-/<=>?@\|~' size
+			do: [:i | ('!%&*+,-/<=>?@\|~' at: i) = ch ifTrue: [ ^true ] ].
+		^false
+	)
+	isPair: pair <String> at: pos <Integer> in: src <String> size: size <Integer> ^<Boolean> = (
+		^pos < size and: [
+				(src at: pos) = (pair at: 1) and: [ (src at: pos + 1) = (pair at: 2) ]
+			]
+	)
 	lowerBoundFor: member in: side default: entryPos <Integer> ^<Integer> = (
 		(* Just past the end of the member preceding this one in source
 	   order. Members of a side do not overlap, so that is the
@@ -990,16 +1033,64 @@ class NewspeakRoundTripCheckApp packageUsing: manifest = (
 		(commentRecordsFrom: src using: platform) do: [:rec | texts add: (rec at: 2) ].
 		^texts
 	)
-	skipStringFrom: startPos <Integer> in: src <String> size: size <Integer> ^<Integer> = (
-		(* startPos is the first char INSIDE the opening single-quote.
-	   Returns the position just AFTER the closing quote. A doubled
-	   pair of single-quotes inside is an escape, not a terminator. *)
+	scanCodeFrom: pos <Integer> in: src <String> size: size <Integer> into: comments <List> ^<Integer> = (
+		(* Scan the string, comment, markup expression, operator or other
+	   character of code at pos, and return the position after it. An
+	   operator, or a symbol made of one, is scanned whole: it may end
+	   with a backslash that is not half of a markup delimiter. *)
 		
-		| pos |
+		| ch = src at: pos. end |
+		(ch = 39 or: [ ch = 34 ]) ifTrue: [
+				^skipStringFrom: pos + 1 in: src size: size
+			].
+		(isCommentOpenAt: pos in: src size: size) ifTrue: [
+				^extractCommentFrom: pos + 2 in: src size: size into: comments
+			].
+		(isPair: '[\' at: pos in: src size: size) ifTrue: [
+				^scanMarkupFrom: pos + 2 in: src size: size into: comments
+			].
+		end:: pos + 1.
+		(ch = 35 or: [ isOperatorCharacter: ch ]) ifTrue: [
+				[ end <= size and: [ isOperatorCharacter: (src at: end) ] ] whileTrue: [
+						end:: end + 1
+					]
+			].
+		^end
+	)
+	scanMarkupFrom: startPos <Integer> in: src <String> size: size <Integer> into: comments <List> ^<Integer> = (
+		(* startPos is just after the opening delimiter of a markup
+	   expression. Returns the position just after its closing one. *)
+		
+		| pos ::= startPos. |
+		[ pos <= size ] whileTrue: [
+				(isPair: '\]' at: pos in: src size: size) ifTrue: [ ^pos + 2 ].
+				(isPair: '[\' at: pos in: src size: size) ifTrue: [
+						pos:: pos + 2.
+						[ pos > size or: [ isPair: '\]' at: pos in: src size: size ] ] whileFalse: [
+								pos:: scanCodeFrom: pos in: src size: size into: comments
+							].
+						pos:: pos + 2
+					]
+					ifFalse: [
+						((isPair: '\\' at: pos in: src size: size) or: [
+								isPair: '\[' at: pos in: src size: size
+							]) ifTrue: [ pos:: pos + 2 ] ifFalse: [ pos:: pos + 1 ]
+					]
+			].
+		^pos
+	)
+	skipStringFrom: startPos <Integer> in: src <String> size: size <Integer> ^<Integer> = (
+		(* startPos is the first char INSIDE the opening quote, single or
+	   double. Returns the position just AFTER the closing quote. A
+	   doubled quote inside is an escape, not a terminator. *)
+		
+		| pos quote = src at: startPos - 1. |
 		pos:: startPos.
 		[ pos <= size ] whileTrue: [
-				(src at: pos) = 39 ifTrue: [
-						(pos + 1 <= size and: [ (src at: pos + 1) = 39 ]) ifTrue: [ pos:: pos + 2 ]
+				(src at: pos) = quote ifTrue: [
+						(pos + 1 <= size and: [ (src at: pos + 1) = quote ]) ifTrue: [
+								pos:: pos + 2
+							]
 							ifFalse: [ ^pos + 1 ]
 					]
 					ifFalse: [ pos:: pos + 1 ]

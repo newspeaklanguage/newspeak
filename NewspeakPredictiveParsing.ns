@@ -28,7 +28,10 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 		private BlockAST = asts BlockAST.
 		private BlockTypeAST = asts BlockTypeAST.
 		private CascadedSendAST = asts CascadedSendAST.
-		private CharacterAST = asts CharacterAST.
+		private MarkupAST = asts MarkupAST.
+		private MarkupBracketAST = asts MarkupBracketAST.
+		private MarkupCommentAST = asts MarkupCommentAST.
+		private MarkupTextAST = asts MarkupTextAST.
 		private ClassBodyAST = asts ClassBodyAST.
 		private ClassDeclarationAST = asts ClassDeclarationAST.
 		private ClassHeaderAST = asts ClassHeaderAST.
@@ -786,7 +789,7 @@ public class Exemplar usingPlatform: p = ( | List = p collections List. | ) (
 				end: previousTokenEnd
 		)
 		public parseLiteral = (
-			(* literal = pattern | number | symbolConstant | characterConstant | string | tuple. *)
+			(* literal = pattern | number | symbolConstant | string | markupExpression | tuple. *)
 			
 			| n |
 			tokenKind = #number ifTrue: [
@@ -818,19 +821,13 @@ public class Exemplar usingPlatform: p = ( | List = p collections List. | ) (
 				].
 			tokenKind = #string ifTrue: [
 					n:: StringAST new value: tokenValue asSymbol;
+						isDoubleQuoted: isTokenDoubleQuoted;
 						start: tokenStart;
 						end: tokenEnd.
 					advanceToken.
 					^n
 				].
-			tokenKind = #character ifTrue: [
-					n:: CharacterAST new value: ("a" = 'a' ifTrue: [ tokenValue asSymbol ]
-							ifFalse: [ tokenValue ]);
-						start: tokenStart;
-						end: tokenEnd.
-					advanceToken.
-					^n
-				].
+			tokenKind = #openMarkup ifTrue: [ ^parseMarkup ].
 			tokenKind = #'{' ifTrue: [ ^parseTuple ].
 			expected: 'literal'
 		)
@@ -872,6 +869,84 @@ public class Exemplar usingPlatform: p = ( | List = p collections List. | ) (
 				].
 			arguments isEmpty ifTrue: [ ^nil ].
 			^MessageAST new send: selector asSymbol with: arguments asArray
+		)
+		public parseMarkup ^<MarkupAST> = (
+			(* markupExpression = openMarkup, documentMarkup, closeMarkup.
+	documentMarkup = documentSegment star, text.
+	documentSegment = text, openMarkup, implicitReceiverMessages, closeMarkup.
+	   Text is not made of tokens: it is scanned from the end of the delimiter
+	   before it, which must be the current token. advanceToken would scan it
+	   as code, so nothing may look ahead from such a delimiter. *)
+			
+			| markupStart items = List new. textStart |
+			tokenKind = #openMarkup ifFalse: [ expected: '[\' ].
+			markupStart:: tokenStart.
+			[
+				textStart:: tokenEnd + 1.
+				scanMarkupText.
+				tokenStart > textStart ifTrue: [
+						items add: (MarkupTextAST new value: tokenValue;
+								start: textStart;
+								end: tokenStart - 1)
+					].
+				tokenKind = #openMarkup
+			] whileTrue: [ items add: parseMarkupBracket ].
+			textStart:: tokenEnd.
+			advanceToken.
+			^MarkupAST new items: items;
+				markupStart: markupStart;
+				markupEnd: textStart;
+				start: markupStart;
+				end: textStart
+		)
+		parseMarkupBracket ^<MarkupBracketAST> = (
+			(* openMarkup, implicitReceiverMessages, closeMarkup. Leaves the closing
+	   delimiter current, for the text after it.
+	implicitReceiverMessages = (implicitReceiverMsg, dot) star, (implicitReceiverMsg, dot opt) opt. *)
+			
+			| bracketStart = tokenStart. statements = List new. lastEnd ::= tokenEnd. message |
+			advanceToken.
+			[ tokenKind = #closeMarkup ] whileFalse: [
+					message:: parseMarkupMessage.
+					statements add: message.
+					lastEnd:: message end.
+					tokenKind = #'.' ifTrue: [ advanceToken ]
+						ifFalse: [ tokenKind = #closeMarkup ifFalse: [ expected: '\]' ] ]
+				].
+			(commentsFrom: lastEnd + 1 to: tokenStart - 1) do: [:c |
+					statements add: (MarkupCommentAST new start: (c at: 1);
+							end: (c at: 2))
+				].
+			^MarkupBracketAST new statements: statements;
+				start: bracketStart;
+				end: tokenEnd
+		)
+		parseMarkupMessage ^<MessageAST> = (
+			(* implicitReceiverMsg = (keyword, binaryExpression) plus | unarySelector.
+	   A message to the markup machine is not eventual and has no type arguments. *)
+			
+			| messageStart = tokenStart. selector ::= ''. arguments = List new. message |
+			tokenKind = #identifier ifTrue: [
+					
+					(* These are not messages to an implicit receiver. *)
+					({'self'. 'super'. 'outer'. } includes: tokenValue) ifTrue: [
+							expected: 'message'
+						].
+					message:: MessageAST new send: tokenValue asSymbol with: {};
+						start: tokenStart;
+						end: tokenEnd.
+					advanceToken.
+					^message
+				].
+			tokenKind = #keyword ifFalse: [ expected: 'message or \]' ].
+			[ tokenKind = #keyword ] whileTrue: [
+					selector:: selector , tokenValue.
+					advanceToken.
+					arguments add: parseBinaryExpression
+				].
+			^MessageAST new send: selector asSymbol with: arguments asArray;
+				start: messageStart;
+				end: arguments last end
 		)
 		public parseMessageInferenceExpr = (
 			(* <selector> message of (ie) — selector may be unary, binary, or one-or-more keywords:
@@ -1639,7 +1714,9 @@ public class Exemplar usingPlatform: p = ( | List = p collections List. | ) (
 				].
 			advanceToken.
 			depth:: 1.
-			[ depth > 0 and: [ tokenKind ~= #end ] ] whileTrue: [
+			
+			(* Type arguments have no markup in them, and what follows its opening is not tokens. *)
+			[ depth > 0 and: [ tokenKind ~= #end and: [ tokenKind ~= #openMarkup ] ] ] whileTrue: [
 					tokenKind = #'[' ifTrue: [ depth:: depth + 1 ].
 					tokenKind = #']' ifTrue: [ depth:: depth - 1 ].
 					advanceToken
@@ -1693,7 +1770,6 @@ Frequency of Newspeak tokens:
 #symbol 2015
 #'{' 1477
 #'}' 1477
-#character 500
 #'::=' 497
 #'<-:' 161 *)
 		
@@ -1727,7 +1803,16 @@ Frequency of Newspeak tokens:
 			byte:: input at: position.
 			position:: position + 1.
 			(isLetterOrUnderscore: byte) ifTrue: [ ^self scanIdentifierOrKeyword ].
-			(isSpecialCharacter: byte) ifTrue: [ ^self scanBinarySelector ].
+			(isSpecialCharacter: byte) ifTrue: [
+					(byte = 92 and: [ position <= size and: [ (input at: position) = 93 ] ]) ifTrue: 
+						(* \] *)
+						[
+							position:: position + 1.
+							tokenKind:: #closeMarkup.
+							^self
+						].
+					^self scanBinarySelector
+				].
 			(isDecimalDigit: byte) ifTrue: [ ^self scanNumber ].
 			byte = 58 ifTrue: [
 					position + 1 <= size ifTrue: [
@@ -1742,9 +1827,9 @@ Frequency of Newspeak tokens:
 					tokenKind:: #':'.
 					^self
 				].
-			byte = 34 ifTrue: [ ^self scanCharacter ].
+			byte = 34 ifTrue: [ ^self scanStringEndedBy: 34 ].
 			byte = 35 ifTrue: [ ^self scanSymbol ].
-			byte = 39 ifTrue: [ ^self scanString ].
+			byte = 39 ifTrue: [ ^self scanStringEndedBy: 39 ].
 			byte = 40 ifTrue: [
 					tokenKind:: #'('.
 					^self
@@ -1762,6 +1847,13 @@ Frequency of Newspeak tokens:
 					^self
 				].
 			byte = 91 ifTrue: [
+					(position <= size and: [ (input at: position) = 92 ]) ifTrue: 
+						(* [\ *)
+						[
+							position:: position + 1.
+							tokenKind:: #openMarkup.
+							^self
+						].
 					tokenKind:: #'['.
 					^self
 				].
@@ -1782,6 +1874,19 @@ Frequency of Newspeak tokens:
 					^self
 				].
 			scanError: 'Unknown token'
+		)
+		commentsFrom: from <Integer> to: to <Integer> ^<List[{Integer. Integer}]> = (
+			(* The first and last indices of the comments between from and to, where there is nothing else but white space and dots. The current token is unchanged. *)
+			
+			| comments = List new. savedPosition = position. commentStart |
+			position:: from.
+			[ position <= to ] whileTrue: [
+					commentStart:: position.
+					skipComment ifTrue: [ comments add: {commentStart. position - 1. } ]
+						ifFalse: [ position:: position + 1 ]
+				].
+			position:: savedPosition.
+			^comments
 		)
 		private extendedDigitValue: byte = (
 			byte <= 57 ifTrue: [ ^byte - 48 ].
@@ -1858,6 +1963,11 @@ Frequency of Newspeak tokens:
 			(* ~ *)
 			^false
 		)
+		public isTokenDoubleQuoted ^<Boolean> = (
+			(* Whether the current token, a string, was written between double quotes. *)
+			
+			^(input at: tokenStart) = 34
+		)
 		keepComment = (
 			| commentStart |
 			skipWhitespace.
@@ -1893,15 +2003,6 @@ Frequency of Newspeak tokens:
 					tokenKind:: #'<-:'
 				]
 		)
-		private scanCharacter = (
-			position + 1 <= size ifFalse: [ scanError: 'Unterminated character literal' ].
-			(input at: position + 1) = 34 ifFalse: [
-					scanError: 'Unterminated character literal'
-				].
-			tokenKind:: #character.
-			tokenValue:: input copyFrom: position to: position.
-			position:: position + 2
-		)
 		private scanError: message = (
 			^(ParseError message: message position: position) signal
 		)
@@ -1929,6 +2030,44 @@ Frequency of Newspeak tokens:
 			position:: pos.
 			tokenValue:: input copyFrom: tokenStart to: pos - 1.
 			tokenKind:: #identifier
+		)
+		scanMarkupText = (
+			(* The text of a markup expression from here to the next delimiter, which
+	   becomes the current token; its value is the text. An escape stands for its
+	   second character, a backslash or a left bracket. *)
+			
+			| bytes = List new. byte next |
+			[ position < size ] whileTrue: [
+					byte:: input at: position.
+					next:: input at: position + 1.
+					(byte = 91 and: [ next = 92 ]) ifTrue: 
+						(* [\ *)
+						[
+							tokenKind:: #openMarkup.
+							tokenValue:: String withAll: bytes.
+							tokenStart:: position.
+							position:: position + 2.
+							^self
+						].
+					(byte = 92 and: [ next = 93 ]) ifTrue: 
+						(* \] *)
+						[
+							tokenKind:: #closeMarkup.
+							tokenValue:: String withAll: bytes.
+							tokenStart:: position.
+							position:: position + 2.
+							^self
+						].
+					(byte = 92 and: [ next = 91 or: [ next = 92 ] ]) ifTrue: [
+							bytes add: next.
+							position:: position + 2
+						]
+						ifFalse: [
+							bytes add: byte.
+							position:: position + 1
+						]
+				].
+			scanError: 'Unterminated markup expression'
 		)
 		private scanMaybeExponent ^<Integer> = (
 			| neg exp byte |
@@ -2005,23 +2144,25 @@ Frequency of Newspeak tokens:
 			tokenKind:: #number.
 			tokenValue:: val
 		)
-		private scanString = (
+		private scanStringEndedBy: quote <Integer> = (
+			(* A quote in the string is written twice. *)
+			
 			| bytes = List new. byte |
 			tokenKind:: #string.
 			[ position <= size ] whileTrue: [
-					(byte:: input at: position) = 39 ifTrue: [
+					(byte:: input at: position) = quote ifTrue: [
 							position:: position + 1.
 							position <= size ifFalse: [
 									tokenValue:: String withAll: bytes.
 									^self
 								].
-							(input at: position) = 39 ifFalse: [
+							(input at: position) = quote ifFalse: [
 									tokenValue:: String withAll: bytes.
 									^self
 								]
 						].
 					
-					(* Escaped single quote *)
+					(* Escaped quote *)
 					bytes add: byte.
 					position:: position + 1
 				].
@@ -2032,8 +2173,8 @@ Frequency of Newspeak tokens:
 			position <= size ifFalse: [ scanError: 'Unterminated symbol literal' ].
 			byte:: input at: position.
 			position:: position + 1.
-			byte = 39 ifTrue: [
-					self scanString.
+			(byte = 39 or: [ byte = 34 ]) ifTrue: [
+					self scanStringEndedBy: byte.
 					tokenKind:: #symbol.
 					^self
 				].

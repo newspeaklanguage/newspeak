@@ -24,6 +24,7 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 	lazy private runLoopObserver ::= (* The main run loop's observer that runs them, made when the first is added; nil after a restore (forgetHostObjects). *) nil.
 	lazy private textMetrics ::= Map new.
 	lazy private timing = (* Whether to print slow events and drawing (timed:do:): when the environment variable NEWSPEAK_TIMING is set. *) ((global at: 'NSProcessInfo') processInfo environment objectForKey: 'NEWSPEAK_TIMING') isNil not.
+	lazy private toolTipPanel ::= (* The panel that shows tooltips (showToolTip:at:in:), made when the first is shown; nil after a restore. *) nil.
 	public class CGCanvas context: c = (
 		(* The canvas protocol (SceneTree) on the CoreGraphics context c, a pointer Alien. *)
 		
@@ -80,6 +81,34 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 					fn: 'CGContextFillPath' with: {context. }
 				].
 			release: cg
+		)
+		public fillPath: path gradient: g = (
+			(* From the top of the path's bounds to the bottom, clipped to the path. *)
+			
+			| r = path bounds. space colors gradient |
+			space:: fn: 'CGColorSpaceCreateWithName'
+				with: {global at: 'kCGColorSpaceSRGB'. }.
+			colors:: (global at: 'NSMutableArray') new.
+			{g topColor. g bottomColor. } do: [:color |
+					| cg = cgColor: color. |
+					colors addObject: cg.
+					release: cg
+				].
+			gradient:: fn: 'CGGradientCreateWithColors' with: {space. colors. nil. }.
+			fn: 'CGContextSaveGState' with: {context. }.
+			'rectangle' = path kind ifTrue: [ clipRect: path rect ]
+				ifFalse: [
+					tracePath: path.
+					fn: 'CGContextClip' with: {context. }
+				].
+			
+			(* 3: its end colours go on past its ends, so that no edge pixel is left out. *)
+			fn: 'CGContextDrawLinearGradient'
+				with: {context. gradient. cgPoint: r left y: r top. cgPoint: r left
+					y: r bottom. 3. }.
+			fn: 'CGContextRestoreGState' with: {context. }.
+			fn: 'CGGradientRelease' with: {gradient. }.
+			fn: 'CGColorSpaceRelease' with: {space. }
 		)
 		public lineFor: s font: f color: color = (
 			(* A CoreText line of s in f and color; the caller releases it. *)
@@ -209,6 +238,9 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		
 		| d = decodedAt: b handle. |
 		^d isNil ifTrue: [ nil ] ifFalse: [ d at: 2 ]
+	)
+	cgPoint: x <Number> y: y <Number> = (
+		^(global at: 'CGPoint') newWithArguments: {x asFloat. y asFloat. }
 	)
 	cgRect: r = (
 		^(global at: 'CGRect') newWithArguments: {r x asFloat. r y asFloat. r width asFloat. r height asFloat. }
@@ -401,6 +433,22 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 					]
 					types: 'v@:@'
 			].
+		class addMethod: 'mouseMoved:'
+			implementation: [:view :event |
+				| p dispatcher |
+				dispatcher:: dispatcherOf: view.
+				dispatcher isNil ifFalse: [
+						p:: view convertPoint: event locationInWindow fromView: nil.
+						dispatcher pointerMoved: (tree Point x: (p at: 'x') y: (p at: 'y'))
+					].
+				nil
+			].
+		class addMethod: 'mouseExited:'
+			implementation: [:view :event |
+				| dispatcher = dispatcherOf: view. |
+				dispatcher isNil ifFalse: [ dispatcher pointerLeft ].
+				nil
+			].
 		class addMethod: 'scrollWheel:'
 			implementation: [:view :event |
 				| p scale handled |
@@ -503,6 +551,7 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		fonts removeAll.
 		runLoopObserver:: nil.
 		repostBlock:: nil.
+		toolTipPanel:: nil.
 		lateDamage:: List new.
 		drawingNow:: false.
 		decoded:: Map new.
@@ -516,6 +565,9 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		| entry |
 		entry:: entryOf: view.
 		entry isNil ifFalse: [ views remove: entry ]
+	)
+	public hideToolTip = (
+		toolTipPanel isNil ifFalse: [ toolTipPanel orderOut: nil ]
 	)
 	imageFromBytes: bytes <ByteArray> = (
 		(* An NSImage of an image's encoded bytes, which cross to AppKit as a new NSData (Eastasia's bulk bytes), or nil if they are not an image. *)
@@ -598,6 +650,48 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		entry:: entryOf: view.
 		^entry isNil ifTrue: [ nil ] ifFalse: [ entry at: 2 ]
 	)
+	public showToolTip: text <String> at: point <Point> in: view = (
+		(* Show text as a tooltip a little below point, which is in view's coordinates: in a panel of its own, over every window, which takes no clicks and goes when the application is no longer the active one. Long text wraps. The panel stays on the pointer's screen, above the pointer where there is no room below. *)
+		
+		| field size panel at screen lowest rightmost x y w h |
+		field:: (global at: 'NSTextField') wrappingLabelWithString: text.
+		field setFont: ((global at: 'NSFont') toolTipsFontOfSize: 0).
+		field setSelectable: false.
+		size:: field sizeThatFits: ((global at: 'CGSize') newWithArguments: {320. 10000. }).
+		w:: (size at: 'width') ceiling + 12.
+		h:: (size at: 'height') ceiling + 8.
+		field setFrame: (cgRect: (tree Rect x: 6 y: 4 width: w - 12 height: h - 8)).
+		toolTipPanel isNil ifTrue: [
+				toolTipPanel:: (global at: 'NSPanel') alloc initWithContentRect: (cgRect: (tree Rect x: 0
+							y: 0
+							width: w
+							height: h))
+					styleMask: 128
+					backing: 2
+					defer: false.
+				toolTipPanel setReleasedWhenClosed: false.
+				toolTipPanel setIgnoresMouseEvents: true.
+				toolTipPanel setHidesOnDeactivate: true.
+				toolTipPanel setHasShadow: true.
+				toolTipPanel setLevel: 101
+			].
+		panel:: toolTipPanel.
+		panel contentView setSubviews: ((global at: 'NSArray') arrayWithObject: field).
+		at:: view window convertPointToScreen: (view convertPoint: ((global at: 'CGPoint') newWithArguments: {point x. point y. })
+				toView: nil).
+		x:: at at: 'x'.
+		y:: (at at: 'y') - 20.
+		view window screen isNil ifFalse: [
+				screen:: rectFrom: view window screen visibleFrame.
+				lowest:: screen y.
+				rightmost:: screen x + screen width.
+				x:: (x min: rightmost - w) max: screen x.
+				y - h < lowest ifTrue: [ y:: (at at: 'y') + h + 6 ]
+			].
+		panel setFrame: (cgRect: (tree Rect x: x y: y - h width: w height: h))
+			display: true.
+		panel orderFrontRegardless
+	)
 	timed: label <String> do: action = (
 		(* Run action, an event's dispatch (a mouse's, a wheel's, a key's, and text input in it) or a draw; when the environment variable NEWSPEAK_TIMING is set, print how long it took if that was 15 ms or more, for finding what makes the GUI slow. After an event, what it changed is settled at once (the actions of beforeDisplay:): AppKit may draw the window right after an event, before the run loop's observer, and a scene laid out only as the draw begins (drawRect:) is drawn only where it was damaged before, since what the layout damages then is not redrawn (the first time a toggle opened, only part of what it showed was drawn). *)
 		
@@ -617,6 +711,12 @@ class SceneTreeCoreGraphics usingPlatform: platform sceneTree: aTree = (
 		| view |
 		viewClass isNil ifTrue: [ viewClass:: defineViewClass ].
 		view:: viewClass alloc initWithFrame: (cgRect: r).
+		
+		(* The pointer's moves over the part of the view that shows, and its leaving it, while the application is active: 1 + 2 + 64 + 512, NSTrackingMouseEnteredAndExited, MouseMoved, ActiveInActiveApp and InVisibleRect. *)
+		view addTrackingArea: ((global at: 'NSTrackingArea') alloc initWithRect: (cgRect: r)
+				options: 579
+				owner: view
+				userInfo: nil).
 		view registerForDraggedTypes: ((global at: 'NSArray') arrayWithObject: 'public.file-url').
 		views add: {view. scene. tree Dispatcher scene: scene
 				measurer: (CGCanvas context: nil). }.

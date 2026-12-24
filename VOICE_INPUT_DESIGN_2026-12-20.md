@@ -7,28 +7,39 @@ the plan, kept for its reasons.
 
 - **`VoiceController`** is the interpreter, the same on every host: command and
   code mode, the phrase table, synonyms, status. It has no host code.
-  `addCommand:action:` lets an application add commands; `Browsing` adds
-  workspaces, namespace and repositories.
+  `addCommand:action:` lets an application add commands, and
+  `addCommand:namedAction:` commands that go on with a name. An action that answers
+  a string has that shown as its outcome ("Click in an editor first").
 - **The recognizer** is a class of each Hopscotch (`SpeechRecognizer`), not a host
   service (3.1): deployed web applications have Hopscotch but not `Host`, and
   would have lost their microphone button. The protocol is in
-  `VoiceController`'s class comment. On the web it wraps `SpeechRecognition`;
-  natively it is `NSSpeechRecognizer` (4a).
-- **Commands** are methods of the windows of both Hopscotches (`goBack`,
-  `showPageHelp`, `expandPage`, `collapsePage`, ...) and act on the window that is
-  current when they are spoken. There is no `VoiceCommands` object (3.3).
+  `VoiceController`'s class comment. On the web it wraps `SpeechRecognition`.
+  Natively it is `SFSpeechRecognizer`, always on the device, fed from an
+  `AVCaptureSession` (no change to Eastasia); an utterance ends after 900 ms
+  without a change. Without the speech permission, or on a Mac that cannot
+  recognize on the device, it falls back to `NSSpeechRecognizer` (4a), which hears
+  only the fixed phrases.
+- **Commands** of any window are methods of the windows of both Hopscotches
+  (`goBack`, `showPageHelp`, `expandPage`, `collapsePage`, ...) and act on the
+  window that is current when they are spoken.
+- **The IDE's commands** are `Browsing`'s `VoiceCommands`: workspaces, namespaces,
+  repositories; go to *class*, go to method *name*, references (to *name*), next
+  and previous method; select line, block, method; delete line; comment and format
+  selection; run program, run tests, show tests. Names are matched by their sound:
+  capitals, colons and blanks do not count.
+- **Every code editor** (`CodeMirrorFragment`, and both `CodeEditorFragment`s)
+  answers one selection protocol: `hasFocus`, `selectedRange`, `selectFrom:to:`,
+  `isReadOnly`, with `replaceSelectionBeingAcceptedWith:` as before.
 - **"Expand all"** opens the outermost closed toggles of any page; said again, it
   opens those within.
 - **The button** toggles listening, is green while it listens, and shows beside it
   what was heard. Natively it appears only in an application bundle that has the
   speech usage text.
-- **Natively, code** is spoken with macOS's Dictation; "code mode" says so.
-- **Not available yet**, and answered so: run tests, comment selection, format
-  selection, next and previous method. Commands with a name in them ("go to method
-  *name*") are gone from the table until there is a recognizer for them natively.
-- **Tests:** `VoiceControllerTesting` (13), on Eurasia and as JavaScript; natively
-  the `--say=<phrase>` hook. No test listens.
-- **Not tested:** real speech, on either host.
+- **Left out:** "toggle console" of the old list; neither IDE has a console.
+- **Tests:** `VoiceControllerTesting` (17), on Eurasia; natively the
+  `--say=<phrase>` hook. No test listens.
+- **Real speech:** the web and the native fixed phrases were tried by Gilad; the
+  native free speech has not been.
 
 ## 1. What is wanted
 

@@ -612,11 +612,18 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 			
 			(* Header source staged via [header source:], awaiting install. nil when the header is unchanged. *)
 			public pendingHeaderSource <String>
+			
+			(* The new simple name, when the header has been renamed (ClassHeaderBuilder>>name:). *)
+			public pendingName <String>
 		|
 	) (
 		lazy public classSide <MixinBuilder> = computeClassSide.
 		lazy public instanceSide <MixinBuilder> = computeInstanceSide.
-		public accessModifier = (
+		public accessModifier ^<Symbol> = (
+			(* A top level class is public; the grammar gives it no access modifier. *)
+			
+			nil = enclosingClass ifTrue: [ ^#public ].
+			nil = pendingHeaderSource ifFalse: [ ^header accessModifier ].
 			^declarationData accessModifier
 		)
 		public computeClassDeclIR ^<IntermediateClassDeclaration> = (
@@ -647,6 +654,18 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 		declarationData = (
 			subclassResponsibility
 		)
+		public existingMixinOfNested: nestedName <String> ^<Mixin | Nil> = (
+			(* The mixin of the nested class with the qualified name nestedName, if this class is installed and has one. *)
+			
+			| nested |
+			nil = prvtExistingMixin ifTrue: [ ^nil ].
+			nested:: vmmirror ownPropertyOf: (runtimeMixinOf: prvtExistingMixin)
+				at: (vmmirror mangleSelector: nestedName).
+			(_js operator: '===' with: nested and: (_js ident: 'undefined')) ifTrue: [
+					^nil
+				].
+			^Mixin fromRuntimeMixin: nested
+		)
 		public headerSourceForBuilding ^<String> = (
 			(* The header source that [install] (via [source] reconstruction /
 	   computeClassDeclIR) will compile: a header staged by
@@ -656,7 +675,14 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 			^originalHeaderSource
 		)
 		public install ^<ClassDeclarationMirror> = (
+			(* A nested class is installed by installing the outermost class around it, as on Eurasia: it may be new or renamed, which changes the enclosing class, and its code may refer to private members of the enclosing classes, which is compiled to references into their mixins. *)
+			
 			| writer sb <StringBuilder> src <String> runtimeMixin <JRM> cdir <IntermediateClassDeclaration> |
+			nil = enclosingClass ifFalse: [
+					enclosingClass install.
+					prvtExistingMixin:: enclosingClass existingMixinOfNested: qualifiedName.
+					^ClassDeclarationMirror reflecting: prvtExistingMixin
+				].
 			writer:: generation Writer new.
 			sb:: StringBuilder new.
 			cdir:: computeClassDeclIR.
@@ -673,9 +699,8 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 					prvtExistingMixin:: Mixin fromRuntimeMixin: runtimeMixin.
 					updateSourceIndicesOfNewRuntimeMixin: runtimeMixin from: cdir
 				]
-				ifFalse: 
-				(* this is where we should recompile the enclosing class *)
-				[
+				ifFalse: [
+					renameExistingMixins.
 					updateMixinFrom: runtimeMixin with: cdir.
 					
 					(* Also propagate to the deploy-time mixin in the JS-global
@@ -686,7 +711,12 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 			   so updates must reach there too — otherwise edits to a
 			   nested class never show up on instances created before the
 			   first IDE-side install. *)
-					updateDeployTimeMixinFor: cdir from: runtimeMixin
+					updateDeployTimeMixinFor: cdir from: runtimeMixin.
+					vmmirror adoptNestedMixinsOf: (runtimeMixinOf: prvtExistingMixin)
+						from: runtimeMixin.
+					
+					(* The native values have copies of the kernel's methods. *)
+					'InternalKernel' = qualifiedName ifTrue: [ kernelModule augmentPrototypes ]
 				].
 			^ClassDeclarationMirror reflecting: prvtExistingMixin
 		)
@@ -701,7 +731,8 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 			^raw collect: [:mm | _js propertyOf: mm at: (_js literal: 'name') ]
 		)
 		public name ^<Symbol> = (
-			^subclassResponsibility
+			nil = pendingName ifFalse: [ ^pendingName ].
+			^originalName
 		)
 		nestedClassNamesOf: rtm <JRM> ^<Array[String]> = (
 			(* The qualified nested class names recorded in [rtm]''s metadata.
@@ -715,8 +746,23 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 		originalHeaderSource ^<String> = (
 			^subclassResponsibility
 		)
-		public qualifiedName = (
-			^declarationData qualifiedName
+		originalName ^<Symbol> = (
+			^subclassResponsibility
+		)
+		public qualifiedName ^<String> = (
+			nil = enclosingClass ifTrue: [ ^name ].
+			^enclosingClass qualifiedName , '`' , name
+		)
+		public renameExistingMixins = (
+			(* Give the live mixins of the classes renamed in this builder their new names, the enclosing class's first: it is part of the names of the nested ones. *)
+			
+			nil = prvtExistingMixin ifTrue: [ ^self ].
+			nil = pendingName ifFalse: [
+					vmmirror renameMixin: (runtimeMixinOf: prvtExistingMixin) to: qualifiedName
+				].
+			instanceSide nestedClasses do: [:nested <ClassDeclarationBuilder> |
+					nested renameExistingMixins
+				]
 		)
 		retireDeletedMembersOf: oldRuntimeMixin <JRM> withOldMethodNames: oldMethodNames <Array[String]> oldClassMethodNames: oldClassMethodNames <Array[String]> oldNestedClassNames: oldNestedClassNames <Array[String]> by: classDeclIR <IntermediateClassDeclaration> = (
 			(* Retire members that are present in the pre-update metadata but
@@ -1263,10 +1309,17 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 		|
 	) (
 		public = other = (
+			(* Kernel mixins are made afresh on each lookup, so equality is by the runtime mixin they stand for. *)
+			
 			other isKindOfClassDeclarationMirror ifFalse: [ ^false ].
-			^_js operator: '===' with: reflectee and: other reflectee
+			^_js operator: '==='
+				with: (runtimeMixinOf: reflectee)
+				and: (runtimeMixinOf: other reflectee)
 		)
 		public accessModifier ^<Symbol> = (
+			(* A top level class is public; the grammar gives it no access modifier. *)
+			
+			nil = enclosingClass ifTrue: [ ^#public ].
 			^header accessModifier
 		)
 		public applyToObject ^<ClassMirror> = (
@@ -1292,7 +1345,7 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 			^ClassDeclarationMirror reflecting: (Mixin fromRuntimeMixin: enclosing)
 		)
 		public hash ^<Integer> = (
-			^(identityHashOf: reflectee) bitXor: class hash
+			^(identityHashOf: (runtimeMixinOf: reflectee)) bitXor: class hash
 		)
 		public header ^<ClassHeaderMirror> = (
 			^ClassHeaderMirror reflecting: reflectee
@@ -1350,8 +1403,47 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 			public declarationBuilder <ClassDeclarationBuilder> = b.
 		|
 	) (
+		private checkForConflictsIn: headerAst <ClassHeaderAST> = (
+			headerAst slots do: [:slot <SlotDefAST> |
+					declarationBuilder instanceSide checkNameConflictsForSlot: slot name
+						mutable: slot isMutable
+				].
+			declarationBuilder classSide checkNameConflictsForFactory: headerAst constructor selector
+		)
+		public factoryName ^<Symbol> = (
+			^(compilation parser parseClassHeader: source) constructor selector
+		)
+		private header: header <String> startsWith: prefix <String> at: index <Integer> ^<Boolean> = (
+			| last = index + prefix size - 1. |
+			^last <= header size and: [ prefix = (header copyFrom: index to: last) ]
+		)
+		private isLetter: rune <Integer> ^<Boolean> = (
+			^(rune between: 65 and: 90) or: [
+					(rune between: 97 and: 122) or: [ rune = 95 ]
+				]
+		)
 		public name = (
 			^declarationBuilder name
+		)
+		public name: newName <String> = (
+			(* Rename the class. The change takes effect when the builder is installed: the class, its instances and its nested classes stay the same objects. *)
+			
+			| enclosing <ClassDeclarationBuilder> = declarationBuilder enclosingClass. current <String> = source. nameStart <Integer> renamed <String> |
+			nil = enclosing ifFalse: [
+					enclosing instanceSide nestedClasses do: [:sibling <ClassDeclarationBuilder> |
+							(sibling name = newName and: [ (sibling == declarationBuilder) not ]) ifTrue: [
+									^Error signal: 'A sibling already exists with the name ' , newName
+								]
+						]
+				].
+			nameStart:: startOfNameIn: current.
+			renamed:: (current copyFrom: 1 to: nameStart - 1) , newName , (current copyFrom: nameStart + name size
+				to: current size).
+			newName = (compilation parser parseClassHeader: renamed) name ifFalse: [
+					^Error signal: newName , ' is not a class name'
+				].
+			declarationBuilder pendingHeaderSource: renamed.
+			declarationBuilder pendingName: newName
 		)
 		public preamble ^<String> = (
 			(* Foo factory = SuperFoo superFactory *)
@@ -1373,7 +1465,38 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 			name = headerAst name ifFalse: [
 					^Error signal: 'Class name must not be changed in a header edit (expected ' , name , ', got ' , headerAst name , ')'
 				].
-			declarationBuilder pendingHeaderSource: newHeader
+			checkForConflictsIn: headerAst.
+			declarationBuilder pendingHeaderSource: newHeader.
+			declarationBuilder instanceSide slotsFrom: headerAst
+		)
+		private startOfNameIn: header <String> ^<Integer> = (
+			(* The index at which the name begins: the word after the word class. Before it there can only be an access modifier, white space and comments. *)
+			
+			| index <Integer> ::= 1. wordStart <Integer> depth <Integer> ::= 0. isName <Boolean> ::= false. |
+			[ index <= header size ] whileTrue: [
+					(header: header startsWith: '(*' at: index) ifTrue: [
+							depth:: depth + 1.
+							index:: index + 2
+						]
+						ifFalse: [
+							(depth > 0 and: [ header: header startsWith: '*)' at: index ]) ifTrue: [
+									depth:: depth - 1.
+									index:: index + 2
+								]
+								ifFalse: [
+									(depth = 0 and: [ isLetter: (header runeAt: index) ]) ifTrue: [
+											isName ifTrue: [ ^index ].
+											wordStart:: index.
+											[ index <= header size and: [ isLetter: (header runeAt: index) ] ] whileTrue: [
+													index:: index + 1
+												].
+											isName:: 'class' = (header copyFrom: wordStart to: index - 1)
+										]
+										ifFalse: [ index:: index + 1 ]
+								]
+						]
+				].
+			^Error signal: 'No class name in the header'
 		)
 	) : ()
 	class ClassHeaderMirror reflecting: mixin = AbstractClassHeaderMirror new (
@@ -1382,11 +1505,15 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 		|
 	) (
 		public = other = (
+			(* Kernel mixins are made afresh on each lookup, so equality is by the runtime mixin they stand for. *)
+			
 			other isKindOfClassHeaderMirror ifFalse: [ ^false ].
-			^_js operator: '===' with: reflectee and: other reflectee
+			^_js operator: '==='
+				with: (runtimeMixinOf: reflectee)
+				and: (runtimeMixinOf: other reflectee)
 		)
 		public hash ^<Integer> = (
-			^(identityHashOf: reflectee) bitXor: class hash
+			^(identityHashOf: (runtimeMixinOf: reflectee)) bitXor: class hash
 		)
 		public isKindOfClassHeaderMirror ^<Boolean> = (
 			^true
@@ -1431,6 +1558,9 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 		|
 			public reflectee <Class> = r.
 		|
+		((_js operator: '==' with: r and: (_js ident: 'null')) or: [
+				r isKindOfBehavior not
+			]) ifTrue: [ ^Error signal: 'Not a behavior' ].
 	) (
 		public = other <Object> ^<Boolean> = (
 			other isKindOfClassMirror ifFalse: [ ^false ].
@@ -1631,11 +1761,11 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 		public header ^<ClassHeaderBuilder> = (
 			^ClassHeaderBuilder onDeclarationBuilder: self
 		)
-		public name ^<Symbol> = (
-			^compilation names fullyQualifiedNameToSimple: qualifiedName
-		)
 		originalHeaderSource ^<String> = (
 			^prvtIR headerSource
+		)
+		originalName ^<Symbol> = (
+			^compilation names fullyQualifiedNameToSimple: prvtIR qualifiedName
 		)
 	) : ()
 	class LazyMutableSlotGroup group: ms <List[Mirror]> within: mb <MixinBuilder> = MutableMirrorGroup group: ms
@@ -1652,8 +1782,8 @@ Still lacking are facilities for correctly adding slots (and hence nested classe
 			
 			| iSlot <IntermediateLazySlot> newBuilder <LazySlotBuilder> |
 			iSlot:: compiler compileLazySlotSource: source within: definingMixin.
-			
-			(* TODO: check for name conflicts, as the psoup version does *)
+			definingMixin checkNameConflictsForLazySlot: iSlot name
+				mutable: iSlot isMutable.
 			newBuilder:: LazySlotBuilder reflecting: iSlot in: definingMixin.
 			removeMirrorNamed: iSlot name.
 			addMirror: newBuilder.
@@ -1991,11 +2121,11 @@ c. If the slot is mutable, there will be a third method, which is an ordinary se
 		public header ^<ClassHeaderBuilder> = (
 			^ClassHeaderBuilder onDeclarationBuilder: self
 		)
-		public name ^<Symbol> = (
-			^declarationData name
-		)
 		originalHeaderSource ^<String> = (
 			^declarationData header source
+		)
+		originalName ^<Symbol> = (
+			^declarationData name
 		)
 	) : ()
 	class MixinBuilder for: dataSource <IntermediateMixin | MixinMirror> classDeclaration: cdb <ClassDeclarationBuilder> existingMixin: em <Mixin> = (
@@ -2016,7 +2146,7 @@ on the data to decide what action to take. *)
 		|
 			data <IntermediateMixin | MixinMirror> = dataSource.
 			public declaration <ClassDeclarationBuilder> = cdb.
-			public slots <MutableMirrorGroup> = MutableMirrorGroup group: (dataSource slots reject: [:ea |
+			public slots <MutableMirrorGroup> ::= MutableMirrorGroup group: (dataSource slots reject: [:ea |
 						ea isSynthetic
 					])
 				within: self.
@@ -2037,6 +2167,54 @@ on the data to decide what action to take. *)
 	) (
 		public canUnderstand: selector <Symbol> ^<Boolean> = (
 			^methods includesMirrorNamed: selector
+		)
+		private check: members <MirrorGroup> for: name <Symbol> kind: kind <String> = (
+			members do: [:member |
+					member name = name ifTrue: [
+							Error signal: 'Class already has ' , kind , ' named ' , name
+						]
+				]
+		)
+		public checkNameConflictsForFactory: selector <Symbol> = (
+			checkNoMethodNamed: selector
+		)
+		public checkNameConflictsForLazySlot: slotName <Symbol> mutable: isMutable <Boolean> = (
+			(* The checks are those of Eurasia's intermediates (Intermediates.ns). Members of the same kind do not conflict: the new one replaces the old. *)
+			
+			check: nestedClasses for: slotName kind: 'nested class'.
+			check: slots for: slotName kind: 'slot'.
+			isMutable ifTrue: [ checkNoMethodNamed: slotName , ':' ]
+		)
+		public checkNameConflictsForMethod: selector <Symbol> = (
+			check: nestedClasses for: selector kind: 'nested class'.
+			check: slots for: selector kind: 'slot'.
+			check: lazySlots for: selector kind: 'lazy slot'.
+			checkSetters: slots for: selector kind: 'mutable slot'.
+			checkSetters: lazySlots for: selector kind: 'mutable lazy slot'.
+			(isMeta and: [ declaration header factoryName = selector ]) ifTrue: [
+					Error signal: 'Class already has primary factory named ' , selector
+				]
+		)
+		public checkNameConflictsForNestedClass: className <Symbol> = (
+			checkNoMethodNamed: className.
+			check: slots for: className kind: 'slot'.
+			check: lazySlots for: className kind: 'lazy slot'
+		)
+		public checkNameConflictsForSlot: slotName <Symbol> mutable: isMutable <Boolean> = (
+			check: nestedClasses for: slotName kind: 'nested class'.
+			checkNoMethodNamed: slotName.
+			check: lazySlots for: slotName kind: 'lazy slot'.
+			isMutable ifTrue: [ checkNoMethodNamed: slotName , ':' ]
+		)
+		private checkNoMethodNamed: selector <Symbol> = (
+			check: methods for: selector kind: 'method'
+		)
+		private checkSetters: members <MirrorGroup> for: selector <Symbol> kind: kind <String> = (
+			members do: [:member |
+					(member isMutable and: [ member name , ':' = selector ]) ifTrue: [
+							Error signal: 'Class already has ' , kind , ' named ' , selector
+						]
+				]
 		)
 		find: name <String> in: aMixin <Mixin> ^<Mixin> = (
 			(* Defensive: when there is no existing mixin to look in (the
@@ -2086,6 +2264,17 @@ on the data to decide what action to take. *)
 					in: em)
 				within: declaration
 		)
+		public slotsFrom: headerAst <ClassHeaderAST> = (
+			(* The slots that a new header, yet to be installed, declares. *)
+			
+			slots:: MutableMirrorGroup group: (headerAst slots collect: [:slot <SlotDefAST> |
+						SlotDeclarationMirror name: slot name
+							accessModifier: slot accessModifier
+							isMutable: slot isMutable
+							mixin: self
+					])
+				within: self
+		)
 	) : (
 		public reflecting: mxn <Mixin | ClassMixin> ^<MixinBuilder> = (
 			^mxn isMeta ifTrue: [
@@ -2100,8 +2289,12 @@ on the data to decide what action to take. *)
 		|
 	) (
 		public = other = (
+			(* Kernel mixins are made afresh on each lookup, so equality is by the runtime mixin they stand for. *)
+			
 			other isKindOfMixinMirror ifFalse: [ ^false ].
-			^_js operator: '===' with: reflectee and: other reflectee
+			^_js operator: '==='
+				with: (runtimeMixinOf: reflectee)
+				and: (runtimeMixinOf: other reflectee)
 		)
 		public applications ^<List[ClassMirror]> = (
 			(* Returns ClassMirrors for every live class built from this mixin.
@@ -2155,7 +2348,7 @@ on the data to decide what action to take. *)
 			^MixinMirror reflecting: (Mixin fromRuntimeMixin: enclosing)
 		)
 		public hash ^<Integer> = (
-			^(identityHashOf: reflectee) bitXor: class hash
+			^(identityHashOf: (runtimeMixinOf: reflectee)) bitXor: class hash
 		)
 		public isKindOfMixinMirror ^<Boolean> = (
 			^true
@@ -2256,8 +2449,7 @@ on the data to decide what action to take. *)
 		public addFromSource: s <String> ^<MethodBuilder> = (
 			| result <IntermediateMethod> newM <MethodBuilder> sourceIndex <Integer> |
 			result:: irForMethodSource: s within: definingMixin.
-			
-			(* TODO: check for name conflicts *)
+			definingMixin checkNameConflictsForMethod: result name.
 			newM:: MethodBuilder reflecting: result in: definingMixin source: s.
 			removeMirrorNamed: result name.
 			
@@ -2294,22 +2486,15 @@ on the data to decide what action to take. *)
 		within: mb (
 	) (
 		public addFromSource: src <String> ^<ClassDeclarationBuilder> = (
-			(* Compile a fresh top-level class declaration from src and add a
-	   builder for it. Per-mixin nesting context is currently approximate
-	   ([within: nil] for the compile step); install resolves naming. *)
+			(* Compile src, the declaration of a class nested in the mixin, in the context of the enclosing classes, and add a builder for it. A class of the same name that is already there is replaced; installing the new one updates its mixin in place. *)
 			
-			| ir newCDB |
-			
-			(* [src] is a bare class declaration; with [within: nil] the compiler
-	   parses a COMPILATION UNIT, so prepend the unit header exactly as
-	   class-side fromSource: does. Without it the parse failed with
-	   ParserError ''class expected'' (which Message>>sendTo: then
-	   masked as an MNU, before its 2026-07-14 fix). *)
-			ir:: irForClassSource: 'Newspeak3 ''Uncategorized'' ' , src within: nil.
+			| ir newCDB enclosing = definingMixin declaration. |
+			ir:: irForClassSource: src within: definingMixin.
 			newCDB:: IRBasedClassDeclarationBuilder fromIR: ir
-				existingMixin: nil
-				within: definingMixin declaration.
-			removeMirrorNamed: newCDB simpleName.
+				existingMixin: (enclosing existingMixinOfNested: ir qualifiedName)
+				within: enclosing.
+			definingMixin checkNameConflictsForNestedClass: newCDB name.
+			removeMirrorNamed: newCDB name.
 			addMirror: newCDB.
 			^newCDB
 		)
@@ -2497,18 +2682,54 @@ on the data to decide what action to take. *)
 		public isKindOfObjectMirror ^<Boolean> = (
 			^true
 		)
-		public perform: selector with: arguments ifFail: failBlock = (
-			(* Reflectively invoke [selector] on the reflectee with [arguments].
-	   On any Exception, runs failBlock with the exception. *)
+		private mixinWithMethodNamed: selector <String> ^<JRM | Nil> = (
+			(* The runtime mixin of the first class up the reflectee's class chain that has a method named selector, of any access; nil if there is none, or the reflectee is no Newspeak object. *)
 			
-			^[ (Message selector: selector arguments: arguments) sendTo: reflectee ] on: Exception
-				do: [:e | failBlock value: e ]
+			| cls name = vmmirror mangleSelector: selector. |
+			(_js operator: '==' with: reflectee and: (_js ident: 'null')) ifTrue: [ ^nil ].
+			cls:: _js propertyOf: reflectee at: (_js literal: 'newspeakClass').
+			(_js operator: '==' with: cls and: (_js ident: 'null')) ifTrue: [ ^nil ].
+			[ nil = cls ] whileFalse: [
+					| mixin = _js propertyOf: cls mixin at: (_js literal: 'runtimeMixin'). |
+					(_js prefixOperator: 'typeof ' on: (vmmirror ownPropertyOf: mixin at: name)) == 'function' ifTrue: [
+							^mixin
+						].
+					cls:: cls superclass
+				].
+			^nil
+		)
+		public perform: selector <String> with: args <Array[Object]> ifFail: fblk <[:Exception | Object]> ^<Object> = (
+			(* Run the reflectee's method named selector with args, whatever its access, as a mirror may: the first method of that name up its class chain, run with no lookup, its super and lexical sends as from its own class. With no such method, an ordinary send, so that a doesNotUnderstand: or a host object answers. An error runs fblk with it. As on Eurasia. *)
+			
+			| mixin = mixinWithMethodNamed: selector. |
+			nil = mixin ifTrue: [
+					^[ (Message selector: selector arguments: args) sendTo: reflectee ] on: Error
+						do: fblk
+				].
+			^[ runMethod: selector of: mixin with: args ] on: Error do: fblk
 		)
 		public performPublic: selector with: arguments = (
 			^(Message selector: selector arguments: arguments) sendTo: reflectee
 		)
 		public printString = (
 			^'ObjectMirror on ' , reflectee printString
+		)
+		private runMethod: selector <String> of: mixin <JRM> with: args <Array[Object]> = (
+			(* Run mixin's method named selector on the reflectee. A private method's function takes its receiver as its first argument, not as this (Newspeak2JSCompilation). *)
+			
+			| function = _js propertyOf: mixin at: (vmmirror mangleSelector: selector). parameters = _js propertyOf: function
+				at: (_js literal: 'length'). method = (_js propertyOf: mixin
+				at: (_js literal: 'methods')) detect: [:m |
+					(_js propertyOf: m at: (_js literal: 'name')) = selector
+				]. isPrivate = (_js propertyOf: method at: (_js literal: 'accessModifier')) = #private. arguments = isPrivate ifTrue: [
+					{reflectee. } , args
+				]
+				ifFalse: [ args ]. |
+			parameters = arguments size ifFalse: [
+					^Error signal: 'Wrong number of arguments for ' , selector
+				].
+			^_js call: (_js propertyOf: function at: (_js literal: 'apply'))
+				with: {reflectee. arguments. }
 		)
 		public sendSuspended: selector with: arguments <List[Object]> ^<ThreadMirror> = (
 			(* psoup contract: a thread SUSPENDED AT THE METHOD'S ENTRY whose suspendedActivation is a real ActivationMirror, carrying both the evaluation scope and the method identity - the exemplar method editor reads #method from it (MethodEvaluatorSubject), and the debugger walks #sender. Runs under the bytecode simulator, suspended before the first instruction (cheap: nothing executes until stepped or resumed); degrades to the eager best-effort eagerSendSuspended:with: when the simulator is not packaged. The previous always-eager version stashed the RECEIVER's ObjectMirror as suspendedActivation, which satisfied evaluator scope but broke every consumer expecting an activation. *)
@@ -2896,6 +3117,9 @@ on the data to decide what action to take. *)
 					compilation names manglePublic: sel
 				])
 			on: (_js verbatim: 'Object.prototype')
+	)
+	private runtimeMixinOf: mixin <Mixin> ^<JRM> = (
+		^_js propertyOf: mixin at: (_js literal: 'runtimeMixin')
 	)
 	sortedMembers: members by: nameBlock ^<List> = (
 		(* One bin of a class's members in CANONICAL order: by name, so that

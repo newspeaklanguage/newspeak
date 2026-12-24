@@ -983,25 +983,27 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 				^_js block: maybeCaptureReceiver , body statements
 			)
 		) : ()
-		accessorForNestedClassNamed: simpleName <String> in: mixinName <String> superCall: superAccessor <Node> ^<String> = (
-			(* Build  a method that will lazily create a nested class 'simpleName' with superclass defined by 'superAccessor' via mixin application, and cache it.  Maybe replace null slot with self-replacing function that computes class and stores in its closure? *)
+		accessorForNestedClassNamed: simpleName <String> in: mixinName <String> superCall: superAccessor <Node> isPrivate: isPrivate <Boolean> ^<Node> = (
+			(* Build  a method that will lazily create a nested class 'simpleName' with superclass defined by 'superAccessor' via mixin application, and cache it.  A private one takes its receiver as its parameter, as every private method does; the others find it in this. Maybe replace null slot with self-replacing function that computes class and stores in its closure? *)
 			
-			| nestedName <String> nestedSlotName <String> nestedSlotNode <Node> enclosingObjectsName <String> |
+			| nestedName <String> nestedSlotName <String> nestedSlotNode <Node> enclosingObjectsName <String> receiver <Node> parameters <Array[Node]> declareSelf <Array[Node]> |
+			receiver:: _js ident: (isPrivate ifTrue: [ 'self' ] ifFalse: [ 'this' ]).
+			parameters:: isPrivate ifTrue: [ {'self'. } ] ifFalse: [ {} ].
+			declareSelf:: isPrivate ifTrue: [ {} ]
+				ifFalse: [ {_js var: 'self' value: receiver. } ].
 			nestedName:: names mangleSynthetic: mixinName , '`' , simpleName.
 			nestedSlotName:: names mangleSlot: mixinName , '`' , simpleName.
-			nestedSlotNode:: _js propertyOf: (_js ident: 'this')
-				at: (_js literal: nestedSlotName).
+			nestedSlotNode:: _js propertyOf: receiver at: (_js literal: nestedSlotName).
 			enclosingObjectsName:: names mangleSynthetic: 'enclosingObjects`' , mixinName.
-			^_js functionOf: {}
+			^_js functionOf: parameters
 				body: (_js block: {_js if: (_js operator: '==='
 							with: (_js ident: 'nil')
 							and: nestedSlotNode)
-						then: (_js block: {_js var: 'self' value: (_js ident: 'this'). _js var: 'superclass'
+						then: (_js block: declareSelf , {_js var: 'superclass'
 								value: superAccessor. _js var: 'enclosingObjects'
-								value: (_js call: (_js propertyOf: (_js array: {_js ident: 'this'. })
+								value: (_js call: (_js propertyOf: (_js array: {receiver. })
 										at: (_js literal: 'concat'))
-									with: {_js propertyOf: (_js ident: 'this')
-										at: (_js literal: enclosingObjectsName). }). _js var: 'mixin'
+									with: {_js propertyOf: receiver at: (_js literal: enclosingObjectsName). }). _js var: 'mixin'
 								value: (_js propertyOf: (_js ident: '$') at: (_js literal: nestedName)). _js assign: nestedSlotNode
 								toBe: (_js call: (_js propertyOf: (_js ident: 'vmmirror')
 										at: (_js literal: '$applyMixin$toSuperclass$withEnclosingObjects$'))
@@ -1133,22 +1135,26 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			currentMixinUID:: priorMixinUID.
 			^ir
 		)
-		public compileClassSource: source <String> within: enclosingIR <IntermediateMixin> ^<IntermediateClassDeclaration> = (
+		public compileClassSource: source <String> within: enclosing <MixinMirror | Nil> ^<IntermediateClassDeclaration> = (
+			(* Compile a class declaration: a compilation unit if enclosing is nil, otherwise the declaration of a class nested in enclosing, a mixin mirror or mixin builder, whose members and enclosing classes it can refer to. *)
+			
 			| tree <AST> intermediate <IntermediateClassDeclaration> |
 			setInput: source.
 			currentScope:: Scope new.
 			currentDepth:: 0.
-			tree:: nil = enclosingIR ifTrue: [ parser parseCompilationUnit: source ]
+			tree:: nil = enclosing ifTrue: [ parser parseCompilationUnit: source ]
 				ifFalse: [
-					buildIncrementalScopeFor: enclosingIR builder.
+					buildIncrementalScopeFor: enclosing.
 					parser parseClassDeclaration: source
 				].
 			toScope: currentScope addClass: tree.
+			nil = enclosing ifFalse: [
+					^compileNestedClassAST: tree within: enclosing declaration qualifiedName
+				].
 			
 			(* sentSelectors:: Set new. *)
-			intermediate:: nil = enclosingIR ifTrue: [ classNode: tree within: nil ]
-				ifFalse: [ compileNestedClassAST: tree into: enclosingIR ].
-			nil = enclosingIR ifTrue: [ attachBytecodeFrom: source to: intermediate ].
+			intermediate:: classNode: tree within: nil.
+			attachBytecodeFrom: source to: intermediate.
 			^intermediate
 		)
 		public compileExpressionSource: expression <String> inMixin: enclosing <MixinMirror> withScope: withScope <Map> ^<MethodIR> = (
@@ -1219,8 +1225,14 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			attachBytecodeToMethod: method from: source within: enclosing.
 			^method
 		)
-		compileNestedClassAST: tree <ClassDeclarationAST | MixinApplicationClassAST> into: enclosingIR <IntermediateMixin> ^<IntermediateClassDeclaration> = (
-			^(compileNestedClasses: {tree. } within: enclosingIR) first
+		compileNestedClassAST: tree <ClassDeclarationAST | MixinApplicationClassAST> within: enclosingName <String> ^<IntermediateClassDeclaration> = (
+			(* The nested class's slot and accessor go into a stand-in for the enclosing class, which is compiled again as a whole when the class is installed. *)
+			
+			| enclosing <IntermediateClassDeclaration> = IntermediateClassDeclaration new. |
+			enclosing qualifiedName: enclosingName.
+			currentMixinUID:: enclosingName.
+			compileNestedClasses: {tree. } within: enclosing instanceSide.
+			^enclosing instanceSide nestedClasses first
 		)
 		compileNestedClasses: nestedClasses <Collection[ClassDeclarationAST]> within: mixinIR <IntermediateMixin> = (
 			nestedClasses do: [:nc <ClassDeclarationAST> |
@@ -1274,7 +1286,8 @@ This accessor will lazily generate the nested class when its enclosing instance 
 			n:: hdr name.
 			methodAST:: accessorForNestedClassNamed: n
 				in: mixinMirror qualifiedName
-				superCall: (accessorForSuperclass: hdr superclassCall inScope: currentScope).
+				superCall: (accessorForSuperclass: hdr superclassCall inScope: currentScope)
+				isPrivate: classDecl accessModifier = #private.
 			accessor:: IntermediateMethod named: classDecl name
 				accessModifier: classDecl accessModifier
 				function: methodAST
@@ -2176,6 +2189,7 @@ This accessor will lazily generate the nested class when its enclosing instance 
 			private applicationConfiguration <ClassDeclarationIR>
 			private resources <List[Node]> = List new.
 			private mixinsDeduplicated <Boolean> ::= false.
+			private hasMarkupRuntime <Boolean> ::= false.
 		|
 	) (
 		public addAbsentModule: name = (
@@ -2257,7 +2271,20 @@ This accessor will lazily generate the nested class when its enclosing instance 
 			^_js verbatim: 'var runtime = ns.$' , runtimeConfiguration qualifiedName , '().$packageUsing$(ns);
 vmmirror.platform = runtime.$using$(vmmirror);
 var app = ns.$' , applicationConfiguration qualifiedName , '().$packageUsing$(ns);
-app.$main$args$(vmmirror.platform, [])'
+' , markupInstallation , 'app.$main$args$(vmmirror.platform, [])'
+		)
+		private markupInstallation ^<String> = (
+			(* What the program does before it starts the application, when it has the modules that markup expressions are interpreted with (markupRuntimeSources:), as a Eurasia deployment's entry does (EurasiaDeployment). *)
+			
+			hasMarkupRuntime ifFalse: [ ^'' ].
+			^'ns.$EmmanuelRuntime().$usingPlatform$emmanuel$blocks$(vmmirror.platform, ns.$Emmanuel(), ns.$EmmanuelBlocks()).$install();
+'
+		)
+		public markupRuntimeSources: sources <List[String]> = (
+			(* The sources of Emmanuel, EmmanuelBlocks and EmmanuelRuntime, for a program that usesMarkup. *)
+			
+			sources do: [:source | compileSource: source enableIntrinsics: false ].
+			hasMarkupRuntime:: true
 		)
 		private namespace = (
 			(* The application's manifest: each top-level module by name, and JS, the JS platform's own modules (PLATFORM_NAMESPACES_DESIGN_2026-11-18.md), which in a JS deployment are the top-level ones themselves. *)
@@ -2399,6 +2426,11 @@ return this.dnu(vmmirror.kernel.$Message().$mangledSelector$arguments$(s, Array.
 			sourcesList do: [:source | elements add: (_js literal: source) ].
 			^_js var: 'sources' value: (_js array: elements)
 		)
+		public usesMarkup ^<Boolean> = (
+			(* Whether the code compiled so far has a markup expression, which is compiled to a send of interpretMarkup:. *)
+			
+			^sentSelectors includes: #interpretMarkup:
+		)
 		private vmmirror = (
 			^_js verbatim: '
 // The object table. Every Newspeak object allocated via basicNew is entered into
@@ -2470,6 +2502,14 @@ var vmmirror = new function(){
 		Mixin$class$runtimeClass.nonMeta = Mixin$runtimeClass;
 		UndefinedObject$class$runtimeClass.nonMeta = UndefinedObject$runtimeClass;
 		Kernel$class$runtimeClass.nonMeta = Kernel$runtimeClass;
+
+		// As applyMixin does for every other class, so that an install reaches these.
+		mixins.$InternalKernel.$InternalKernel$Object.applications.push(Object$runtimeClass);
+		mixins.$InternalKernel.$InternalKernel$Class.applications.push(Class$runtimeClass);
+		mixins.$InternalKernel.$InternalKernel$Metaclass.applications.push(Metaclass$runtimeClass);
+		mixins.$InternalKernel.$InternalKernel$Mixin.applications.push(Mixin$runtimeClass);
+		mixins.$InternalKernel.$InternalKernel$UndefinedObject.applications.push(UndefinedObject$runtimeClass);
+		mixins.$InternalKernel.applications.push(Kernel$runtimeClass);
 
 		nil = new UndefinedObject$runtimeClass.basicNew();
 
@@ -2727,11 +2767,16 @@ var vmmirror = new function(){
 		// lazy slots, and - via the qualified class name, which mangles to
 		// the very property key holding the nested mixin object and its
 		// accessor - removed nested classes.
+		// The prototypes of the native values carry copies of the kernel
+		// methods (InternalKernel>>augmentPrototypes); a copy of a deleted
+		// method goes too.
 		var keys = [];
 		for (var i = 0; i < selectors.length; i++){
 			var mangled = this.$mangleSelector$(selectors[i]);
 			keys.push(mangled, "_" + mangled);
 		}
+		var natives = [Array, Boolean, Function, Number, String, Uint8Array];
+		var has = Object.prototype.hasOwnProperty;
 		// Diagnostic: member retirement is destructive; log what goes. Cheap
 		// (fires only on actual deletions) and has already caught one
 		// mis-computed diff. Keep until the reflective install stabilizes.
@@ -2739,8 +2784,16 @@ var vmmirror = new function(){
 			console.log("NS2JS deleteMethods", keys, "mixin:", liveRuntimeMixin.debug, "applications:", liveRuntimeMixin.applications.length);
 		for (var k = 0; k < keys.length; k++){
 			delete liveRuntimeMixin[keys[k]];
-			for (var a = 0; a < liveRuntimeMixin.applications.length; a++)
-				delete liveRuntimeMixin.applications[a][keys[k]];
+			for (var a = 0; a < liveRuntimeMixin.applications.length; a++){
+				var application = liveRuntimeMixin.applications[a];
+				if (!has.call(application, keys[k])) continue;
+				for (var n = 0; n < natives.length; n++){
+					var prototype = natives[n].prototype;
+					if (has.call(prototype, keys[k]) && prototype[keys[k]] === application[keys[k]])
+						delete prototype[keys[k]];
+				}
+				delete application[keys[k]];
+			}
 		}
 		return keys.length;
 	};
@@ -2820,6 +2873,85 @@ var vmmirror = new function(){
 			}
 		}
 		return count;
+	};
+
+	this.$renameMixin$to$ = function(runtimeMixin, newName){
+		// Rename a live runtime mixin to the qualified name [newName], with the
+		// classes nested in it, whose qualified names begin with its own. The
+		// qualified name is part of the keys under which the enclosing mixin
+		// holds the mixin, under which each instance of the enclosing class
+		// caches its class, and under which each class holds its enclosing
+		// objects and its superclass. They all move, so that the live classes
+		// and instances are the ones the renamed declaration describes. The
+		// methods still have the old name in them: the install that renames a
+		// class goes on to replace them.
+		var oldName = runtimeMixin.name;
+		if (oldName === newName) return;
+		var self = this, has = Object.prototype.hasOwnProperty;
+		function move(holder, prefix, suffix){
+			var from = self.$mangleSelector$(prefix + oldName) + suffix;
+			var to = self.$mangleSelector$(prefix + newName) + suffix;
+			if (!has.call(holder, from)) return;
+			holder[to] = holder[from];
+			delete holder[from];
+		}
+		var enclosing = runtimeMixin.enclosingMixin;
+		if (enclosing === undefined){
+			if (mixins[self.$mangleSelector$(oldName)] === runtimeMixin) move(mixins, "", "");
+		} else {
+			move(enclosing, "", "");
+			var index = enclosing.nestedClasses.indexOf(oldName);
+			if (index >= 0) enclosing.nestedClasses[index] = newName;
+			var slotName = this.$mangleSelector$(oldName) + "$slot";
+			for (var i = 0; i < objectTable.length; i++){
+				var ref = objectTable[i];
+				var o = ref === undefined ? undefined : ref.deref();
+				if (o !== undefined && has.call(o, slotName)) move(o, "", "$slot");
+			}
+		}
+		runtimeMixin.applications.forEach(function(runtimeClass){
+			[runtimeClass, runtimeClass.meta].forEach(function(rc){
+				if (rc === undefined || rc === null) return;
+				move(rc, "enclosingObjects`", "");
+				move(rc, "super`", "$slot");
+			});
+			runtimeClass.debug = "Runtime class for " + newName;
+			var newspeakClass = runtimeClass.newspeakClass;
+			if (newspeakClass === undefined || newspeakClass === null) return;
+			if (newspeakClass.$name$slot === oldName) newspeakClass.$name$slot = newName;
+			var metaclass = runtimeClass.meta && runtimeClass.meta.newspeakClass;
+			if (metaclass && metaclass.$name$slot === oldName + " class")
+				metaclass.$name$slot = newName + " class";
+		});
+		var nestedMixins = runtimeMixin.nestedClasses.map(function(nestedName){
+			return self.$ownPropertyOf$at$(runtimeMixin, self.$mangleSelector$(nestedName));
+		});
+		runtimeMixin.name = newName;
+		runtimeMixin.debug = "Runtime mixin for " + newName;
+		nestedMixins.forEach(function(nested){
+			if (nested !== undefined)
+				self.$renameMixin$to$(nested, newName + nested.name.substring(oldName.length));
+		});
+	};
+
+	this.$adoptNestedMixinsOf$from$ = function(liveRuntimeMixin, newRuntimeMixin){
+		// After an install has brought [liveRuntimeMixin] up to date from
+		// [newRuntimeMixin]: the accessors of the nested classes, copied from
+		// the new mixin, make a nested class from the mixin that the new
+		// mixin holds. Make that the live one, so that the nested classes of
+		// instances yet to be made have the same mixins as the existing ones.
+		var self = this;
+		liveRuntimeMixin.nestedClasses.forEach(function(nestedName){
+			var key = self.$mangleSelector$(nestedName);
+			var live = self.$ownPropertyOf$at$(liveRuntimeMixin, key);
+			var fresh = self.$ownPropertyOf$at$(newRuntimeMixin, key);
+			if (live === undefined || fresh === undefined) return;
+			if (live !== fresh) {
+				self.$adoptNestedMixinsOf$from$(live, fresh);
+				newRuntimeMixin[key] = live;
+			}
+			live.enclosingMixin = liveRuntimeMixin;
+		});
 	};
 
 	this.$applyMixin$toSuperclass$withEnclosingObjects$ = function(runtimeMixin, newspeakSuperclass, enclosingObjects){
@@ -2949,7 +3081,7 @@ var vmmirror = new function(){
 				message: (MessageAST new selector: #at:;
 						arguments: {SymbolAST new value: name. })
 		)
-		public isMappedBinding = (
+		public isKindOfMappedBinding = (
 			^true
 		)
 		private mapAst = (

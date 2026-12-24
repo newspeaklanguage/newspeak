@@ -59,7 +59,7 @@ that adds a block adds one. *)
 		private List = p collections List.
 		private Map = p collections Map.
 		private emmanuel = em.
-		private DocumentBlock = em DocumentBlock.
+		private DocumentBlock <Emmanuel DocumentBlock class> = em DocumentBlock.
 		private platform = p.
 		private ClassMirror = p mirrors ClassMirror.
 		private ObjectMirror = p mirrors ObjectMirror.
@@ -120,6 +120,11 @@ identity in the document: what the view keeps for it is kept under it. *)
 			public label
 		|
 	) (
+		public codeText ^<String> = (
+			(* The amplet's code, for a view that does not run it. The block of a markup expression in compiled code does not know its source. *)
+			
+			^code isKindOfClosure ifTrue: [ '[...]' ] ifFalse: [ code code ]
+		)
 		public contentClass = (
 			^isInline ifTrue: [ #inline ] ifFalse: [ #flow ]
 		)
@@ -152,6 +157,12 @@ ev runAmplet: aString answers the value of an amplet's code aString, a
 block, run in the document's scope (or, when it fails, what the amplet is to
 show instead: a link to a debugger, say). With no evaluator, an amplet shows
 its code.
+
+The code of an amplet of a markup expression in compiled code is a block, not
+text. It needs no evaluator, and it is run on every rendering, since a
+fragment can be shown in only one place; its new result takes over the state
+and the visual of the one it had, which is found by the amplet's label, or
+else by its occurrence among such amplets.
 
 It shows no blocks itself, so every host's presenters library takes it from
 here: each makes it as its own AmpletRunner, a subclass whose errorFragment:
@@ -191,6 +202,9 @@ hot-loaded runner. *)
 			(* What brings the tables above (the notes' numbers, the numbered blocks, the citations, the duplicate amplets) up to date, when they are not: a block that prepares them (prepareLater:), run when one of them is first asked for; nil when they are. *)
 			private pending
 			
+			(* The paths of the amplets whose code is a block, by key (rerun:); nil until there are some, as in a hot-loaded runner. *)
+			private closurePaths
+			
 			(* Whether the view is an editor's, which keeps a place for the caret in an empty block; nil (not) in a hot-loaded runner. *)
 			public editing
 		|
@@ -203,6 +217,11 @@ document does from the one it replaces. *)
 			subjects:: other keptSubjects.
 			codes:: other keptCodes
 		)
+		public adoptNotes: other = (
+			(* Take over which notes, and refs, are open in the view that other is the runner of. *)
+			
+			notesOpen:: other keptNotes
+		)
 		public beginRender = (
 			next:: Map new.
 			counts:: Map new
@@ -213,6 +232,15 @@ evaluator finds it; nil when there is none, or no evaluator. *)
 			
 			evaluator isNil ifTrue: [ ^nil ].
 			^[ evaluator bibliographyNamed: name ] on: Error do: [:e | nil ]
+		)
+		public canRerun ^<Boolean> = (
+			(* Whether the view can stay as it is while its amplets run again (rerun:): every amplet answered a fragment, which its next one can take the place of, and nothing is shown in place by a ref, whose amplets have a runner of their own. *)
+			
+			(transclusionRunners isNil or: [ transclusionRunners isEmpty ]) ifFalse: [
+					^false
+				].
+			cache keysAndValuesDo: [:key :r | r isKindOfFragment ifFalse: [ ^false ] ].
+			^true
 		)
 		public citationsAt: key = (
 			(* What the citation at the path key resolves to (eq:lib-citations):
@@ -270,7 +298,8 @@ with no label. *)
 whose label is l (or nil), shows. A duplicate label is an error, which the
 amplet shows instead of running. *)
 			
-			| code = closure code. key result old |
+			| code isBlock = closure isKindOfClosure. key result old |
+			code:: isBlock ifTrue: [ closure ] ifFalse: [ closure code ].
 			l isNil ifFalse: [ ensurePrepared ].
 			(l isNil not and: [
 					duplicatePaths isNil not and: [ duplicatePaths includes: p ]
@@ -278,13 +307,18 @@ amplet shows instead of running. *)
 					^errorFragment: 'An earlier amplet has the label #' , l , '; an amplet''s label is its identity, so each must have its own.'
 				].
 			l isNil ifTrue: [
-					| n = (counts at: code ifAbsent: [ 0 ]) + 1. |
-					counts at: code put: n.
-					key:: code , ' #' , n printString
+					| text = isBlock ifTrue: [ 'block' ] ifFalse: [ code ]. n = (counts at: text
+						ifAbsent: [ 0 ]) + 1. |
+					counts at: text put: n.
+					key:: text , ' #' , n printString
 				]
 				ifFalse: [ key:: 'label ' , l ].
+			isBlock ifTrue: [
+					closurePaths isNil ifTrue: [ closurePaths:: Map new ].
+					closurePaths at: key put: p
+				].
 			old:: cache at: key ifAbsent: [ nil ].
-			((cache includesKey: key) and: [
+			((isBlock not and: [ cache includesKey: key ]) and: [
 					(keptCodes at: key ifAbsent: [ nil ]) = code
 				]) ifTrue: [ result:: old ]
 				ifFalse: [
@@ -332,6 +366,9 @@ it) is open in this view. *)
 		public keptCodes = (
 			codes isNil ifTrue: [ codes:: Map new ].
 			^codes
+		)
+		public keptNotes = (
+			^notesOpen
 		)
 		public keptResults = (
 			^cache
@@ -413,14 +450,37 @@ shows the change (a presentation's next slide). Other results are kept. *)
 				].
 			cache:: fresh
 		)
+		public rerun: amplets <Array[{String. String. Object}]> ^<Boolean> = (
+			(* Run the amplets again, as a new evaluation of the markup expression that is shown gives them (ampletsIn:steps:), and reconcile what each answers with what it shows, so that the rest of the view stays as it is. Answers false, having changed nothing, if one no longer answers a fragment. Only if canRerun. *)
+			
+			| blocksAt = Map new. fresh = Map new. |
+			amplets do: [:a | blocksAt at: (a at: 1) put: (a at: 3) ].
+			cache keysAndValuesDo: [:key :old |
+					| result = run: (blocksAt at: (closurePaths at: key)) key: key. |
+					result isKindOfFragment ifFalse: [ ^false ].
+					fresh at: key put: result
+				].
+			fresh keysAndValuesDo: [:key :result |
+					| old = cache at: key. |
+					old hasVisual ifTrue: [
+							result parent: old parent.
+							result updateVisualsFrom: old
+						]
+				].
+			cache:: fresh.
+			^true
+		)
 		run: code key: key = (
 			(* The value of an amplet's code, run as the amplet kept under key. *)
 			
 			| value |
 			keptCodes at: key put: code.
-			evaluator isNil ifTrue: [ ^code ].
+			(evaluator isNil and: [ code isKindOfClosure not ]) ifTrue: [ ^code ].
 			running:: key.
-			value:: [ evaluator runAmplet: code keeping: self ] on: Error
+			value:: [
+				code isKindOfClosure ifTrue: [ code value ]
+					ifFalse: [ evaluator runAmplet: code keeping: self ]
+			] on: Error
 				do: [:e |
 					^errorFragment: 'The amplet failed: ' , (e messageText isNil ifTrue: [
 								e printString
@@ -1534,6 +1594,11 @@ with a string. *)
 		leaf: block hostState: chi = (
 			^emmanuel Effect kind: #leaf block: (adopt: block) hostState: chi
 		)
+		public library ^<EmmanuelBlocks> = (
+			(* The library this block is of: this module, or the library of a template that extends it. *)
+			
+			^outer EmmanuelBlocks
+		)
 		public link: v = (
 			^v isKindOfString ifTrue: [ push: (Link target: v) ] ifFalse: [ refuse ]
 		)
@@ -2227,7 +2292,7 @@ venue says where it is found. *)
 	public ampletsIn: tr steps: ss = (
 		(* The amplets of the tree tr, which is at the path ss, in document
 order (eq:lib-amplet-labels), each {its path as data-steps writes it. its
-label, or nil}. *)
+label, or nil. the host value of its code}. *)
 		
 		| out = List new. |
 		ampletsIn: tr steps: ss into: out.
@@ -2235,7 +2300,7 @@ label, or nil}. *)
 	)
 	ampletsIn: tr steps: ss into: out = (
 		({'amplet'. 'inlineAmplet'. } includes: tr state stateName) ifTrue: [
-				out add: {join: ss with: ' '. tr state label. }
+				out add: {join: ss with: ' '. tr state label. tr state code. }
 			].
 		(tr state fields: tr messages) keysAndValuesDo: [:i :phi |
 				phi value isKindOfTreeValue ifTrue: [
@@ -2491,6 +2556,11 @@ this library's class, on this library's platform and core. *)
 		
 		^libraryClass usingPlatform: platform emmanuel: emmanuel
 	)
+	public newPresenters: presentersClass = (
+		(* A new presenters library of the class presentersClass, on this library's platform and core, for the trees of its blocks. *)
+		
+		^presentersClass usingPlatform: platform emmanuel: emmanuel blocks: self
+	)
 	public nextAmpletLabelIn: tr = (
 		(* The label the editor gives an amplet it makes in the tree tr: a
 followed by one more than the greatest n of a label an, so that no label is
@@ -2664,6 +2734,13 @@ path. its label. the first numbered block with its label, or nil}. *)
 		^(refsIn: tr steps: ss) collect: [:r |
 				{r at: 1. r at: 2. ts detect: [:t | (t at: 3) = (r at: 2) ] ifNone: [ nil ]. }
 			]
+	)
+	public showsSame: a <Tree> as: b <Tree> ^<Boolean> = (
+		(* Whether the trees a and b show the same but for what their amplets answer, as two evaluations of a markup expression usually do. False if in doubt: when a value in them cannot be compared. *)
+		
+		a state stylesheet == b state stylesheet ifFalse: [ ^false ].
+		^[ (emmanuel termStringOf: a) = (emmanuel termStringOf: b) ] on: Error
+			do: [:e | false ]
 	)
 	public styleClose: x = (
 		(* The statement that closes the style x (Section 7.9). *)

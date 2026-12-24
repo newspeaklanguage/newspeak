@@ -253,6 +253,11 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 				].
 			^result
 		)
+		public sourceMapping ^<Map[Integer, Interval]> = (
+			(* The places in the source of the method's instructions, by bci; empty when they are not known. *)
+			
+			^[ computeDebugInfo bciSourceMapping ] on: Error do: [:e | Map new ]
+		)
 		public sourceRange ^<Interval> = (
 			(* The bci of an activation points to the bytecode that will be executed next. For the top activation, we want the source range to be this next action. For other activations, we want the source interval to be the pending message send. *)
 			
@@ -263,7 +268,7 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 					effectiveBCI:: Simulator bciBefore: effectiveBCI in: reflectee method
 				].
 			range:: computeDebugInfo bciSourceMapping at: effectiveBCI ifAbsent: [ ^nil ].
-			range start = 0 ifTrue: [ ^nil ].
+			range start <= 0 ifTrue: [ ^nil ].
 			^range
 		)
 		public stepInto ^<ThreadMirror> = (
@@ -314,6 +319,9 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			private layoutMaps <List[{Class. Class. Array[Integer]}]>
 			private existingClasses <IdentityMap[HierarchyDepth, Set[Class]]>
 			private newExistingMixins <Map[IntermediateClassDeclaration, InstanceMixin]>
+			
+			(* For a new mixin with renamed nested classes: the names of the slots that cache those classes, and what the slots were called before. *)
+			private renamedSlots <IdentityMap[InstanceMixin, Map[Symbol, Symbol]]>
 			private subclassIndex <IdentityMap[Class, List[Class]]>
 			private applicationIndex <IdentityMap[InstanceMixin, List[Class]]>
 		|
@@ -330,6 +338,7 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			layoutMaps: nil.
 			existingClasses: nil.
 			newExistingMixins: nil.
+			renamedSlots: nil.
 			subclassIndex: nil.
 			applicationIndex: nil
 		)
@@ -342,6 +351,19 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 					depth: depth + 1
 				].
 			^depth
+		)
+		private formerInstVarNamesOf: cls <Class> ^<Array[Symbol]> = (
+			(* As allInstVarNamesOf:, but each slot renamed in this install has the name it had before. *)
+			
+			| mixin former |
+			nil = cls ifTrue: [ ^{} ].
+			mixin:: mixinOf: cls.
+			former:: renamedSlots at: mixin ifAbsent: [ nil ].
+			^(formerInstVarNamesOf: (superclassOf: cls)) , (mixin _slots collect: [:slotDesc |
+					| name <Symbol> = slotDesc at: 1. |
+					nil = former ifTrue: [ name ]
+						ifFalse: [ former at: name ifAbsent: [ name ] ]
+				])
 		)
 		in: collection lastIndexOf: element = (
 			collection size to: 1
@@ -457,6 +479,15 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			cmethods addAll: accessors.
 			^cmethods asArray
 		)
+		private noteRenameOf: nestedDecl <IntermediateClassDeclaration> in: mixin <InstanceMixin> = (
+			(* If nestedDecl renames an existing class, the instances of the enclosing class, whose new mixin is mixin, keep the class they have cached. *)
+			
+			| existingMixin = nestedDecl existingMixin. |
+			nil = existingMixin ifTrue: [ ^self ].
+			existingMixin _name = nestedDecl simpleName ifTrue: [ ^self ].
+			(renamedSlots at: mixin ifAbsentPut: [ Map new ]) at: (nestedDecl simpleName , '`slot') asSymbol
+				put: (existingMixin _name , '`slot') asSymbol
+		)
 		private noteUpdateOf: existingMixin <InstanceMixin | nil> to: newMixin <InstanceMixin> = (
 			nil = existingMixin ifTrue: [ ^self ].
 			updateMixinsAndClasses at: existingMixin put: newMixin.
@@ -497,6 +528,7 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 					nestedMixin:: processClassDeclaration: nestedClassDecl.
 					nestedMixin _enclosingMixin: mixin.
 					nestedMixin _classMixin _enclosingMixin: mixin.
+					noteRenameOf: nestedClassDecl in: mixin.
 					nestedMixin
 				].
 			mixin _nestedMixins: nested asArray.
@@ -541,7 +573,7 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			
 			(* Heuristic: choose the latter slot if a slot name is duplicated to favor overriding slots. *)
 			oldSlotNames:: allInstVarNamesOf: oldClass.
-			remapIndices:: (allInstVarNamesOf: newClass) collect: [:newSlotName |
+			remapIndices:: (formerInstVarNamesOf: newClass) collect: [:newSlotName |
 					in: oldSlotNames lastIndexOf: newSlotName
 				].
 			newSlotCount:: remapIndices size.
@@ -561,6 +593,7 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 			updateInstances:: IdentityMap new.
 			layoutMaps:: List new.
 			existingClasses:: IdentityMap new.
+			renamedSlots:: IdentityMap new.
 			newExistingMixins:: IdentityMap new
 			(* Regular Map okay here. *)
 			
@@ -867,7 +900,7 @@ Licensed under the Apache License, Version 2.0 (the ''License''); you may not us
 							nested simpleName = newName
 						]
 						ifNone: [ nil ].
-					(nil = existing or: [ existing = intermediate builder ]) ifFalse: [
+					(nil = existing or: [ existing == intermediate ]) ifFalse: [
 							^Error signal: 'A sibling already exists with the name ' , newName
 						]
 				].
@@ -2839,6 +2872,15 @@ c. If the slot is mutable, there will be a third method, which is an ordinary se
 			nil = activation sender ifTrue: [ ^true ].
 			^isSimulationRoot: activation sender method
 		)
+		private isMarkupDescription: bci <Integer> in: mapping <Map[Integer, Interval]> ^<Boolean> = (
+			bci to: 1
+				by: -1
+				do: [:i |
+					| range = mapping at: i ifAbsent: [ nil ]. |
+					nil = range ifFalse: [ ^range start = -1 ]
+				].
+			^false
+		)
 		private jumpTo: activation = (
 			(* psoup's primitive 95; Eurasia's natives come from its natives table. *)
 			
@@ -2964,13 +3006,13 @@ c. If the slot is mutable, there will be a third method, which is an ordinary se
 		)
 		public stepInto = (
 			nil = suspendedActivation ifTrue: [ ^Error signal: 'Nothing to resume' ].
-			stepUntil: [:top | true ]
+			stepToSource: [:top | true ]
 		)
 		public stepInto: activation = (
 			(hasSender: activation) ifFalse: [
 					^Error signal: 'Activation is not in thread'
 				].
-			stepUntil: [:top | true ]
+			stepToSource: [:top | true ]
 		)
 		public stepOut: activation = (
 			| goal = activation sender. |
@@ -2978,20 +3020,34 @@ c. If the slot is mutable, there will be a third method, which is an ordinary se
 					^Error signal: 'Activation is not in thread'
 				].
 			(isBottom: activation) ifTrue: [ ^resume ].
-			stepUntil: [:top | has: top reachedOrSkipped: goal ]
+			stepToSource: [:top | has: top reachedOrSkipped: goal ]
 		)
 		public stepOver: activation = (
 			(hasSender: activation) ifFalse: [
 					^Error signal: 'Activation is not in thread'
 				].
-			stepUntil: [:top | has: top reachedOrSkipped: activation ]
+			stepToSource: [:top | has: top reachedOrSkipped: activation ]
 		)
 		public stepThrough: activation = (
 			| goal = activation home. |
 			(hasSender: activation) ifFalse: [
 					^Error signal: 'Activation is not in thread'
 				].
-			stepUntil: [:top | has: top reachedOrSkippedHome: goal ]
+			stepToSource: [:top | has: top reachedOrSkippedHome: goal ]
+		)
+		private stepToSource: predicate <[:Activation | Boolean]> = (
+			(* Step until the predicate holds, but not in the code that makes the description a markup expression is interpreted from, which the compiler generates (Rewriter>>markupDescription:) and gives the position -1. An instruction with no position belongs with the last one before it that has one. *)
+			
+			| method mapping |
+			stepUntil: [:top |
+					(predicate value: top) and: [
+							method == top method ifFalse: [
+									method:: top method.
+									mapping:: (ActivationMirror reflecting: top thread: self) sourceMapping
+								].
+							(isMarkupDescription: top bci in: mapping) not
+						]
+				]
 		)
 		private stepUntil: predicate <[:Activation | Boolean]> = (
 			| root simulator = Simulator new. |
@@ -3204,7 +3260,7 @@ c. If the slot is mutable, there will be a third method, which is an ordinary se
 		i factoryName: mixin _primaryFactorySelector.
 		i comment: nil.
 		i category: 42.
-		i enclosingClass: ec.
+		nil = ec ifFalse: [ i enclosingClass: ec instanceSide ].
 		i existingMixin: mixin.
 		buildIntermediate: i instanceSide from: mixin within: i.
 		buildIntermediate: i classSide from: mixin _classMixin within: i.
@@ -3308,12 +3364,13 @@ c. If the slot is mutable, there will be a third method, which is an ordinary se
 		halt
 	)
 	public genesisImageOf: entry replacing: pairs <Array> keepingSources: keep <Boolean> ^<ByteArray> = (
-		(* A genesis image of the application whose entry is entry, made from what is running, with no parsing or compilation (EURASIA_BUILD_AND_DEPLOY_DESIGN_2026-11-21.md, section 4.2): the kernel's classes and whatever entry reaches (its modules' classes), over a copy of this kernel module that refers to entry and has no message loop; every reference to the kernel module (the kernel's classes are nested in it) is written as one to the copy, and every reference to the first object of a pair in pairs (a flat Array: old, new, ...) as one to the second, in the image only (a fresh BuildInfo for the running one, say). Genesis then builds the platform afresh, so no running state goes with it. Sources are kept when keep is true; a platform's runtime class says which (keepsSources). *)
+		(* A genesis image of the application whose entry is entry, made from what is running, with no parsing or compilation (EURASIA_BUILD_AND_DEPLOY_DESIGN_2026-11-21.md, section 4.2): the kernel's classes and whatever entry reaches (its modules' classes), over a copy of this kernel module that refers to entry and has no Emmanuel (entry installs its own, if its code has markup) and no message loop; every reference to the kernel module (the kernel's classes are nested in it) is written as one to the copy, and every reference to the first object of a pair in pairs (a flat Array: old, new, ...) as one to the second, in the image only (a fresh BuildInfo for the running one, say). Genesis then builds the platform afresh, so no running state goes with it. Sources are kept when keep is true; a platform's runtime class says which (keepsSources). *)
 		
 		| kernel |
 		kernel:: clone: internalKernel.
 		(ObjectMirror reflecting: kernel) setSlot: #application to: entry;
 			setSlot: #messageLoop to: nil;
+			setSlot: #markupRootMaker to: nil;
 			setSlot: #reportingUnhandled to: nil.
 		^genesisImageFrom: kernel
 			replacing: {internalKernel. kernel. } , pairs

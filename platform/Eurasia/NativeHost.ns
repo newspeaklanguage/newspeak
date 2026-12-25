@@ -957,6 +957,61 @@ class NativeHost usingPlatform: p = (
 			].
 		^result
 	)
+	public genesisOf: bytes <ByteArray> ^<Promise[ByteArray]> = (
+		(* A promise of the bytes of the base image that the genesis image bytes makes when it runs, as every host answers it: here another process of this VM runs it (its image is, byte for byte, the one Eurasia makes), in a directory of its own, removed when it has ended (looked for every 50 ms). *)
+		
+		| manager = (global at: 'NSFileManager') defaultManager. dir genesis base task args env err resolver = Resolver new. |
+		dir:: manager temporaryDirectory path , '/newspeak-genesis-' , (global at: 'NSProcessInfo') processInfo globallyUniqueString.
+		genesis:: dir , '/genesis.eus'.
+		base:: dir , '/base.eus'.
+		(manager createDirectoryAtPath: dir
+			withIntermediateDirectories: true
+			attributes: nil
+			error: nil) ifFalse: [
+				^Promise broken: 'Could not make the directory ' , dir
+			].
+		[
+			js writeBytes: bytes toFile: genesis.
+			task:: (global at: 'NSTask') new.
+			task setLaunchPath: (global at: 'NSBundle') mainBundle executablePath.
+			args:: (global at: 'NSMutableArray') array.
+			args addObject: genesis.
+			args addObject: base.
+			task setArguments: args.
+			
+			(* What scripts/native-ide.sh and the application's bundle tell this process is not for that one. *)
+			env:: (global at: 'NSMutableDictionary') dictionaryWithDictionary: (global at: 'NSProcessInfo') processInfo environment.
+			env removeObjectForKey: 'EASTASIA_DIRECTORY'.
+			env removeObjectForKey: 'EASTASIA_PID_FILE'.
+			task setEnvironment: env.
+			err:: (global at: 'NSPipe') pipe.
+			task setStandardError: err.
+			task launch
+		] on: Error
+			do: [:e |
+				manager removeItemAtPath: dir error: nil.
+				^Promise broken: 'Could not start the VM to make an image: ' , e printString
+			].
+		thePlatform actors Timer every: 50
+			do: [:timer |
+				task isRunning ifFalse: [
+						timer cancel.
+						[
+							(task terminationStatus = 0 and: [ manager fileExistsAtPath: base ]) ifTrue: [
+									resolver fulfill: (js readBytesOfFile: base)
+								]
+								ifFalse: [
+									| said = err fileHandleForReading readDataToEndOfFile asByteArray. |
+									resolver break: 'The image was not made (status ' , task terminationStatus printString , '): ' , (said copyStringFrom: 1
+											to: said size)
+								]
+						] on: Error
+							do: [:e | resolver break: 'The image was not made: ' , e printString ].
+						manager removeItemAtPath: dir error: nil
+					]
+			].
+		^resolver promise
+	)
 	public gitAvailable ^<Boolean> = (
 		^false
 	)
@@ -965,26 +1020,53 @@ class NativeHost usingPlatform: p = (
 		
 		^GitRepository at: dir
 	)
-	public ideFileBytes: name <String> ^<Promise[ByteArray]> = (
-		(* A promise of the bytes of a file the IDE's page is served with on the web (deploy-boot.js, which Documents' Deploy for Web bundles), as every host answers it. There is no page natively: the web's copy is the newspeak checkout's (eurasia's scripts copy it from there), so it is read from the checkout, which the environment variable NEWSPEAK_IMAGES names (scripts/native-ide.sh sets it), else from the current directory. Only a plain file name is taken. *)
+	public hasIdeFile: name <String> ^<Boolean> = (
+		(* Whether there is a file name to have with ideFileBytes:, answered at once, as every host answers it. *)
 		
-		| manager = (global at: 'NSFileManager') defaultManager. dirs = List new. named |
-		((name includesSubstring: '/') or: [ name startsWith: '.' ]) ifTrue: [
-				^Promise broken: 'Not a file name: ' , name
-			].
-		named:: (global at: 'NSProcessInfo') processInfo environment objectForKey: 'NEWSPEAK_IMAGES'.
-		named isNil ifFalse: [ dirs add: named ].
-		dirs add: manager currentDirectoryPath.
-		dirs do: [:d |
-				| path = d , '/' , name. |
-				(manager fileExistsAtPath: path) ifTrue: [
-						^[ Promise fulfilled: (js readBytesOfFile: path) ] on: Error
-							do: [:e |
-								Promise broken: 'Could not read ' , path , ': ' , e printString
+		^(idePathOf: name) isNil not
+	)
+	ideDirectories ^<List[String]> = (
+		(* Where the files the IDE's page is served with on the web are natively: in the newspeak checkout, which the environment variable NEWSPEAK_IMAGES names (scripts/native-ide.sh sets it), else in the current directory; and in the eurasia checkout beside it (the pages and the VM's JavaScript, the libraries, and the VM, as its build leaves it). *)
+		
+		| dirs = List new. named = (global at: 'NSProcessInfo') processInfo environment objectForKey: 'NEWSPEAK_IMAGES'. |
+		{named. fileManagerCurrentDirectory. } do: [:d |
+				d isNil ifFalse: [
+						dirs add: d.
+						{'web'. 'web/libs'. 'target/wasm32-unknown-unknown/release'. } do: [:sub |
+								dirs add: d , '/../eurasia/' , sub
 							]
 					]
 			].
-		^Promise broken: 'No ' , name , ' in the newspeak checkout (NEWSPEAK_IMAGES) or the current directory'
+		^dirs
+	)
+	public ideFileBytes: name <String> ^<Promise[ByteArray]> = (
+		(* A promise of the bytes of a file the IDE's page is served with on the web (deploy-boot.js, which Documents' Deploy for Web bundles; what DeploymentManager bundles with an application), as every host answers it. There is no page natively: the web's copies come from the checkouts (eurasia's scripts copy them from there), so it is read from those (ideDirectories). *)
+		
+		| path = idePathOf: name. |
+		path isNil ifTrue: [
+				^Promise broken: 'No ' , name , ' in the newspeak checkout (NEWSPEAK_IMAGES), the current directory, or the eurasia checkout beside either'
+			].
+		^[ Promise fulfilled: (js readBytesOfFile: path) ] on: Error
+			do: [:e | Promise broken: 'Could not read ' , path , ': ' , e printString ]
+	)
+	public ideFileText: name <String> ^<Promise[String]> = (
+		(* As ideFileBytes:, the text of a UTF-8 file. *)
+		
+		^Promise when: (ideFileBytes: name)
+			fulfilled: [:b | b copyStringFrom: 1 to: b size ]
+			broken: [:why | Promise broken: why ]
+	)
+	idePathOf: name <String> ^<String | Nil> = (
+		(* The path of the file name (a path within the page's directory), in the first of ideDirectories that has it; nil if none has. *)
+		
+		((name startsWith: '/') or: [ name includesSubstring: '..' ]) ifTrue: [ ^nil ].
+		ideDirectories do: [:d |
+				| path = d , '/' , name. |
+				((global at: 'NSFileManager') defaultManager fileExistsAtPath: path) ifTrue: [
+						^path
+					]
+			].
+		^nil
 	)
 	public imagePathFor: name <String> ^<String> = (
 		(* Where a saved image named name goes: a file name.eus in the current working directory (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md, section 5.1: snapshots go where the user chooses; until there is a way to choose, the directory the IDE was started in), numbered (name 2.eus, ...) so as not to replace an earlier one. The Eastasia VM writes the image there (saveImage:); eastasia --app starts from it. *)

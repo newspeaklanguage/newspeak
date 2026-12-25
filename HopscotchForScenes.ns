@@ -36,19 +36,33 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 	lazy private afterRestoreAction ::= (* Run after restoreWindows (NativeRuntime: its test hooks, again, in the new process). Lazy, so that it can be added to a live module. *) nil.
 	lazy public aiAccess = (* The platform's, as HopscotchForHTML5 re-exports it; lazy, made at first use. *) platformHolder aiAccess.
 	lazy public aiColors = AIColors new.
+	lazy private colorAction <[:Alien | Object]> ::= (* What the colour panel's colours are given to (whenColorChosen:). *) nil.
+	lazy private colorPicker <ColorPickerFragment> ::= (* The picker that last opened the colour panel. *) nil.
+	lazy private controlAction <[:Alien | Object]> ::= (* What an AppKit control in a popover does (whenControlUsed:). *) nil.
+	lazy private controlTarget ::= makeControlTarget.
 	lazy public ducts ::= nil.
 	lazy private FragmentWithFactories = FragmentFactory mixinApply: Fragment.
+	lazy private hostUsers <List[AudioPlayerFragment | VideoPlayerFragment]> = (* The players that hold host objects, told when the image is in another process (hostReplaced). *) List new.
+	lazy private hostViewPlacer = (* Keeps the AppKit views in the windows' scenes (HostView) where they belong, before every display. *) [
+		hostViews asArray do: [:each | each place ]
+	].
+	lazy private hostViews <List[HostView]> ::= List new.
 	lazy public imageDirectories ::= (* Where the files of HopscotchForHTML5's images (ImageResource) are looked for, in order: the directory the environment variable NEWSPEAK_IMAGES names, if it is set (scripts/native-ide.sh sets it to the newspeak checkout, which holds them), then the current directory. An application may set its own. *) defaultImageDirectories.
 	lazy public images = Images new.
 	lazy public menusOpened ::= (* For tests: a List that openMenu:forShell:inVisual: adds where each menu would open to, and reports, instead of popping it up (which a test window cannot track); nil to pop menus up (--recordMenus). *) nil.
-	lazy private menuTarget = makeMenuTarget.
+	lazy private menuTarget ::= makeMenuTarget.
 	lazy public pasteboard ::= host isNil ifTrue: [ nil ]
 		ifFalse: [ (global at: 'NSPasteboard') generalPasteboard ].
+	lazy private popover ::= (* The popover last shown (showPopover:width:height:under:), kept while AppKit shows it. *) nil.
 	lazy public printDestination ::= (* For tests: a PDF file that print:titled:width:pageFor: saves to, with no print panel; nil to show the panel (--printTo=). *) nil.
 	lazy private printing ::= (* The PDF document last printed (print:titled:width:pageFor:), kept until the next print: the print panel prints it after the panel is closed. *) nil.
 	lazy private speechRecognizer = SpeechRecognizer new.
 	lazy private synchronizedInboxHandlers <Map[String, [:String | Object]]> = Map new.
 	lazy private synchronizedInboxSeen <Map[String, Map[String, Boolean]]> = (* topic -> the ids already delivered; see synchronizedInbox:post:payload: *) Map new.
+	lazy private textMeasurer = (* Measures text, with no view (metricsOf:font:). *) host isNil ifTrue: [
+			tree RecordingCanvas new
+		]
+		ifFalse: [ host CGCanvas context: nil ].
 	lazy private treePresenters <{EmmanuelBlocks. EmmanuelScenePresenters} | Nil> ::= (* The library of blocks whose tree was last shown, and its presenters (emmanuelPresentersFor:). *) nil.
 	lazy public urlsOpened ::= (* For tests: a List that openURL: adds each URL to, and reports, instead of opening it; nil to open URLs (--recordURLs). *) nil.
 	lazy public voiceController = (* Voice control, the same on every host (VoiceController). An application may add commands to it (addCommand:action:). *) VoiceController recognizer: speechRecognizer
@@ -92,6 +106,240 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 			^'#b8d4ec'
 		)
 	) : ()
+	class AsyncContentComposer initially: ic <Fragment> producer: pr <[:Object | Object]> = HolderComposer withContent: ic (
+		(* As HopscotchForHTML5's: shows ic, and, when first shown, runs producer with a block, fill, to be given, now or some turns later, a block that answers the fragment to show in ic's place. *)
+		
+		|
+			producer <[:Object | Object]> = pr.
+			public started <Boolean> ::= false.
+			public successor <AsyncContentComposer> (* The fragment that took this one's box (updateVisualsFromSameKind:): what this one's producer brings goes to it. *)
+		|
+	) (
+		createVisual = (
+			| box = super createVisual. |
+			started ifFalse: [
+					started:: true.
+					produce
+				].
+			^box
+		)
+		public fillWith: contentBlock <[Fragment]> = (
+			successor isNil ifFalse: [ ^successor fillWith: contentBlock ].
+			content: contentBlock value.
+			hasVisual ifTrue: [ content noticeExposure ]
+		)
+		public isKindOfAsyncContentComposer ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfAsyncContentComposer
+		)
+		produce = (
+			producer value: [:contentBlock | fillWith: contentBlock ]
+		)
+		updateVisualsFromSameKind: oldFragment <AsyncContentComposer> = (
+			(* The content the old one has, or is still to be brought. *)
+			
+			started:: oldFragment started.
+			oldFragment successor: self.
+			content: oldFragment content.
+			^oldFragment visual
+		)
+	) : ()
+	public class AudioPlayerFragment uri: u <String | ByteArray> = LeafFragment new (
+		(* A sound to play (HopscotchForHTML5's, an audio element with its controls): a button that plays and pauses it, how far it is, which can be moved, and the times. u is its URL, or a name within the folders the host's fetcher reads, or the sound's bytes (a document's media). Played by AVAudioPlayer. The sound is fetched when the fragment is first shown; what cannot be played says so. *)
+		
+		|
+			public uri <String | ByteArray> = u.
+			public title <String> ::= ''.
+			player
+			timer
+			button <Box>
+			time <Box>
+			position <Holder>
+			slider <SliderFragment>
+			problem <String>
+			successor <AudioPlayerFragment> (* The fragment that took this one's box (handOverTo:). *)
+		|
+	) (
+		public childrenDo: aBlock = (
+			slider isNil ifFalse: [ aBlock value: slider ]
+		)
+		createVisual = (
+			| box |
+			position:: ducts Holder with: 0.0 asFloat.
+			slider:: SliderFragment value: position min: 0 max: 1.
+			box:: layout Box new.
+			box direction: 'row'.
+			box alignItems: 'center'.
+			box padLeft: 8;
+				padRight: 10.
+			box fixedHeight: 34.
+			box radius: 17.
+			box fill: (tree Color gray: 0.94 asFloat).
+			button:: layout Box new.
+			button fixedWidth: 24.
+			button name: 'Play'.
+			button fill: (tree Color r: 0 g: 0 b: 0 a: 0).
+			time:: layout Box new.
+			time minWidth: 80.
+			box add: button.
+			box add: slider visual.
+			slider visual grow: 1.
+			box add: (layout Box new fixedWidth: 8;
+					yourself).
+			box add: time.
+			title isEmpty ifFalse: [ toolTip: title ].
+			takeInput.
+			show.
+			load.
+			^box
+		)
+		public fail: why = (
+			successor isNil ifFalse: [ ^successor fail: why ].
+			problem:: 'Cannot play'.
+			toolTip: why printString.
+			show
+		)
+		public handOverTo: other <AudioPlayerFragment> = (
+			(* other shows the same sound in this one's box, and plays it from here on; what this one was still loading goes to it. *)
+			
+			| playing = isPlaying. |
+			timer isNil ifFalse: [
+					timer cancel.
+					timer:: nil
+				].
+			other takePlayer: player
+				button: button
+				time: time
+				position: position
+				slider: slider
+				problem: problem
+				playing: playing.
+			hostUsers remove: self ifAbsent: [].
+			player:: nil.
+			slider:: nil.
+			successor:: other
+		)
+		public hostReplaced = (
+			(* The image was restored into a new process: the sound is read again, from its beginning. *)
+			
+			timer:: nil.
+			player:: nil.
+			show.
+			load
+		)
+		public isKindOfAudioPlayerFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfAudioPlayerFragment
+		)
+		public isPlaying ^<Boolean> = (
+			^player isNil not and: [ player isPlaying ]
+		)
+		load = (
+			host isNil ifTrue: [ ^self ].
+			uri isKindOfByteArray ifTrue: [ ^prepare: uri ].
+			platformHolder actors Promise when: (bytesAt: uri)
+				fulfilled: [:bytes | prepare: bytes ]
+				broken: [:why | fail: why ]
+		)
+		moved = (
+			player isNil ifFalse: [
+					player setCurrentTime: position value * player duration.
+					show
+				]
+		)
+		public noticeDisposal = (
+			stop.
+			hostUsers remove: self ifAbsent: [].
+			super noticeDisposal
+		)
+		public prepare: bytes <ByteArray> = (
+			successor isNil ifFalse: [ ^successor prepare: bytes ].
+			loadFramework: 'AVFoundation'.
+			player:: (global at: 'AVAudioPlayer') alloc initWithData: bytes error: nil.
+			player isNil ifTrue: [ ^fail: 'macOS cannot read this sound' ].
+			(hostUsers includes: self) ifFalse: [ hostUsers add: self ].
+			show
+		)
+		show = (
+			| now total |
+			button text: (isPlaying ifTrue: [ '❚❚' ] ifFalse: [ '▶' ])
+				font: defaultFont
+				color: (player isNil ifTrue: [ tree Color gray: 0.6 asFloat ]
+					ifFalse: [ tree Color black ]).
+			now:: player isNil ifTrue: [ 0 ] ifFalse: [ player currentTime ].
+			total:: player isNil ifTrue: [ 0 ] ifFalse: [ player duration ].
+			time text: (problem isNil ifTrue: [ (timeOf: now) , ' / ' , (timeOf: total) ]
+					ifFalse: [ problem ])
+				font: defaultFont
+				color: tree Color black.
+			total > 0 ifTrue: [ position value: now / total ]
+		)
+		startTicking = (
+			timer isNil ifTrue: [
+					timer:: platformHolder actors Timer every: 250 do: [:t | tick ]
+				]
+		)
+		public stop = (
+			player isNil ifFalse: [ player pause ].
+			timer isNil ifFalse: [
+					timer cancel.
+					timer:: nil
+				]
+		)
+		takeInput = (
+			(* The controls are this fragment's. *)
+			
+			button node on: 'mouseDown' do: [:event | toggle ].
+			slider parent: self.
+			slider onInput: [ moved ]
+		)
+		public takePlayer: p button: b <Box> time: t <Box> position: h <Holder> slider: s <SliderFragment> problem: why <String | Nil> playing: playing <Boolean> = (
+			(* What another fragment that showed this sound hands over (handOverTo:). *)
+			
+			player:: p.
+			button:: b.
+			time:: t.
+			position:: h.
+			slider:: s.
+			problem:: why.
+			takeInput.
+			p isNil ifFalse: [ hostUsers add: self ].
+			playing ifTrue: [ startTicking ]
+		)
+		tick = (
+			(isPlaying and: [ isInAWindow: visual node ]) ifFalse: [ stop ].
+			show
+		)
+		timeOf: seconds <Number> ^<String> = (
+			| s = seconds floor asInteger. rest |
+			rest:: (s \\ 60) printString.
+			^(s // 60) printString , ':' , (rest size < 2 ifTrue: [ '0' , rest ]
+				ifFalse: [ rest ])
+		)
+		public toggle = (
+			player isNil ifTrue: [ ^self ].
+			player isPlaying ifTrue: [ stop ]
+				ifFalse: [
+					player play.
+					startTicking
+				].
+			show
+		)
+		updateVisualsFromSameKind: oldFragment <AudioPlayerFragment> = (
+			(* The same sound goes on, in the old box, played by this one from here on. *)
+			
+			uri = oldFragment uri ifTrue: [
+					oldFragment handOverTo: self.
+					^oldFragment visual
+				].
+			oldFragment noticeDisposal.
+			^replaceVisual: oldFragment visual with: visual
+		)
+	) : ()
 	class BlankFragment new = LeafFragment new (
 		(* Nothing to show: room, of its size along its sequence's axis, or what its expansibility gives it. *)
 		
@@ -110,7 +358,7 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 		)
 	) : ()
 	class ButtonFragment label: l <String> action: a <[]> = LeafFragment new (
-		(* A button: its label in a rounded, bordered box, which darkens while pressed; a click runs its action. *)
+		(* A button: its label in the middle of a rounded, bordered box, which darkens while pressed; a click runs its action. *)
 		
 		|
 			public label <String> = l.
@@ -130,6 +378,7 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 			box fill: idleFill.
 			box border: (tree Color gray: 0.6 asFloat).
 			box radius: 5.
+			box centersText: true.
 			box text: label font: defaultFont color: textColor.
 			install: box.
 			^box
@@ -174,15 +423,167 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 			^box
 		)
 	) : ()
-	class CheckboxFragment text: t <String> value: v <Boolean> action: a <[:Boolean | Object]> = LeafFragment new (
-		(* A box that is checked or not, and its text; a click anywhere on either flips it and runs the action with the new value. *)
+	public class CanvasContext on: s = (
+		(* What a canvas is drawn with (CanvasFragment context): the graphics library's Context, over the surface s's canvas (SceneTree's canvas protocol). A path is begun, traced, then filled or stroked, in the canvas's coordinates (y down), and what is drawn stays. *)
+		
+		|
+			surface = s.
+			elements <List> ::= List new.
+			fillColor <Color> ::= tree Color black.
+			strokeColor <Color> ::= tree Color black.
+		|
+	) (
+		public arcAt: center radius: radius <Number> from: startAngle <Number> to: stopAngle <Number> = (
+			(* An arc of the circle, from an angle to another, in radians clockwise from its right, joined by a line to what was traced before it: cubic curves of at most a quarter circle. *)
+			
+			| tau = 6.283185307179586. sweep n step k a |
+			sweep:: stopAngle - startAngle.
+			sweep >= tau ifTrue: [ sweep:: tau ]
+				ifFalse: [ [ sweep < 0 ] whileTrue: [ sweep:: sweep + tau ] ].
+			n:: (sweep / (tau / 4)) ceiling asInteger max: 1.
+			step:: (sweep / n) asFloat.
+			k:: (step / 4) tan * 4 / 3 * radius.
+			a:: startAngle asFloat.
+			elements add: {elements isEmpty ifTrue: [ 'move' ] ifFalse: [ 'line' ]. center x + (a cos * radius). center y + (a sin * radius). }.
+			n timesRepeat: [
+					| b = a + step. |
+					elements add: {'curve'. center x + (a cos * radius) - (a sin * k). center y + (a sin * radius) + (a cos * k). center x + (b cos * radius) + (b sin * k). center y + (b sin * radius) - (b cos * k). center x + (b cos * radius). center y + (b sin * radius). }.
+					a:: b
+				]
+		)
+		public beginPath = (
+			elements:: List new
+		)
+		public fill = (
+			surface canvas fillPath: path color: fillColor.
+			surface changed
+		)
+		public fillStyle: c <Color> = (
+			fillColor:: sceneColorOf: c
+		)
+		public fillText: string <String> at: p = (
+			(* string in a canvas's own font, 10-pixel sans-serif, its baseline beginning at p. *)
+			
+			surface canvas drawText: string
+				font: (tree Font family: 'Helvetica' size: 10)
+				color: fillColor
+				at: (tree Point x: p x y: p y).
+			surface changed
+		)
+		public lineTo: p = (
+			elements add: {elements isEmpty ifTrue: [ 'move' ] ifFalse: [ 'line' ]. p x. p y. }
+		)
+		public moveTo: p = (
+			elements add: {'move'. p x. p y. }
+		)
+		path ^<Path> = (
+			^tree Path kind: 'path' rect: nil elements: elements
+		)
+		public rectangle: r = (
+			| x = r origin x. y = r origin y. right = r corner x. bottom = r corner y. |
+			elements add: {'move'. x. y. }.
+			elements add: {'line'. right. y. }.
+			elements add: {'line'. right. bottom. }.
+			elements add: {'line'. x. bottom. }.
+			elements add: {'close'. }
+		)
+		public stroke = (
+			surface canvas strokePath: path color: strokeColor width: 1.
+			surface changed
+		)
+		public strokeStyle: c <Color> = (
+			strokeColor:: sceneColorOf: c
+		)
+	) : ()
+	class CanvasFragment withExtent: e <Point> = LeafFragment new (
+		(* A picture drawn by the program (HopscotchForHTML5's, a canvas element), of the extent e in points: what is drawn on its context stays until it is drawn over. A press in it, and the pointer's moves over it, are given in its coordinates; a key pressed while it has the focus, which a press gives it, is given as its (capital) letter. *)
+		
+		|
+			extent <Point> = e.
+			surface = host isNil ifTrue: [ RecordingSurface new ]
+				ifFalse: [ host CanvasSurface width: e x height: e y ].
+			keyAction <[:String | Object]>
+		|
+		surface onChange: [
+				hasVisual ifTrue: [
+						visual underlay children do: [:picture | picture damageWhereItDraws ]
+					]
+			].
+	) (
+		public context ^<CanvasContext> = (
+			^CanvasContext on: surface
+		)
+		createVisual = (
+			| box |
+			box:: layout Box new.
+			box fixedWidth: extent x.
+			box fixedHeight: extent y.
+			box fill: (tree Color r: 0 g: 0 b: 0 a: 0).
+			box underlay add: (tree Picture bitmap: surface bitmap
+					rect: (tree Rect x: 0 y: 0 width: extent x height: extent y)).
+			keyAction isNil ifFalse: [ takeKeysIn: box ].
+			^box
+		)
+		public isKindOfCanvasFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfCanvasFragment
+		)
+		public keyDownAction: onKeyPressed <[:String | Object]> = (
+			keyAction:: onKeyPressed.
+			hasVisual ifTrue: [ takeKeysIn: visual ]
+		)
+		public mouseDownAction: onMouseDown <[:Point | Object]> = (
+			onMouseDown: [:event | onMouseDown value: event local ]
+		)
+		public mouseMovedAction: onMouseMoved <[:Point | Object]> = (
+			onMouseMove: [:event | onMouseMoved value: event local ]
+		)
+		public noticeDisposal = (
+			surface release.
+			super noticeDisposal
+		)
+		takeKeysIn: box = (
+			addTo: box node
+				on: 'mouseDown'
+				do: [:event | event dispatcher focus: box node ].
+			box node on: 'keyDown'
+				do: [:event | keyAction value: event characters asUppercase ]
+		)
+		updateVisualsFromSameKind: oldFragment <CanvasFragment> = (
+			(* This canvas in the old one's place: what draws it now has this one's context. *)
+			
+			| old = oldFragment visual. |
+			oldFragment noticeDisposal.
+			^replaceVisual: old with: visual
+		)
+	) : ()
+	class CheckboxFragment text: t <String> value: v <Boolean | Holder> action: a <[:Boolean | Object]> = LeafFragment new (
+		(* A box that is checked or not, and its text; a click anywhere on either flips it and runs the action with the new value. For a holder, it is checked as the holder says, whenever that changes, and a click sets it. *)
 		
 		|
 			public text <String> ::= t.
 			action <[:Boolean | Object]> = a.
-			public checked <Boolean> ::= v.
+			public checked <Boolean>
+			holder <Holder>
+			subscription
 		|
+		v isKindOfHolder ifTrue: [
+				holder:: v.
+				checked:: v value.
+				subscription:: v changed => [:new |
+					checked:: new.
+					hasVisual ifTrue: [ show: visual ]
+				]
+			]
+			ifFalse: [ checked:: v ].
 	) (
+		clicked: box = (
+			show: box.
+			holder isNil ifFalse: [ holder value: checked ].
+			action isNil ifFalse: [ action value: checked ]
+		)
 		createVisual = (
 			| box square gap words |
 			box:: layout Box new.
@@ -208,8 +609,7 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 			whenClicked: box
 				do: [:event |
 					checked:: checked not.
-					show: box.
-					action value: checked
+					clicked: box
 				]
 		)
 		public isKindOfCheckboxFragment ^<Boolean> = (
@@ -601,49 +1001,68 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 			^column
 		)
 	) : ()
-	public class ColorPickerFragment value: v <String> action: a <[:String | Object]> = LeafFragment new (
-		(* A choice of colour (HopscotchForHTML5's, an input of type color): natively not a panel, which would be modal, but a row of swatches in place, its initial colour first, then a few others; a press on one runs the action with its colour, as '#rrggbb'. Choosing commits at once, so commitOnChange changes nothing here. *)
+	public class ColorPickerFragment value: v <String | Holder> action: a <[:String | Object]> = LeafFragment new (
+		(* A choice of colour (HopscotchForHTML5's, an input of type color), as '#rrggbb', or a holder of it: natively a row of swatches in place: the colour chosen, then a few others, then +, which opens the system's colour panel, for any other (it is not modal: it stays beside the windows, and each colour chosen in it is chosen here, until another picker opens it). A press on a swatch runs the action with its colour. With commitOnChange, the panel gives a colour when it is chosen, not on the way to it. *)
 		
 		|
-			public value <String> ::= v.
+			public value <String>
 			action = a.
+			holder <Holder>
+			subscription
+			commits <Boolean> ::= false.
 		|
+		v isKindOfHolder ifTrue: [
+				holder:: v.
+				value:: v value.
+				subscription:: v changed => [:new |
+					value:: new.
+					hasVisual ifTrue: [ showValueIn: visual ]
+				]
+			]
+			ifFalse: [ value:: v ].
 	) (
-		colorOf: hex <String> = (
-			(* The colour of '#rrggbb'. *)
-			
-			^colorOfHex: hex
+		public choose: hex <String> = (
+			value:: hex.
+			hasVisual ifTrue: [ showValueIn: visual ].
+			holder isNil ifFalse: [ holder value: hex ].
+			action isNil ifFalse: [ action value: hex ]
 		)
 		public commitOnChange = (
-			(* As HopscotchForHTML5's: run the action only when a colour is chosen; every press chooses one here. *)
+			(* As HopscotchForHTML5's: run the action only when a colour is chosen, not while it is being picked. *)
 			
-			^self
+			commits:: true
 		)
 		createVisual = (
-			| box |
+			| box more |
 			box:: layout Box new.
 			box direction: 'row'.
 			box alignItems: 'center'.
+			box add: (swatch: value do: [ choose: value ]).
+			box add: (layout Box new fixedWidth: 5;
+					yourself).
 			swatches do: [:hex |
-					| s |
-					s:: layout Box new.
-					s fixedWidth: 14.
-					s fixedHeight: 14.
-					s fill: (colorOf: hex).
-					s border: (tree Color gray: 0.5 asFloat).
-					s radius: 2.
-					s padRight: 0.
-					s node on: 'mouseDown' do: [:event |].
-					s node on: 'mouseUp'
-						do: [:event |
-							value:: hex.
-							action value: hex
-						].
-					box add: s.
+					box add: (swatch: hex do: [ choose: hex ]).
 					box add: (layout Box new fixedWidth: 3;
 							yourself)
 				].
+			more:: swatch: '#ffffff' do: [ openPanel ].
+			more direction: 'row'.
+			more alignItems: 'center'.
+			more justify: 'center'.
+			more add: (layout Box new text: '+'
+					font: (tree Font family: defaultFont family size: 11)
+					color: tree Color black;
+					yourself).
+			more node toolTip: 'Any colour'.
+			more name: '+'.
+			box add: more.
 			^box
+		)
+		hexOf: c ^<String> = (
+			(* '#rrggbb' for an NSColor. *)
+			
+			| s = c colorUsingColorSpace: (global at: 'NSColorSpace') sRGBColorSpace. |
+			^(tree Color r: s redComponent g: s greenComponent b: s blueComponent) asHexString
 		)
 		public isKindOfColorPickerFragment ^<Boolean> = (
 			^true
@@ -651,20 +1070,54 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 		isMyKind: f <Fragment> ^<Boolean> = (
 			^f isKindOfColorPickerFragment
 		)
+		nsColorOf: hex <String> = (
+			| c = colorOfHex: hex. |
+			^(global at: 'NSColor') colorWithSRGBRed: c r asFloat
+				green: c g asFloat
+				blue: c b asFloat
+				alpha: 1.0 asFloat
+		)
+		openPanel = (
+			| panel |
+			host isNil ifTrue: [ ^self ].
+			panel:: (global at: 'NSColorPanel') sharedColorPanel.
+			panel setTarget: nil.
+			panel setShowsAlpha: false.
+			panel setContinuous: commits not.
+			panel setColor: (nsColorOf: value).
+			colorPicker:: self.
+			whenColorChosen: [:sender | colorPicker choose: (hexOf: sender color) ].
+			panel setTarget: controlTarget.
+			panel setAction: 'colorAction:'.
+			panel orderFront: nil
+		)
+		showValueIn: box = (
+			| s = box children at: 1. |
+			s fill: (colorOfHex: value).
+			s restyle
+		)
+		swatch: hex <String> do: action <[]> ^<Box> = (
+			| s |
+			s:: layout Box new.
+			s fixedWidth: 14.
+			s fixedHeight: 14.
+			s fill: (colorOfHex: hex).
+			s border: (tree Color gray: 0.5 asFloat).
+			s radius: 2.
+			s node on: 'mouseDown' do: [:event |].
+			s node on: 'mouseUp' do: [:event | action value ].
+			^s
+		)
 		swatches ^<Array[String]> = (
-			(* The initial colour, then black, grey, red, orange, yellow, green, blue and purple. *)
+			(* Black, grey, red, orange, yellow, green, blue and purple. *)
 			
-			| out = List new. |
-			out add: value.
-			{'#000000'. '#808080'. '#c0392b'. '#e67e22'. '#fff176'. '#27ae60'. '#2980b9'. '#8e44ad'. } do: [:h |
-					h = value ifFalse: [ out add: h ]
-				].
-			^out asArray
+			^{'#000000'. '#808080'. '#c0392b'. '#e67e22'. '#fff176'. '#27ae60'. '#2980b9'. '#8e44ad'. }
 		)
 		updateVisualsFromSameKind: oldFragment <ColorPickerFragment> = (
-			(* This picker's own row of swatches in the old one's place: their presses run this picker's action (the new presenter's), not the old one's. *)
+			(* This picker's own row of swatches in the old one's place: their presses run this picker's action (the new presenter's), not the old one's, and so does the panel, if the old one opened it. *)
 			
 			| old = oldFragment visual. new = visual. |
+			colorPicker == oldFragment ifTrue: [ colorPicker:: self ].
 			(old == new or: [ old parent isNil ]) ifFalse: [
 					old parent replace: old with: new
 				].
@@ -686,6 +1139,158 @@ EmmanuelPresenters and EmmanuelEditor are the module classes that show and edit 
 	) : ()
 	class Composer new = Fragment new (
 	) (
+	) : ()
+	class DateFieldFragment value: v <String | Holder> action: a <[:String | Object]> = LeafFragment new (
+		(* What the date and time pickers share: a field that shows the value, as the user's locale writes it, and, when pressed, a popover with a picker (NSDatePicker) under it, which goes when anything else is pressed. The value is text, as HopscotchForHTML5's inputs give it; or v is a holder of it, which is set, and whose changes are shown. The action is run with each new value. *)
+		
+		|
+			holder <Holder>
+			public value <String>
+			action = a.
+			subscription
+		|
+		v isKindOfHolder ifTrue: [
+				holder:: v.
+				value:: v value.
+				subscription:: v changed => [:new |
+					value:: new.
+					hasVisual ifTrue: [ show: visual ]
+				]
+			]
+			ifFalse: [ value:: v ].
+	) (
+		public choose: new <String> = (
+			(* new was picked. *)
+			
+			value:: new.
+			hasVisual ifTrue: [ show: visual ].
+			holder isNil ifFalse: [ holder value: new ].
+			action isNil ifFalse: [ action value: new ]
+		)
+		createVisual = (
+			| box |
+			box:: fieldBox.
+			show: box.
+			whenClicked: box do: [:event | openPicker ].
+			^box
+		)
+		date = (
+			(* The value as an NSDate, in Greenwich's zone, as the picker and the formatters here are (a date or a time of day has no zone); now when there is none, or it is not one. *)
+			
+			| d |
+			d:: value isNil ifTrue: [ nil ]
+				ifFalse: [ (formatter: valueFormat) dateFromString: value ].
+			^d isNil ifTrue: [ (global at: 'NSDate') date ] ifFalse: [ d ]
+		)
+		formatter: format <String> = (
+			| f |
+			f:: (global at: 'NSDateFormatter') alloc init.
+			f setLocale: ((global at: 'NSLocale') localeWithLocaleIdentifier: 'en_US_POSIX').
+			f setTimeZone: greenwich.
+			f setDateFormat: format.
+			^f
+		)
+		greenwich = (
+			^(global at: 'NSTimeZone') timeZoneForSecondsFromGMT: 0
+		)
+		openPicker = (
+			| pickers view y width |
+			host isNil ifTrue: [ ^self ].
+			pickers:: pickerStyles collect: [:style | pickerOf: style ].
+			view:: (global at: 'NSView') alloc init.
+			y:: 10.
+			width:: 0.
+			pickers do: [:p |
+					| size = p frame at: 'size'. |
+					p setFrameOrigin: ((global at: 'CGPoint') newWithArguments: {10.0 asFloat. y asFloat. }).
+					view addSubview: p.
+					y:: y + (size at: 'height') + 8.
+					width:: width max: (size at: 'width')
+				].
+			whenControlUsed: [:sender |
+					| d = sender dateValue. |
+					pickers do: [:p | p setDateValue: d ].
+					choose: ((formatter: valueFormat) stringFromDate: d)
+				].
+			showPopover: view width: width + 20 height: y + 2 under: visual
+		)
+		pickerElements ^<Integer> = (
+			subclassResponsibility
+		)
+		pickerOf: style <Integer> = (
+			| p |
+			p:: (global at: 'NSDatePicker') alloc init.
+			p setDatePickerStyle: style.
+			p setDatePickerElements: pickerElements.
+			p setTimeZone: greenwich.
+			p setDateValue: date.
+			p setTarget: controlTarget.
+			p setAction: 'controlAction:'.
+			p sizeToFit.
+			0 = style ifTrue: [
+					| size = 
+					(* The largest figures do not quite fit the size it asks for. *)
+					p frame at: 'size'. |
+					p setFrameSize: ((global at: 'CGSize') newWithArguments: {((size at: 'width') + 10) asFloat. size at: 'height'. })
+				].
+			^p
+		)
+		pickerStyles ^<List[Integer]> = (
+			(* The kinds of NSDatePicker shown, from the bottom up: 0, a field and a stepper; 1, a calendar or a clock. *)
+			
+			subclassResponsibility
+		)
+		show: box = (
+			box text: shownValue font: defaultFont color: tree Color black
+		)
+		shownValue ^<String> = (
+			| f |
+			(value isNil or: [ value isEmpty ]) ifTrue: [ ^'—' ].
+			host isNil ifTrue: [ ^value ].
+			f:: (global at: 'NSDateFormatter') alloc init.
+			f setTimeZone: greenwich.
+			styleShown: f.
+			^f stringFromDate: date
+		)
+		styleShown: f = (
+			subclassResponsibility
+		)
+		updateVisualsFromSameKind: oldFragment <DateFieldFragment> = (
+			| box = oldFragment visual. |
+			show: box.
+			whenClicked: box do: [:event | openPicker ].
+			^box
+		)
+		valueFormat ^<String> = (
+			subclassResponsibility
+		)
+	) : ()
+	class DatePickerFragment value: v <String | Holder> action: a <[:String | Object]> = DateFieldFragment value: v
+		action: a (
+		(* A choice of date (HopscotchForHTML5's, an input of type date): '2026-12-24', or a holder of it. The picker is a calendar, with a field to type in. *)
+		
+	) (
+		public isKindOfDatePickerFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfDatePickerFragment
+		)
+		pickerElements ^<Integer> = (
+			(* Year, month and day. *)
+			
+			^224
+		)
+		pickerStyles ^<List[Integer]> = (
+			^{1. 0. }
+		)
+		styleShown: f = (
+			f setDateStyle: 2.
+			f setTimeStyle: 0
+		)
+		valueFormat ^<String> = (
+			^'yyyy-MM-dd'
+		)
 	) : ()
 	public class DroppedFile name: n <String> type: t <String> bytes: b <ByteArray> = (
 		(* A file dropped on a drop target (dropTarget:onFiles:, DropTargetComposer), as the scene's drop event gives it ({name. type. bytes}): its name, its type (a MIME type, by the name's extension), and its contents, read whole. Its protocol is ChosenFile's, so the host reads either (base64OfChosenFile:, textOfChosenFile:); for code written for the browser's File objects, at: #name and at: #type answer its name and type, and text answers a promise of its contents. *)
@@ -1189,13 +1794,24 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			
 			^(outer HopscotchForScenes emmanuelPresentersFor: tree state library) viewOf: tree
 		)
+		asyncContent: producer <[:Object | Object]> initially: ic <Fragment> ^<Fragment> = (
+			(* Shows ic, then runs producer, giving it a block, fill, to be given in its turn, once the content is there, a block answering the fragment to show instead (AsyncContentComposer), as HopscotchForHTML5's. *)
+			
+			^AsyncContentComposer initially: ic producer: producer
+		)
+		audioPlayer: uri <String> = (
+			^AudioPlayerFragment uri: uri
+		)
 		blank: size = (
 			^BlankFragment new size: size
 		)
 		button: label <String> action: block <[Object]> = (
 			^ButtonFragment label: label action: block
 		)
-		checkbox: text <String> value: v <Boolean> action: block <[:Boolean | Object]> = (
+		canvas: extent <Point> = (
+			^CanvasFragment withExtent: extent
+		)
+		checkbox: text <String> value: v <Boolean | Holder> action: block <[:Boolean | Object]> = (
 			^CheckboxFragment text: text value: v action: block
 		)
 		codeMirror: t <String> = (
@@ -1218,13 +1834,16 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		collapsed: collapsed <[Fragment]> expanded: expanded <[Fragment]> tag: t <String> = (
 			^collapsed: collapsed expanded: expanded initiallyExpanded: false tag: t
 		)
-		colorPicker: initial <String> action: a <[:String | Object]> = (
+		colorPicker: initial <String | Holder> action: a <[:String | Object]> = (
 			(* A choice of colour: ColorPickerFragment says what it is. *)
 			
 			^ColorPickerFragment value: initial action: a
 		)
 		column: definitions <List[Fragment]> ^<ColumnComposer> = (
 			^ColumnComposer definitions: definitions
+		)
+		datePicker: value <String | Holder> action: a <[:String | Object]> = (
+			^DatePickerFragment value: value action: a
 		)
 		deferred: contentSource <[Fragment]> = (
 			(* HopscotchForHTML5 shows nothing until it has a turn to make the content; here the content is made when first shown. *)
@@ -1255,6 +1874,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			b name: (glyphFor: img).
 			^b
 		)
+		dropDownMenu: menu <[Menu]> images: img alignment: side <Symbol> = (
+			^dropDownMenu: menu image: img
+		)
 		dropDownMenuButton: glyph <String> menu: menu <[Menu]> = (
 			| b |
 			b:: (button: glyph
@@ -1274,6 +1896,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		elastic: aFragment = (
 			aFragment elasticity: 1.
 			^aFragment
+		)
+		embeddedWindowOn: s <Subject> ^<WindowFragment> = (
+			^WindowFragment openSubject: s
 		)
 		enterPresenter: p = (
 			^shell enterPresenter: p
@@ -1334,11 +1959,21 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^(PictureButtonFragment bitmap: (bitmapOf: image) action: block size: s) name: (glyphFor: image);
 				yourself
 		)
+		imageFromURI: uri <String> = (
+			^imageFromURI: uri width: '600px'
+		)
+		imageFromURI: uri <String> width: w <String> = (
+			^URIImageFragment uri: uri width: w
+		)
 		initially: initialContent <Fragment> deferred: contentSource <[Fragment]> = (
 			^holder: contentSource
 		)
 		label: label <String> ^<StaticLabelFragment> = (
 			^StaticLabelFragment text: label
+		)
+		label: label <String> weight: weight <Symbol> ^<StaticLabelFragment> = (
+			^(StaticLabelFragment text: label) fontWeight: weight;
+				yourself
 		)
 		largeBlank = (
 			^blank: 20
@@ -1392,10 +2027,19 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^mediaFromFileNamed: f type: t registry: r width: nil
 		)
 		mediaFromFileNamed: f <String> type: t <String> registry: r width: w <String> ^<Fragment> = (
-			(* A document's media file f, from its media registry r, as HopscotchForHTML5's MediaCreatorFragment shows it: an image, from its bytes, as a picture w wide (a CSS length; pixels, as '321px', are points; otherwise its own width); a video or audio file, or an image that cannot be read, its name, until scenes play them; nothing when r does not have f. *)
+			(* A document's media file f, from its media registry r, as HopscotchForHTML5's MediaCreatorFragment shows it: an image, from its bytes, as a picture w wide (a CSS length; pixels, as '321px', are points; otherwise its own width); a video or a sound, from its bytes, as its player; an image that cannot be read, its name; nothing when r does not have f. *)
 			
 			| media bitmap fragment |
 			media:: r at: f ifAbsent: [ ^nothing ].
+			(t startsWith: 'audio') ifTrue: [
+					^(AudioPlayerFragment uri: media) title: f;
+						yourself
+				].
+			(t startsWith: 'video') ifTrue: [
+					^(VideoPlayerFragment uri: media) title: f;
+						fileType: (f copyFrom: (f lastIndexOf: '.') + 1 to: f size);
+						yourself
+				].
 			(t startsWith: 'image') ifTrue: [
 					bitmap:: [ bitmapOf: media ] on: Error do: [:e | nil ]
 				].
@@ -1432,23 +2076,19 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 		padded: def with: offsets = (
 			^PaddedFrameComposer content: def offsets: offsets
 		)
-		pointsOfLength: length = (
-			(* The points a CSS length in pixels gives ('321px', or a number), or nil for any other. *)
-			
-			| digits |
-			length isNil ifTrue: [ ^nil ].
-			length isKindOfString ifFalse: [ ^length ].
-			(length size > 2 and: [ length endsWith: 'px' ]) ifFalse: [ ^nil ].
-			digits:: length copyFrom: 1 to: length size - 2.
-			^[ Integer parse: digits ] on: Error do: [:e | nil ]
+		picker: text <String> items: i <List[String]> action: a <[:String | Object]> = (
+			^PickerFragment text: text items: i action: a
 		)
 		progressBar: value <Number | Holder> = (
 			(* How far along something is, from 0 to 1: a number, or a holder of one (Holder), whose changes the bar follows. *)
 			
 			^ProgressBarFragment value: value
 		)
-		radioButton: text <String> value: v <Boolean> group: g <String> action: a <[:Boolean | Object]> = (
+		radioButton: text <String> value: v <Boolean | Holder> group: g <String> action: a <[:Boolean | Object]> = (
 			^RadioButtonFragment text: text value: v group: g action: a
+		)
+		rectangle = (
+			^RectangleFragment new
 		)
 		richText: pieces = (
 			(* Styled text, read-only, wrapped: RichTextFragment says what its pieces are. *)
@@ -1462,6 +2102,9 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			(* Run action in a turn of its own, soon (HopscotchForHTML5's, a timer of 0). *)
 			
 			platformHolder actors Timer after: 0 do: action
+		)
+		slider: value <Holder> min: mn <Number> max: mx <Number> = (
+			^SliderFragment value: value min: mn max: mx
 		)
 		smallBlank = (
 			^blank: 5
@@ -1481,11 +2124,25 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^TextEditorFragment new text: initialText;
 				acceptResponse: blk
 		)
+		textString: string <String> = (
+			(* A run of text, wrapped (HopscotchForHTML5's, a span). *)
+			
+			^RichTextFragment pieces: {{string. defaultTextStyle. }. }
+		)
+		timePicker: value <String | Holder> action: a <[:String | Object]> = (
+			^TimePickerFragment value: value action: a
+		)
+		timer: duration <Integer> = (
+			^TimerFragment duration: duration
+		)
 		updateGUI: action <[Object]> = (
 			(* Fragment's updateGUI:, for code with only the factory (a Document's, say): action makes a semantic change, and every window shows it. *)
 			
 			updateAllWindows: action.
 			^nil
+		)
+		videoPlayer: uri <String> = (
+			^VideoPlayerFragment uri: uri
 		)
 		webTransclusionFragmentTranscluding: name <String> content: c <Fragment> lazily: lz <Boolean> titled: t <String> ^<Fragment> = (
 			^WebTransclusionFragment transcluding: name content: c lazily: lz titled: t
@@ -2029,10 +2686,13 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^false
 		)
 		public layoutContent = (
-			(* The current presenter's visual fills the content, or more if it needs more, and then the content scrolls (as the page did). A subclass lays the root box out. *)
+			(* The current presenter's visual fills the content, or more if it needs more, and then the content scrolls (as the page did). A row that centres what it holds is only as high as that, at the top, as in a browser: it would be centred in the window. A subclass lays the root box out. *)
 			
 			content children do: [:box |
-					box grow: 1.
+					box grow: ((box direction = 'row' and: [ box alignItems = 'center' ]) ifTrue: [
+								0
+							]
+							ifFalse: [ 1 ]).
 					box shrink: 0
 				]
 		)
@@ -2555,6 +3215,58 @@ Answer false when state lives in the visual and cannot be reconstructed from the
 			^self into: e openSubject: s
 		)
 	)
+	class HostView showing: v over: b <Box> = (
+		(* An AppKit view, v, shown over the box b (a film's player): a subview of the window's view, kept where b shows as the scene is laid out and scrolled (place, before every display), within a view of its own that cuts it off where b's ancestors do. It is gone from the window while b is not in one. What the scene draws over b (a floating heading) is under it. *)
+		
+		|
+			public view = v.
+			box <Box> = b.
+			frame <{Rect. Rect}>
+			clip = (global at: 'NSView') alloc init.
+		|
+		clip setClipsToBounds: true.
+		clip addSubview: v.
+		hostViews add: self.
+		host beforeDisplay: hostViewPlacer.
+	) (
+		public place = (
+			| window whole seen |
+			window:: topWindowOf: box.
+			
+			(* The tree is settled by asking for the frame. *)
+			window isNil ifFalse: [ box frame ].
+			seen:: window isNil ifTrue: [ nil ] ifFalse: [ box node viewBounds ].
+			(seen isNil or: [ seen isEmpty ]) ifTrue: [
+					frame isNil ifFalse: [
+							clip removeFromSuperview.
+							frame:: nil
+						].
+					^self
+				].
+			whole:: box rect: (box imageRect isNil ifTrue: [
+						tree Rect x: 0 y: 0 width: box frame width height: box frame height
+					]
+					ifFalse: [ box imageRect ])
+				in: nil.
+			seen:: seen intersect: whole.
+			(frame isNil not and: [ (frame at: 1) = whole and: [ (frame at: 2) = seen ] ]) ifTrue: [
+					^self
+				].
+			frame isNil ifTrue: [ window view addSubview: clip ].
+			frame:: {whole. seen. }.
+			clip setFrame: (cgRect: seen).
+			
+			(* clip's own coordinates have y up. *)
+			view setFrame: (cgRect: (tree Rect x: whole x - seen x
+						y: seen bottom - whole bottom
+						width: whole width
+						height: whole height))
+		)
+		public remove = (
+			clip removeFromSuperview.
+			hostViews remove: self
+		)
+	) : ()
 	public class HTMLFragment html: h <String> = LeafFragment new (
 		(* HopscotchForHTML5's fragment of raw HTML. There is no HTML natively (NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md section 1): its text is shown, without its tags, until its users move to Emmanuel or to fragments. *)
 		
@@ -2882,13 +3594,89 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		
 		|
 			clickAction <[:SceneEvent | Object]>
+			gestures <List[{String. [:SceneEvent | Object]}]> (* What to do on the events of each kind (onMouseDown: and the rest); nil until there is one. *)
 		|
 	) (
+		addTo: node <Node> on: kind <String> do: action <[:SceneEvent | Object]> = (
+			(* Have node do action on events of kind, after what it does on them already; before it when the button is let go, which is when a click's action runs: a browser tells of the click last. *)
+			
+			| old = node handlerFor: kind. |
+			node on: kind
+				do: (old isNil ifTrue: [ action ]
+					ifFalse: [
+						'mouseUp' = kind ifTrue: [
+								[:event |
+									action value: event.
+									old value: event
+								]
+							]
+							ifFalse: [
+								[:event |
+									old value: event.
+									action value: event
+								]
+							]
+					])
+		)
 		public childrenDo: aBlock = (
+		)
+		fieldBox ^<Box> = (
+			(* The box of a field that is pressed to choose what it shows (a picker's). *)
+			
+			| box |
+			box:: layout Box new.
+			box direction: 'row'.
+			box padLeft: 8;
+				padRight: 8;
+				padTop: 3;
+				padBottom: 3.
+			box fill: tree Color white.
+			box border: (tree Color gray: 0.6 asFloat).
+			box radius: 4.
+			^box
+		)
+		gesture: kind <String> do: action <[:SceneEvent | Object]> = (
+			gestures isNil ifTrue: [ gestures:: List new ].
+			gestures add: {kind. action. }.
+			hasVisual ifTrue: [ addTo: visual node on: kind do: action ]
 		)
 		public onClick: block <[:SceneEvent | Object]> = (
 			clickAction:: block.
 			hasVisual ifTrue: [ whenClicked: visual do: block ]
+		)
+		public onMouseDown: action <[:SceneEvent | Object]> = (
+			gesture: 'mouseDown' do: action
+		)
+		public onMouseEnter: action <[:SceneEvent | Object]> = (
+			gesture: 'mouseEntered' do: action
+		)
+		public onMouseMove: action <[:SceneEvent | Object]> = (
+			(* With a button down too, as in a browser. *)
+			
+			gesture: 'mouseMoved' do: action.
+			gesture: 'mouseDragged' do: action
+		)
+		public onMouseOut: action <[:SceneEvent | Object]> = (
+			gesture: 'mouseExited' do: action
+		)
+		public onMouseOver: action <[:SceneEvent | Object]> = (
+			gesture: 'mouseEntered' do: action
+		)
+		public onMouseUp: action <[:SceneEvent | Object]> = (
+			gesture: 'mouseUp' do: action
+		)
+		public onTouchCancel: action <[:SceneEvent | Object]> = (
+			(* A Mac's screen is not touched: here and in the other touch events, for code that serves other hosts too. *)
+			
+		)
+		public onTouchEnd: action <[:SceneEvent | Object]> = (
+		)
+		public onTouchMove: action <[:SceneEvent | Object]> = (
+		)
+		public onTouchStart: action <[:SceneEvent | Object]> = (
+		)
+		public onWheel: action <[:SceneEvent | Object]> = (
+			gesture: 'scrollWheel' do: action
 		)
 		pressedIn: box = (
 			(* The press began: a subclass may show it. *)
@@ -2902,6 +3690,11 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			super visual.
 			(fresh and: [ clickAction isNil not ]) ifTrue: [
 					whenClicked: super visual do: clickAction
+				].
+			(fresh and: [ gestures isNil not ]) ifTrue: [
+					gestures do: [:each |
+							addTo: super visual node on: (each at: 1) do: (each at: 2)
+						]
 				].
 			^super visual
 		)
@@ -3243,6 +4036,63 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			^oldFragment visual children: {content visual. }
 		)
 	) : ()
+	public class PickerFragment text: t <String> items: i <List[String]> action: a <[:String | Object]> = LeafFragment new (
+		(* A choice of one of some items (HopscotchForHTML5's, a select element, after its text): the text, and a field that shows the item chosen, at first the one that is the text, else the first; pressed, it pops the items up as a menu. The action is run with the item chosen. *)
+		
+		|
+			public text <String> = t.
+			items <List[String]> = i.
+			action <[:String | Object]> = a.
+			public item <String>
+		|
+		items do: [:each | (item isNil or: [ each = t ]) ifTrue: [ item:: each ] ].
+	) (
+		public choose: new <String> = (
+			item:: new.
+			hasVisual ifTrue: [ show: (visual children at: 3) ].
+			action isNil ifFalse: [ action value: new ]
+		)
+		createVisual = (
+			| box words field width |
+			box:: layout Box new.
+			box direction: 'row'.
+			box alignItems: 'center'.
+			words:: layout Box new.
+			words text: text font: defaultFont color: tree Color black.
+			box add: words.
+			box add: (layout Box new fixedWidth: 5;
+					yourself).
+			field:: fieldBox.
+			width:: 0.
+			items do: [:each |
+					width:: width max: (textMeasurer metricsOf: each , ' ▾' font: defaultFont) width
+				].
+			field minWidth: width ceiling + 18.
+			show: field.
+			whenClicked: field
+				do: [:event |
+					openMenu: (items collect: [:each | {each. [ choose: each ]. } ])
+						forShell: shell
+						inVisual: field
+				].
+			box add: field.
+			^box
+		)
+		public isKindOfPickerFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfPickerFragment
+		)
+		show: field = (
+			field text: (item isNil ifTrue: [ '▾' ] ifFalse: [ item , ' ▾' ])
+				font: defaultFont
+				color: tree Color black
+		)
+		updateVisualsFromSameKind: oldFragment <PickerFragment> = (
+			^replaceVisual: oldFragment visual with: visual
+		)
+	) : ()
 	class PictureButtonFragment bitmap: b action: a size: s = ButtonFragment label: ''
 		action: a (
 		(* A button shown as its bitmap, fit into a square of side size, its proportions kept, centred, as HopscotchForHTML5's ImageButtonFragment shows an image (object-fit: contain): no frame, a grey behind it while it is pressed; a click runs its action. Its name, the glyph that stands for its image (glyphFor:), names its box, so that what finds a button by its label (pressLabel:) finds it. *)
@@ -3564,15 +4414,19 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			^visual
 		)
 	) : ()
-	class RadioButtonFragment text: t <String> value: v <Boolean> group: g <String> action: a <[:Boolean | Object]> = CheckboxFragment text: t
+	class RadioButtonFragment text: t <String> value: v <Boolean | Holder> group: g <String> action: a <[:Boolean | Object]> = CheckboxFragment text: t
 		value: v
 		action: a (
-		(* One of a group of choices (HopscotchForHTML5's, an input of type radio): a round button, filled when chosen, and its text. A click chooses it, if it is not chosen already, and runs the action with true; the application chooses again (updateGUI:) to unchoose the others, as the group's other buttons are made again. *)
+		(* One of a group of choices (HopscotchForHTML5's, an input of type radio): a round button, filled when chosen, and its text. A click chooses it, if it is not chosen already, unchecks the group's others on the page, and runs the action with true. *)
 		
 		|
 			public group <String> = g.
 		|
 	) (
+		clicked: box = (
+			uncheckOthers.
+			super clicked: box
+		)
 		createVisual = (
 			| box |
 			box:: super createVisual.
@@ -3585,8 +4439,7 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 				do: [:event |
 					checked ifFalse: [
 							checked:: true.
-							show: box.
-							action value: true
+							clicked: box
 						]
 				]
 		)
@@ -3595,6 +4448,112 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 		)
 		isMyKind: f <Fragment> ^<Boolean> = (
 			^f isKindOfRadioButtonFragment
+		)
+		public uncheck = (
+			checked:: false.
+			hasVisual ifTrue: [ show: visual ]
+		)
+		uncheckOthers = (
+			(* Of the buttons of a group on a page, one is checked, as in a browser: the others are shown unchecked, without running their actions or setting their holders. *)
+			
+			| shown |
+			windowList do: [:w |
+					shown:: w shownFragmentsSuch: [:f |
+							f isKindOfRadioButtonFragment and: [ f group = group ]
+						].
+					(shown includes: self) ifTrue: [
+							shown do: [:f | f == self ifFalse: [ f uncheck ] ]
+						]
+				]
+		)
+	) : ()
+	class RecordingSurface new = (
+		(* What a canvas is drawn on with no host, for tests: a canvas that records what is drawn. *)
+		
+		|
+			public canvas = tree RecordingCanvas new.
+			public onChange <[]>
+		|
+	) (
+		public bitmap ^<Bitmap> = (
+			^tree Bitmap width: 1 height: 1 handle: self
+		)
+		public changed = (
+			onChange isNil ifFalse: [ onChange value ]
+		)
+		public release = (
+			(* Nothing is held. *)
+			
+		)
+	) : ()
+	class RectangleFragment new = BlankFragment new (
+		(* A rectangle (HopscotchForHTML5's): black unless filled (fill:), as large as frame:height: says, with a border if it is given one, that tells of what the pointer does on it (onClick:, onMouseDown: and the rest). *)
+		
+		|
+			fillColor <Color> ::= tree Color black.
+			borderColor <Color>
+			borderWidth <Number> ::= 0.
+			frameWidth <Number>
+			frameHeight <Number>
+			subscription
+		|
+	) (
+		public border: c <Color> = (
+			border: c width: 1
+		)
+		public border: c <Color> width: w <Number | Holder> = (
+			(* A border of colour c, w points wide; for a holder, as wide as it holds, whenever that changes. *)
+			
+			borderColor:: sceneColorOf: c.
+			w isKindOfHolder ifTrue: [
+					borderWidth:: w value.
+					subscription:: w changed => [:new |
+						borderWidth:: new.
+						modified
+					]
+				]
+				ifFalse: [ borderWidth:: w ].
+			modified
+		)
+		createVisual = (
+			| box = super createVisual. |
+			showOn: box.
+			^box
+		)
+		public fill: c <Color> = (
+			fillColor:: sceneColorOf: c.
+			modified
+		)
+		public frame: w <Number> height: h <Number> = (
+			frameWidth:: w.
+			frameHeight:: h.
+			modified
+		)
+		public isKindOfRectangleFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfRectangleFragment
+		)
+		modified = (
+			hasVisual ifTrue: [
+					showOn: visual.
+					visual restyle
+				]
+		)
+		showOn: box = (
+			(* As the browser's, the border is outside the frame. *)
+			
+			| shown = borderColor isNil not and: [ borderWidth > 0 ]. around |
+			around:: shown ifTrue: [ 2 * borderWidth ] ifFalse: [ 0 ].
+			box fill: fillColor.
+			box border: (shown ifTrue: [ borderColor ] ifFalse: [ nil ]).
+			shown ifTrue: [ box borderWidth: borderWidth ].
+			frameWidth isNil ifFalse: [ box fixedWidth: frameWidth + around ].
+			frameHeight isNil ifFalse: [ box fixedHeight: frameHeight + around ]
+		)
+		updateVisualsFromSameKind: oldFragment <RectangleFragment> = (
+			^replaceVisual: oldFragment visual with: visual
 		)
 	) : ()
 	public class RichTextFragment pieces: ps = LeafFragment new (
@@ -3940,6 +4899,117 @@ DEREALIZATION AND STATE. A row leaving the window is discarded only if it answer
 			definitions size + 1 to: oldDefs size
 				do: [:i | (oldDefs at: i) noticeDisposal ].
 			^stripe: (box children: (definitions collect: [:d | d visual ]))
+		)
+	) : ()
+	class SliderFragment value: v <Holder> min: mn <Number> max: mx <Number> = LeafFragment new (
+		(* A number between min and max, held by the holder v, set by moving a thumb along a track (HopscotchForHTML5's, an input of type range): by a press or a drag, which also give it the focus, or then by the arrow keys, a hundredth of the way at a time (with Shift, a tenth), and Home and End. It follows the holder's changes. *)
+		
+		|
+			holder <Holder> = v.
+			min <Number> = mn.
+			max <Number> = mx.
+			public onInput <[]> (* Run after the user moves it, once the holder has the new value; nil for none. *)
+			subscription
+		|
+		subscription:: v changed => [:new | hasVisual ifTrue: [ show ] ].
+	) (
+		createVisual = (
+			| box |
+			box:: layout Box new.
+			box direction: 'row'.
+			box alignItems: 'center'.
+			box fixedHeight: 18.
+			box minWidth: 130.
+			
+			(* Filled, though with nothing to see, so that a press beside the track is on it. *)
+			box fill: (tree Color r: 0 g: 0 b: 0 a: 0).
+			box add: (track: (tree Color r: 0.2 asFloat g: 0.47 asFloat b: 0.96 asFloat)).
+			box add: (layout Box new fixedWidth: thumbSize;
+					fixedHeight: thumbSize;
+					radius: thumbSize / 2;
+					fill: tree Color white;
+					border: (tree Color gray: 0.55 asFloat);
+					yourself).
+			box add: (track: (tree Color gray: 0.82 asFloat)).
+			showOn: box.
+			install: box.
+			^box
+		)
+		install: box = (
+			box node on: 'mouseDown'
+				do: [:event |
+					event dispatcher focus: box node.
+					moveTo: event local x in: box
+				].
+			box node on: 'mouseDragged' do: [:event | moveTo: event local x in: box ].
+			box node on: 'mouseUp' do: [:event |].
+			box node on: 'keyDown' do: [:event | respondToKey: event ]
+		)
+		public isKindOfSliderFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfSliderFragment
+		)
+		moveBy: part <Number> = (
+			set: holder value + (max - min * part)
+		)
+		moveTo: x <Number> in: box = (
+			| room = box frame width - thumbSize. |
+			room > 0 ifTrue: [ set: min + (x - (thumbSize / 2) / room * (max - min)) ]
+		)
+		respondToKey: event <SceneEvent> = (
+			(* AppKit's function-key characters: the arrows from F700 (up, down, left, right), Home F729, End F72B. *)
+			
+			| c = event characters. part |
+			part:: 0 = (event modifiers bitAnd: 131072) ifTrue: [ 0.01 asFloat ]
+				ifFalse: [ 0.1 asFloat ].
+			(c = (String fromRunes: {16rF700. }) or: [
+					c = (String fromRunes: {16rF703. })
+				]) ifTrue: [ ^moveBy: part ].
+			(c = (String fromRunes: {16rF701. }) or: [
+					c = (String fromRunes: {16rF702. })
+				]) ifTrue: [ ^moveBy: 0 - part ].
+			c = (String fromRunes: {16rF729. }) ifTrue: [ ^set: min ].
+			c = (String fromRunes: {16rF72B. }) ifTrue: [ ^set: max ].
+			event pass
+		)
+		set: n <Number> = (
+			holder value: ((n max: min) min: max) asFloat.
+			onInput isNil ifFalse: [ onInput value ]
+		)
+		show = (
+			showOn: visual
+		)
+		showOn: box = (
+			| p |
+			p:: max = min ifTrue: [ 0 ]
+				ifFalse: [ (holder value - min) asFloat / (max - min) ].
+			p:: (p max: 0) min: 1.
+			(box children at: 1) grow: p.
+			(box children at: 3) grow: 1 - p
+		)
+		thumbSize ^<Integer> = (
+			^14
+		)
+		track: c <Color> = (
+			(* One side of the track, whose width is its share of what the thumb leaves. *)
+			
+			| box |
+			box:: layout Box new.
+			box basis: 0.
+			box fixedHeight: 4.
+			box radius: 2.
+			box fill: c.
+			^box
+		)
+		updateVisualsFromSameKind: oldFragment <SliderFragment> = (
+			(* The old box, whose thumb may be held now: it moves this slider from here on. *)
+			
+			| box = oldFragment visual. |
+			showOn: box.
+			install: box.
+			^box
 		)
 	) : ()
 	class SpeechRecognizer new = (
@@ -4312,6 +5382,7 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			textX ::= t isKindOfString ifTrue: [ t ] ifFalse: [ t printString ].
 			public font ::= defaultFont.
 			public color
+			public decoration <Symbol> (* underline, linethrough, or nil. *)
 		|
 	) (
 		public bold = (
@@ -4322,39 +5393,86 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			| box |
 			box:: layout Box new.
 			box clips: true.
-			box text: textX
-				font: font
-				color: (color isNil ifTrue: [ tree Color black ]
-					ifFalse: [ sceneColorOf: color ]).
+			showIn: box.
 			^box
+		)
+		decorate: box = (
+			(* The line under or through the text (its first line), in its colour. *)
+			
+			| metrics y |
+			decoration isNil ifTrue: [ ^self ].
+			box underlay children asArray do: [:n | box underlay remove: n ].
+			metrics:: textMeasurer metricsOf: textX font: font.
+			y:: decoration = #underline ifTrue: [ metrics ascent + 1.5 ]
+				ifFalse: [ metrics ascent * 0.67 ].
+			box underlay add: ((tree Shape path: (tree Path rect: (tree Rect x: 0
+							y: y
+							width: metrics width
+							height: 1))) fill: box textNode color;
+					yourself)
 		)
 		public fontSize: s <Number> = (
 			font:: tree Font family: font family size: s.
+			hasVisual ifTrue: [ show ]
+		)
+		public fontWeight: weight <Symbol> = (
+			(* One of the weights HopscotchForHTML5's fonts have, from ultralight to black, in the face nearest to it that the Mac's Helveticas have (and Arial Black). *)
+			
+			| family slanted |
+			slanted:: (font family endsWith: 'Oblique') or: [
+					font family endsWith: 'Italic'
+				].
+			family:: 'Helvetica'.
+			{{#ultralight. 'HelveticaNeue-UltraLight'. }. {#thin. 'HelveticaNeue-Thin'. }. {#light. 'HelveticaNeue-Light'. }. {#medium. 'HelveticaNeue-Medium'. }. {#semibold. 'HelveticaNeue-Bold'. }. {#bold. 'Helvetica-Bold'. }. {#heavy. 'HelveticaNeue-Bold'. }. {#black. 'Arial-Black'. }. } do: [:each |
+					(each at: 1) = weight ifTrue: [ family:: each at: 2 ]
+				].
+			font:: tree Font family: family size: font size.
+			slanted ifTrue: [ italic ].
+			hasVisual ifTrue: [ show ]
+		)
+		public foregroundColor: c <Color> = (
+			color:: c.
 			hasVisual ifTrue: [ show ]
 		)
 		public isKindOfStaticLabelFragment ^<Boolean> = (
 			^true
 		)
 		isMyKind: f <Fragment> ^<Boolean> = (
-			(* A live label is not one: its box would be taken with its timer still setting its text (LiveLabelFragment). *)
+			(* A live label is not one, nor a countdown: its box would be taken with its timer still setting its text (LiveLabelFragment, TimerFragment). *)
 			
-			^f isKindOfStaticLabelFragment and: [ f isKindOfLiveLabelFragment not ]
+			^f isKindOfStaticLabelFragment and: [
+					(f isKindOfLiveLabelFragment or: [ f isKindOfTimerFragment ]) not
+				]
 		)
 		public italic = (
-			(* An oblique face, as HopscotchForHTML5's font-style: italic: Helvetica's is named -Oblique (-BoldOblique after bold). *)
+			(* An oblique face, as HopscotchForHTML5's font-style: italic: Helvetica's are named -Oblique, or -BoldOblique after bold, Helvetica Neue's (fontWeight:) -ThinItalic and so on; Arial Black has none. *)
 			
-			font:: tree Font family: ((font family endsWith: '-Bold') ifTrue: [
-						font family , 'Oblique'
-					]
-					ifFalse: [ font family , '-Oblique' ])
-				size: font size.
+			| face = font family. |
+			(face endsWith: 'Black') ifFalse: [
+					font:: tree Font family: ((face startsWith: 'HelveticaNeue-') ifTrue: [
+								face , 'Italic'
+							]
+							ifFalse: [
+								(face includesSubstring: '-') ifTrue: [ face , 'Oblique' ]
+									ifFalse: [ face , '-Oblique' ]
+							])
+						size: font size
+				].
 			hasVisual ifTrue: [ show ]
 		)
 		show = (
-			visual text: textX
+			showIn: visual
+		)
+		showIn: box = (
+			box text: textX
 				font: font
 				color: (color isNil ifTrue: [ tree Color black ]
-					ifFalse: [ sceneColorOf: color ])
+					ifFalse: [ sceneColorOf: color ]).
+			decorate: box
+		)
+		public strikethrough = (
+			decoration:: #linethrough.
+			hasVisual ifTrue: [ show ]
 		)
 		public text = (
 			^textX
@@ -4364,12 +5482,16 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 				ifFalse: [ newText printString ].
 			hasVisual ifTrue: [ show ]
 		)
+		public underline = (
+			decoration:: #underline.
+			hasVisual ifTrue: [ show ]
+		)
 		updateVisualsFromSameKind: oldFragment <Fragment> = (
 			| oldVisual = oldFragment visual. |
-			oldVisual text: textX
-				font: font
-				color: (color isNil ifTrue: [ tree Color black ]
-					ifFalse: [ sceneColorOf: color ]).
+			decoration = oldFragment decoration ifFalse: [
+					^replaceVisual: oldVisual with: visual
+				].
+			showIn: oldVisual.
 			^oldVisual
 		)
 	) : ()
@@ -4495,7 +5617,7 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		)
 	) : ()
 	public class TextEditorFragment new = LeafFragment new (
-		(* Editable text (HopscotchForHTML5's TextEditorFragment, whose visual was an input element): its text, and what it does when its text changes, is accepted or is cancelled (Escape). A single line by default, where Enter accepts; several lines if multiline is set before it is shown, where Enter breaks the line. Its editing (TextEditorView, over TextEditing's TextEditor) is the fork's own. Typing that was not accepted is kept when the fragment is made again with the same text. *)
+		(* Editable text (HopscotchForHTML5's TextEditorFragment, whose visual was an input element): its text, and what it does when its text changes, is accepted or is cancelled (Escape). A single line by default, where Enter accepts; several lines if multiline is set before it is shown, where Enter breaks the line. A single line is as wide as the column it is in, or 160 points in a row; several lines wrap to the width they are given. Its editing (TextEditorView, over TextEditing's TextEditor) is the fork's own. Typing that was not accepted is kept when the fragment is made again with the same text. *)
 		
 		|
 			textX <String> ::= ''.
@@ -4512,7 +5634,7 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		createVisual = (
 			editor:: TextEditorView on: self multiline: multiline.
 			editor showText: textX.
-			^editor box
+			^multiline ifTrue: [ editor box ] ifFalse: [ framed: editor box ]
 		)
 		public defaultAcceptResponse = (
 			setVisualText: textBeingAccepted.
@@ -4521,6 +5643,19 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		defaultCancelResponse = (
 			setVisualText: textX.
 			leaveEditState
+		)
+		framed: field <Box> ^<Box> = (
+			(* A single line's box fills this one (as HopscotchForHTML5's input element fills its div), whatever the length of its text, which scrolls in it: this one alone says how wide the field is. *)
+			
+			| box |
+			box:: layout Box new.
+			box direction: 'row'.
+			box minWidth: 160.
+			field basis: 0.
+			field grow: 1.
+			field shrink: 1.
+			box add: field.
+			^box
 		)
 		public hasPendingChanges ^<Boolean> = (
 			(* Typing that was not accepted. *)
@@ -4579,7 +5714,7 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			editor fragment: self.
 			isInEditState:: oldFragment isInEditState.
 			textX = oldFragment text ifFalse: [ editor showText: textX ].
-			^editor box
+			^oldFragment visual
 		)
 	) : ()
 	class TextEditorView on: f <TextEditorFragment> multiline: m <Boolean> = (
@@ -4610,8 +5745,7 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		model paster: [ clipboardText ].
 		m ifFalse: [
 				box direction: 'row'.
-				box alignItems: 'center'.
-				box fixedWidth: 160
+				box alignItems: 'center'
 			].
 		box padLeft: 4;
 			padRight: 4;
@@ -5062,6 +6196,85 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			^'Tiles'
 		)
 	) : ()
+	class TimePickerFragment value: v <String | Holder> action: a <[:String | Object]> = DateFieldFragment value: v
+		action: a (
+		(* A choice of a time of day (HopscotchForHTML5's, an input of type time): '14:05', or a holder of it. The picker is a field to type in, with a stepper. *)
+		
+	) (
+		public isKindOfTimePickerFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfTimePickerFragment
+		)
+		pickerElements ^<Integer> = (
+			(* Hours and minutes. *)
+			
+			^12
+		)
+		pickerStyles ^<List[Integer]> = (
+			^{0. }
+		)
+		styleShown: f = (
+			f setDateStyle: 0.
+			f setTimeStyle: 1
+		)
+		valueFormat ^<String> = (
+			^'HH:mm'
+		)
+	) : ()
+	public class TimerFragment duration: seconds <Integer> = StaticLabelFragment text: seconds (
+		(* A countdown (HopscotchForHTML5's): shows seconds, and counts them down to 0. *)
+		
+		|
+			public duration <Integer> = seconds.
+			public timeLeft <Integer> ::= seconds.
+			timer
+		|
+	) (
+		createVisual = (
+			| box = super createVisual. |
+			startTimer.
+			^box
+		)
+		public isKindOfTimerFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfTimerFragment
+		)
+		public noticeDisposal = (
+			stopTimer.
+			super noticeDisposal
+		)
+		startTimer = (
+			(timer isNil and: [ timeLeft > 0 ]) ifTrue: [
+					timer:: platformHolder actors Timer every: 1000 do: [:t | tick ]
+				]
+		)
+		public stopTimer = (
+			timer isNil ifTrue: [ ^self ].
+			timer cancel.
+			timer:: nil
+		)
+		tick = (
+			(isInAWindow: visual node) ifFalse: [ ^stopTimer ].
+			timeLeft:: timeLeft - 1.
+			text: timeLeft.
+			timeLeft > 0 ifFalse: [ stopTimer ]
+		)
+		updateVisualsFromSameKind: oldFragment <TimerFragment> = (
+			(* The old countdown goes on here. *)
+			
+			| box |
+			timeLeft:: oldFragment timeLeft.
+			text: timeLeft.
+			box:: super updateVisualsFromSameKind: oldFragment.
+			oldFragment stopTimer.
+			startTimer.
+			^box
+		)
+	) : ()
 	public class ToggleComposer collapsedDefinition: collapsed <[Fragment]> expandedDefinition: expanded <[Fragment]> initiallyExpanded: flag <Boolean> = Composer new (
 		(* HopscotchForHTML5's toggle: a disclosure triangle (▸, ▾ when expanded) beside its content, the collapsed or the expanded definition, each made when first shown and kept. A press on the triangle toggles it; expand, collapse and toggle do so for others. Without its triangle (showsToggle false) it is opened and closed only by others. A reconciliation keeps whether it was expanded, and reconciles both contents with the old toggle's; its tag is its key in a sequence (taggedColumn:). *)
 		
@@ -5293,6 +6506,49 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			^500
 		)
 	) : ()
+	class URIImageFragment uri: u <String> width: w <String | Number> = AsyncContentComposer initially: BlankFragment new
+		producer: nil (
+		(* An image fetched from uri (HopscotchForHTML5's ImageElementFragment, an img element), shown w wide (a CSS length, '600px'), its height in proportion, once its bytes are there; for what cannot be fetched or read, its name. uri is a URL, or a name within the folders the host's fetcher reads. *)
+		
+		|
+			public uri <String> = u.
+			public width <String | Number> = w.
+			public name <String> ::= ''.
+		|
+	) (
+		public isKindOfURIImageFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfURIImageFragment
+		)
+		nameLabel ^<Fragment> = (
+			^(StaticLabelFragment text: '[' , (name isEmpty ifTrue: [ uri ]
+					ifFalse: [ name ]) , ']') italic;
+				yourself
+		)
+		pictureOf: bytes <ByteArray> ^<Fragment> = (
+			| b = [ bitmapFromBytes: bytes ] on: Error do: [:e | nil ]. picture |
+			b isNil ifTrue: [ ^nameLabel ].
+			picture:: PictureFragment bitmap: b.
+			picture width: (pointsOfLength: width).
+			^picture
+		)
+		produce = (
+			host isNil ifTrue: [ ^fillWith: [ nameLabel ] ].
+			platformHolder actors Promise when: (bytesAt: uri)
+				fulfilled: [:bytes | fillWith: [ pictureOf: bytes ] ]
+				broken: [:why | fillWith: [ nameLabel ] ]
+		)
+		updateVisualsFromSameKind: oldFragment <URIImageFragment> = (
+			(* The same image is not fetched again. *)
+			
+			(uri = oldFragment uri and: [ width = oldFragment width ]) ifFalse: [
+					^replaceVisual: oldFragment visual with: visual
+				].
+			^super updateVisualsFromSameKind: oldFragment
+		)
+	) : ()
 	public class URLLinkFragment url: u <String> text: t <String> = LeafFragment new (
 		(* A link to the URL url, showing text, that opens it in a tab of its own, as HopscotchForHTML5's opens it with target _blank: natively, in the default browser (NSWorkspace openURL:). In color when it has one, otherwise a link's blue. *)
 		
@@ -5353,6 +6609,110 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			^true
 		)
 	) : ()
+	public class VideoPlayerFragment uri: u <String | ByteArray> = LeafFragment new (
+		(* A film to play (HopscotchForHTML5's, a video element with its controls): AppKit's player view (AVPlayerView), over a black box of the film's size, narrower where there is less room, its proportions kept. u is its URL, or a name within the folders the host's fetcher reads, or the film's bytes (a document's media), which are written to a temporary file, since the player reads a file. *)
+		
+		|
+			public uri <String | ByteArray> = u.
+			public title <String> ::= ''.
+			public fileType <String> ::= 'mp4'. (* The kind of file bytes are written to: its extension. *)
+			hostView <HostView>
+			tries <Integer> ::= 0.
+		|
+	) (
+		awaitSizeIn: box = (
+			(* The film's own size is known once it has begun to load. *)
+			
+			platformHolder actors Timer after: 200
+				do: [
+					hostView isNil ifFalse: [
+							| size = hostView view player currentItem presentationSize. |
+							tries:: tries + 1.
+							(size at: 'width') > 0 ifTrue: [
+									box image: blackBitmap
+										size: (tree Point x: (size at: 'width') y: (size at: 'height'))
+								]
+								ifFalse: [ tries < 150 ifTrue: [ awaitSizeIn: box ] ]
+						]
+				]
+		)
+		blackBitmap ^<Bitmap> = (
+			^tree Bitmap width: 1 height: 1 handle: ''
+		)
+		createVisual = (
+			| box |
+			box:: layout Box new.
+			box shrink: 1.
+			box fill: tree Color black.
+			box image: blackBitmap size: (tree Point x: 480 y: 270).
+			title isEmpty ifFalse: [ toolTip: title ].
+			host isNil ifFalse: [ play: box ].
+			^box
+		)
+		public hostReplaced = (
+			(* The image was restored into a new process: the film is opened again, from its beginning. *)
+			
+			hostUsers remove: self ifAbsent: [].
+			hostView:: nil.
+			tries:: 0.
+			play: visual
+		)
+		public isKindOfVideoPlayerFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfVideoPlayerFragment
+		)
+		public noticeDisposal = (
+			hostView isNil ifFalse: [
+					hostView view player pause.
+					hostView remove.
+					hostView:: nil.
+					hostUsers remove: self ifAbsent: []
+				].
+			super noticeDisposal
+		)
+		play: box = (
+			| url view |
+			loadFramework: 'AVFoundation'.
+			loadFramework: 'AVKit'.
+			url:: uri isKindOfByteArray ifTrue: [ urlOfTemporary ]
+				ifFalse: [ urlAt: uri ].
+			url isNil ifTrue: [ ^self ].
+			view:: (global at: 'AVPlayerView') alloc init.
+			
+			(* 1: controls within the picture. *)
+			view setControlsStyle: 1.
+			view setPlayer: ((global at: 'AVPlayer') playerWithURL: url).
+			hostView:: HostView showing: view over: box.
+			hostUsers add: self.
+			awaitSizeIn: box
+		)
+		public takeHostView ^<HostView> = (
+			| v = hostView. |
+			hostView:: nil.
+			hostUsers remove: self ifAbsent: [].
+			^v
+		)
+		updateVisualsFromSameKind: oldFragment <VideoPlayerFragment> = (
+			(* The same film goes on, in the old box. *)
+			
+			uri = oldFragment uri ifTrue: [
+					hostView:: oldFragment takeHostView.
+					hostView isNil ifFalse: [ hostUsers add: self ].
+					^oldFragment visual
+				].
+			oldFragment noticeDisposal.
+			^replaceVisual: oldFragment visual with: visual
+		)
+		urlOfTemporary = (
+			| path |
+			path:: ((global at: 'NSTemporaryDirectory') callWithArguments: {}) , (global at: 'NSUUID') UUID UUIDString , '.' , fileType.
+			((global at: 'NSData') dataWithBytes: uri length: uri size) writeToFile: path
+				atomically: true.
+			^(global at: 'NSURL') fileURLWithPath: path
+		)
+	) : ()
 	class WebTransclusionFragment transcluding: cn <String> content: liveContent <Fragment> lazily: lz <Boolean> titled: ttl <String> = HolderComposer withContent: liveContent (
 		(* HopscotchForHTML5's deploy-aware transclusion, natively: it shows its content (a toggle for a lazy transclusion, the document itself for an eager one) and carries what Documents asks of it when it saves or deploys a document: the transcluded document's name, whether it is lazy, and its title. Documents builds every transclusion through webTransclusionFragmentTranscluding:content:lazily:titled:. *)
 		
@@ -5367,6 +6727,61 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		)
 		isMyKind: f <Fragment> ^<Boolean> = (
 			^f isKindOfWebTransclusionFragment
+		)
+	) : ()
+	public class WindowFragment openSubject: s <Subject> = Fragment new (
+		(* A window within the page of another (embeddedWindowOn:), on the subject s, with its own toolbar and history, as HopscotchForHTML5's. The window goes with the fragment, unless a new fragment on the same subject takes it over. *)
+		
+		|
+			public initialSubject <Subject> = s.
+			public embeddedWindow <EmbeddedHopscotchWindow>
+		|
+	) (
+		public childrenDo: aBlock <[:Fragment | Object]> = (
+			embeddedWindow isNil ifFalse: [
+					| p = embeddedWindow currentPresenter. |
+					p isNil ifFalse: [ aBlock value: p ]
+				]
+		)
+		createVisual = (
+			| box |
+			box:: layout Box new.
+			box direction: 'stack'.
+			box clips: true.
+			embeddedWindow isNil ifTrue: [
+					| current = currentHopscotchWindow. |
+					embeddedWindow:: EmbeddedHopscotchWindow openSubject: initialSubject.
+					
+					(* It is the current window once it is pressed in, not for being shown. *)
+					currentHopscotchWindow:: current.
+					
+					(* As high as what it shows, unless it is given a height (height:): not a share of its container's, as a tile is. *)
+					embeddedWindow content basis: nil
+				].
+			embeddedWindow moveInto: box.
+			^box
+		)
+		public isKindOfWindowFragment ^<Boolean> = (
+			^true
+		)
+		isMyKind: f <Fragment> ^<Boolean> = (
+			^f isKindOfWindowFragment
+		)
+		public noticeDisposal = (
+			(* Out of the windows updated (exit), which disposes of its presenter. *)
+			
+			embeddedWindow isNil ifFalse: [ embeddedWindow exit ]
+		)
+		updateVisualsFromSameKind: oldFragment <WindowFragment> = (
+			(oldFragment embeddedWindow isNil not and: [
+					initialSubject = oldFragment initialSubject
+				]) ifTrue: [
+					embeddedWindow:: oldFragment embeddedWindow.
+					oldFragment embeddedWindow: nil.
+					^oldFragment visual
+				].
+			oldFragment noticeDisposal.
+			^replaceVisual: oldFragment visual with: visual
 		)
 	) : ()
 	class ZoomComposer content: c width: w <Number> = Composer new (
@@ -5403,6 +6818,9 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			^oldFragment visual children: {content visual. }
 		)
 	) : ()
+	public accept16px = (
+		^images accept16px
+	)
 	public afterRestore: action <[]> = (
 		afterRestoreAction:: action
 	)
@@ -5411,6 +6829,9 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		
 		host isNil ifTrue: [ ^self ].
 		(global at: 'NSProcessInfo') processInfo setProcessName: title
+	)
+	public backImage = (
+		^images backImage
 	)
 	public bitmapFor: source = (
 		(* A SceneTree Bitmap of source: an image file's absolute path; a relative name, which a page on the web resolves against its server and which is looked for here in imageDirectories, as the IDE's images are (a document's background: that its zip does not hold); or an image's encoded bytes (a ByteArray, as a document's media are). nil when there is none, or no host to decode it. *)
@@ -5475,10 +6896,32 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			].
 		^bottom
 	)
+	bytesAt: uri <String> ^<Promise[ByteArray]> = (
+		(* A promise of the bytes at uri: a file's, by its absolute path or a file: URL; else what the host's fetcher gives, from the network or the folders it reads. *)
+		
+		| path |
+		path:: (uri startsWith: 'file://') ifTrue: [
+				((global at: 'NSURL') URLWithString: uri) path
+			]
+			ifFalse: [ uri ].
+		(path startsWith: '/') ifFalse: [
+				^platformHolder host fetcher fetchBytes: uri
+			].
+		^[
+			platformHolder actors Promise fulfilled: (platformHolder js readBytesOfFile: path)
+		] on: Error
+			do: [:e | platformHolder actors Promise broken: 'Could not read ' , path ]
+	)
+	public cancel16px = (
+		^images cancel16px
+	)
 	public captureHostState = (
 		(* Before the image is saved (Actors>>saveImage:), as HopscotchForHTML5's: fragments that keep state only in host objects would copy it into their own slots. Natively none does (an editor's text, selection and undo live in its TextEditor), so the windows only note how far they are scrolled. *)
 		
 		windowList do: [:w | w saveScrollPosition ]
+	)
+	cgRect: r <Rect> = (
+		^(global at: 'CGRect') newWithArguments: {r x asFloat. r y asFloat. r width asFloat. r height asFloat. }
 	)
 	public chatBubble: text <String> role: role <String> ^<Fragment> = (
 		(* One chat turn as a fragment, as every Hopscotch gives it (AI_IDE_Support's chat surfaces show turns by it), drawn as HopscotchForHTML5's chatBubbleHtml:role: draws it: on the role's background, outlined in its border colour, corners rounded, padded; who spoke, bold, in a column of its own, then the text, as it is (no markup is read in it), italic for the user and the IDE: each of its lines a paragraph, wrapped (a TextLayout Paragraph breaks no lines of its own), an empty line a line's space (paragraphsOf:style:). Roles: 'user', 'assistant', 'notice' (a line the IDE itself emitted, labelled IDE so that it is never mistaken for the model's), and anything else is an error. *)
@@ -5525,6 +6968,9 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		frame cornerRadius: 6.
 		^frame
 	)
+	public clearImage = (
+		^images clearImage
+	)
 	public clipboardText ^<String> = (
 		(* The clipboard's text: the pasteboard's (the general one, unless another was set, as tests do), or, without a host, the module's own. The type is NSPasteboardTypeString's value, written out: AppKit's constants are not loaded unless asked for. *)
 		
@@ -5568,6 +7014,21 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		
 		^tree Point x: 1100 y: 800
 	)
+	public disclosureClosedImage = (
+		^images disclosureClosedImage
+	)
+	public disclosureOpenImage = (
+		^images disclosureOpenImage
+	)
+	public downloadImage = (
+		^images downloadImage
+	)
+	public dropDownImage = (
+		^images dropDownImage
+	)
+	public editIcon = (
+		^images editIcon
+	)
 	emmanuelPresentersFor: library <EmmanuelBlocks> = (
 		(* The presenters that show the trees of library's blocks (ampleforthFragment:). Those of the last library asked for are kept: it is nearly always the one markup expressions use by default. *)
 		
@@ -5609,6 +7070,12 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		item setSubmenu: edit.
 		main addItem: item
 	)
+	public findImage = (
+		^images findImage
+	)
+	public forwardImage = (
+		^images forwardImage
+	)
 	public glyphFor: image ^<String> = (
 		(* What a button shows for one of HopscotchForHTML5's images (an ImageResource, by its file), until images are drawn natively: a glyph, else the file's first letter. *)
 		
@@ -5617,6 +7084,15 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		table:: {{'backImage.png'. '◀'. }. {'forwardImage.png'. '▶'. }. {'dropDownImage.png'. '▾'. }. {'historyImage.png'. '☰'. }. {'homeImage.png'. '⌂'. }. {'refreshImage.png'. '↻'. }. {'helpImage.png'. '?'. }. {'brain.png'. '✦'. }. {'saveImage.png'. '⤓'. }. {'findImage.png'. '⌕'. }. {'addImage.png'. '+'. }. {'newImage.png'. '+'. }. {'clearImage.png'. '✕'. }. {'clearImage.svg'. '✕'. }. {'camera.svg'. '⤓'. }. {'splitSideBySide.svg'. '◫'. }. {'splitStacked.svg'. '⊟'. }. {'cancel16px.png'. '✕'. }. {'accept16px.png'. '✓'. }. {'collapseImage.png'. '▴'. }. {'expandImage.png'. '▾'. }. {'disclosureOpenImage.png'. '▾'. }. {'disclosureClosedImage.png'. '▸'. }. {'downloadImage.png'. '⤓'. }. {'editIcon.png'. '✎'. }. {'itemReferencesImage.png'. '⇄'. }. {'mikeImage.png'. '♪'. }. {'sectionImage.png'. '§'. }. {'peekingeye1610.png'. '◉'. }. }.
 		table do: [:row | (row at: 1) = name ifTrue: [ ^row at: 2 ] ].
 		^name isEmpty ifTrue: [ '?' ] ifFalse: [ name copyFrom: 1 to: 1 ]
+	)
+	public helpImage = (
+		^images helpImage
+	)
+	public historyImage = (
+		^images historyImage
+	)
+	public homeImage = (
+		^images homeImage
 	)
 	public installStyleRules: rules <String> named: name <String> = (
 		(* HopscotchForHTML5 adds CSS rules to the page. There is no CSS natively, so nothing is done: what such rules styled (the diffs' tints, NATIVE_TEXT_EDITING_DESIGN_2026-12-03.md step 4d) is styled natively through fragments' own protocol. *)
@@ -5653,6 +7129,32 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		out add: (lineOf: s from: start to: s size).
 		^out
 	)
+	loadFramework: name <String> = (
+		(* A framework the process has not loaded (AVKit, for a film's player). *)
+		
+		((global at: 'NSBundle') bundleWithPath: '/System/Library/Frameworks/' , name , '.framework') load
+	)
+	makeControlTarget = (
+		(* An object whose controlAction: gives the AppKit control that sent it to controlAction, and whose colorAction: gives the colour panel to colorAction: the target of the pickers' controls. *)
+		
+		| class |
+		class:: global subclassOf: (global at: 'NSObject')
+			named: 'EastasiaHopscotchControlTarget'.
+		class addMethod: 'controlAction:'
+			implementation: [:target :sender |
+				controlAction isNil ifFalse: [ controlAction value: sender ].
+				nil
+			]
+			types: 'v@:@'.
+		class addMethod: 'colorAction:'
+			implementation: [:target :sender |
+				colorAction isNil ifFalse: [ colorAction value: sender ].
+				nil
+			]
+			types: 'v@:@'.
+		class register.
+		^class new
+	)
 	makeMenuTarget = (
 		(* An object whose menuAction: runs the action of the menu item that sent it, by the item's tag: the target of every native menu item. It answers nil: the method is void, and what the action answered need not be something that can cross to the host. *)
 		
@@ -5667,6 +7169,9 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			types: 'v@:@'.
 		class register.
 		^class new
+	)
+	public mikeImage = (
+		^images mikeImage
 	)
 	public nativeMenuFor: aMenu = (
 		(* aMenu (items, each {label. action}, read with first and last as HopscotchForHTML5 reads them, and #separator) as an NSMenu whose items run their actions. *)
@@ -5732,6 +7237,19 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 						ifFalse: [ RichTextFragment pieces: {{each. style. }. } ]
 				])
 	)
+	public peekingeye1610 = (
+		^images peekingeye1610
+	)
+	pointsOfLength: length = (
+		(* The points a CSS length in pixels gives ('321px', or a number), or nil for any other. *)
+		
+		| digits |
+		length isNil ifTrue: [ ^nil ].
+		length isKindOfString ifFalse: [ ^length ].
+		(length size > 2 and: [ length endsWith: 'px' ]) ifFalse: [ ^nil ].
+		digits:: length copyFrom: 1 to: length size - 2.
+		^[ Integer parse: digits ] on: Error do: [:e | nil ]
+	)
 	public print: fragment <Fragment> titled: name <String> width: w <Number> pageFor: pageBlock <[:Number | Array]> = (
 		(* Print fragment, alone and laid out w pixels wide, with the print panel, whose destinations include Save as PDF, on the pages pageBlock gives for its height in pixels: {paper width. paper height. top and bottom margin. side margin}, in points. A pixel is printed as three quarters of a point, 96 to the inch, as a browser prints a CSS pixel, so that a page's paper and margins leave w pixels across, as HopscotchForHTML5 prints it (where the browser breaks the pages). The pages are drawn here, each a PDF page (the scene in a page's view, its content area scrolled to the page), a page ending above a line or a picture it would cut (breakAfter:within:avoiding:), and PDFKit prints the document they make: the print panel then draws no Newspeak, which could not run while AppKit runs the panel's loop inside a host operation. The print job is named name. With printDestination set (a test's), the document is saved there instead, without the panel. *)
 		
@@ -5794,6 +7312,9 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 			didRunSelector: nil
 			contextInfo: nil
 	)
+	public refreshImage = (
+		^images refreshImage
+	)
 	replace: old <String> with: new <String> in: s <String> ^<String> = (
 		(* s with each occurrence of old replaced by new, left to right. *)
 		
@@ -5819,6 +7340,8 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		host isNil ifTrue: [ ^windowList isEmpty not ].
 		host forgetHostObjects.
 		host prepareHost.
+		menuTarget:: makeMenuTarget.
+		controlTarget:: makeControlTarget.
 		voiceController hostReplaced.
 		any:: false.
 		windowList do: [:w |
@@ -5828,6 +7351,9 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 					]
 			].
 		windowList do: [:w | w showVoiceState ].
+		popover:: nil.
+		hostViews:: List new.
+		hostUsers asArray do: [:each | each hostReplaced ].
 		afterRestoreAction isNil ifFalse: [ afterRestoreAction value ].
 		^any
 	)
@@ -5861,6 +7387,32 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		(* The modifier of keyboard shortcuts on this platform (HopscotchForHTML5 has Ctrl where there is no Mac). *)
 		
 		^'Cmd'
+	)
+	showPopover: v width: w <Number> height: h <Number> under: box <Box> = (
+		(* v, an AppKit view, w by h, in a popover pointing at box from below, which goes when anything outside it is pressed. *)
+		
+		| window controller |
+		window:: topWindowOf: box.
+		window isNil ifTrue: [ ^self ].
+		v setFrameSize: ((global at: 'CGSize') newWithArguments: {w asFloat. h asFloat. }).
+		controller:: (global at: 'NSViewController') alloc init.
+		controller setView: v.
+		popover isNil ifFalse: [ popover close ].
+		popover:: (global at: 'NSPopover') alloc init.
+		
+		(* 1: transient. *)
+		popover setBehavior: 1.
+		popover setContentViewController: controller.
+		popover setContentSize: ((global at: 'CGSize') newWithArguments: {w asFloat. h asFloat. }).
+		
+		(* 3: the edge of greatest y, the bottom one in a flipped view. *)
+		popover showRelativeToRect: (cgRect: (box rect: (tree Rect x: 0
+						y: 0
+						width: box frame width
+						height: box frame height)
+					in: nil))
+			ofView: window view
+			preferredEdge: 3
 	)
 	public synchronizedInbox: topic <String> do: handler <[:String | Object]> = (
 		(* Register the handler for deliveries on `topic` - see
@@ -5918,16 +7470,46 @@ SFSpeechRecognizer is given sound, by an AVCaptureSession whose output calls its
 		updateAllWindows: []
 	)
 	public updateAllWindows: action <[Object]> = (
-		(* Make the change (action), and update every window: each subject's presenter is made again (uiGeneration) and reconciled with the one shown. *)
+		(* Make the change (action), and update every window: each subject's presenter is made again (uiGeneration) and reconciled with the one shown. A window that goes while the others are updated (an embedded one: WindowFragment) is skipped; the current window stays the current one. *)
 		
+		| prior |
 		action value.
 		uiGeneration:: uiGeneration + 1.
-		windowList asArray do: [:w | w updateDisplay ]
+		prior:: currentHopscotchWindow.
+		windowList asArray do: [:w |
+				(windowList includes: w) ifTrue: [ w updateDisplay ]
+			].
+		(windowList includes: prior) ifTrue: [ currentHopscotchWindow:: prior ]
+	)
+	urlAt: uri <String> = (
+		(* An NSURL of uri: a URL, a file's absolute path, or the name of a file in the folders the host's fetcher reads (then in imageDirectories); nil when there is none. *)
+		
+		| manager |
+		(uri includesSubstring: '://') ifTrue: [
+				^(global at: 'NSURL') URLWithString: uri
+			].
+		(uri startsWith: '/') ifTrue: [ ^(global at: 'NSURL') fileURLWithPath: uri ].
+		manager:: (global at: 'NSFileManager') defaultManager.
+		{platformHolder host fetcher directories. imageDirectories. } do: [:dirs |
+				dirs do: [:dir |
+						| path = dir , '/' , uri. |
+						(manager fileExistsAtPath: path) ifTrue: [
+								^(global at: 'NSURL') fileURLWithPath: path
+							]
+					]
+			].
+		^nil
 	)
 	voiceListeningColor ^<Color> = (
 		(* The ground of the microphone button while voice control listens. *)
 		
 		^tree Color r: 0.62 asFloat g: 0.95 asFloat b: 0.62 asFloat
+	)
+	whenColorChosen: action <[:Alien | Object]> = (
+		colorAction:: action
+	)
+	whenControlUsed: action <[:Alien | Object]> = (
+		controlAction:: action
 	)
 	public Window = (
 		(* As HopscotchForHTML5's: the window class applications open. *)

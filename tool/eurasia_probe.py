@@ -78,11 +78,12 @@ def free_port():
 
 
 @contextmanager
-def serve(images):
+def serve(images, documents=None):
     """Stage the IDE page, the VM, the libraries, the icons and the given
     images ({name: path}, served as probes/NAME.eus) in a temporary directory,
     and serve it on localhost with eurasia's scripts/serve-web.py; yields the
-    base URL. The server is stopped and the directory removed afterwards."""
+    base URL. The document zips in the directory documents, if given, are
+    served beside the page, where the IDE looks for the server's documents. The server is stopped and the directory removed afterwards."""
     root = Path(tempfile.mkdtemp(prefix="eurasia-probe-"))
     try:
         for f in PAGE_FILES:
@@ -98,6 +99,8 @@ def serve(images):
         (root / "probes").mkdir()
         for name, path in images.items():
             shutil.copy(path, root / "probes" / f"{name}.eus")
+        if documents:
+            shutil.copytree(documents, root, dirs_exist_ok=True)
         port = free_port()
         server = subprocess.Popen(["python3", str(EURASIA / "scripts" / "serve-web.py"), str(port), str(root)],
                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

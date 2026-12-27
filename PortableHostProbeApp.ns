@@ -1,0 +1,180 @@
+Newspeak3
+'Root'
+class PortableHostProbeApp packageUsing: manifest = (
+	(* One image on every host (PORTABLE_IMAGES_DESIGN_2026-12-20.md; tool/portable-images/host.sh): what the program holds of the platform's host services and clock goes on working after the image, saved while it runs, continues on another host. At each launch it runs the same checks with the objects it got at the first one, then saves itself as portable-host.eus. A line ''ok: ...'' or ''FAILED: ...'' for each, and ''hop <n> done'' at the end. *)
+	
+	|
+		private platform
+		private host
+		private settings
+		private secrets
+		private fetcher
+		private zip
+		private git
+		private repository
+		private clock
+		private count <[]>
+		private hop <Integer> ::= 0.
+		private visited <List[Symbol]> (* The families of hosts it ran on before. *)
+		private lastSession
+		private fileText <String>
+		private waitersRun <Integer> ::= 0.
+	|
+) (
+	private actors = (
+		^platform actors
+	)
+	check: what <String> that: condition <Boolean> = (
+		((condition = true ifTrue: [ 'ok: ' ] ifFalse: [ 'FAILED: ' ]) , 'hop ' , hop printString , ' (' , platform operatingSystem , ') ' , what) out
+	)
+	checkFile = (
+		^actors Promise when: (host ideFileText: 'custom-post.js')
+			fulfilled: [:text |
+				nil = fileText ifTrue: [ fileText:: text ].
+				check: 'a file of the IDE''s reads the same on every host'
+					that: (text size > 100 and: [ text = fileText ])
+			]
+	)
+	checkRepository = (
+		| before = visited includes: family. |
+		^actors Promise when: repository isInitialized
+			fulfilled: [:there |
+				check: 'the repository held is this host''s own' that: there = before.
+				actors Promise when: (there ifTrue: [ actors Promise fulfilled: nil ]
+						ifFalse: [
+							actors Promise when: repository init
+								fulfilled: [:x |
+									repository writeFile: 'where.txt' contents: platform operatingSystem
+								]
+						])
+					fulfilled: [:y |
+						actors Promise when: (repository readFile: 'where.txt')
+							fulfilled: [:text |
+								check: 'the repository held keeps this host''s files'
+									that: text = platform operatingSystem
+							]
+					]
+			]
+	)
+	checkSecrets = (
+		(* Read before anything is written, so nothing of another program's is touched. *)
+		
+		| secret = secrets at: 'key'. |
+		(visited includes: family) ifTrue: [
+				check: 'a secret kept on this host is found again'
+					that: secret = platform operatingSystem
+			]
+			ifFalse: [
+				check: 'another host''s secret did not travel' that: secret isNil.
+				secrets at: 'key' put: platform operatingSystem
+			]
+	)
+	checkServices = (
+		| s = platform js hostSession. t |
+		('hop ' , hop printString , ': ' , platform operatingSystem , ', ' , s family , ', ' , platform vmName) out.
+		check: 'the host session is one object while it lasts'
+			that: s == platform js hostSession.
+		check: 'and a new one in a new host' that: (s == lastSession) not.
+		lastSession:: s.
+		check: 'the platform''s host is the one held' that: host == platform host.
+		check: 'an action held changes a setting that moved with the image'
+			that: count value = (hop + 1) printString.
+		check: 'and new settings under the prefix see it'
+			that: ((platform host settingsFor: 'ns_portable_probe_') at: 'count') = (hop + 1) printString.
+		t:: clock now.
+		check: 'the clock held tells the time'
+			that: (t > 1798000000000 and: [ t < 4000000000000 ]).
+		check: 'and the zone'
+			that: ((clock zoneOffsetAt: t) abs <= 50400 and: [
+					(clock zoneNameAt: t) size > 0
+				]).
+		check: 'the git service held is this host''s'
+			that: git opensCheckouts = (family = #objectiveC).
+		checkSecrets
+	)
+	checkZip = (
+		| writer = zip writer. |
+		writer add: 'a/b.txt' string: 'portable'.
+		^actors Promise when: writer bytes
+			fulfilled: [:bytes |
+				actors Promise when: (zip read: bytes)
+					fulfilled: [:archive |
+						check: 'the zip service held writes and reads'
+							that: (archive entryNamed: 'a/b.txt') string = 'portable'
+					]
+			]
+	)
+	private family = (
+		^platform js hostSession family
+	)
+	public main: p args: args = (
+		platform:: p.
+		platform js hostSession family = #none ifTrue: [
+				
+				(* The command line has no host services, and says so. *)
+				[ (platform host settingsFor: 'x') at: 'y' ] on: Error
+					do: [:e | e messageText out ].
+				('system ' , platform operatingSystem) out.
+				^self
+			].
+		host:: platform host.
+		settings:: host settingsFor: 'ns_portable_probe_'.
+		secrets:: host secretsFor: 'ns_probe_portable_'.
+		fetcher:: host fetcher.
+		zip:: host zip.
+		git:: host git.
+		repository:: git repositoryNamed: 'portable-probe'.
+		clock:: platform clock.
+		visited:: platform collections List new.
+		settings at: 'count' put: '0'.
+		count:: [
+			settings at: 'count'
+				put: ((Integer parse: (settings at: 'count')) + 1) printString.
+			settings at: 'count'
+		].
+		visit
+	)
+	save = (
+		actors Promise when: (actors saveImage: 'portable-host.eus')
+			fulfilled: [:outcome |
+				outcome = #restored ifTrue: [
+						hop:: hop + 1.
+						visit
+					]
+					ifFalse: [ ('hop ' , hop printString , ' done') out ]
+			]
+			broken: [:e | check: 'saving: ' , e printString that: false ]
+	)
+	visit = (
+		checkServices.
+		actors Promise when: checkFile
+			fulfilled: [:a |
+				actors Promise when: checkZip
+					fulfilled: [:b |
+						actors Promise when: checkRepository
+							fulfilled: [:c | whenChecked ]
+							broken: [:e | check: 'the repository: ' , e printString that: false ]
+					]
+					broken: [:e | check: 'the zip service: ' , e printString that: false ]
+			]
+			broken: [:e | check: 'the file: ' , e printString that: false ]
+	)
+	whenChecked = (
+		(* The action waiting for the host is given just before the save, so the image takes it along: if the host was not ready by then, it runs in the next one. Either way it runs once, perhaps a while after the first use of a service there; two seconds are enough to see whether it runs, and whether it runs again. *)
+		
+		actors Timer after: 2000
+			do: [
+				check: 'an action that waited for the host ran once (' , waitersRun printString , ')'
+					that: waitersRun = (hop min: 1).
+				waitersRun:: 0.
+				(visited includes: family) ifFalse: [ visited add: family ].
+				save.
+				host whenReady: [:h |
+						waitersRun:: waitersRun + 1.
+						h == host ifFalse: [ check: 'whenReady: gives the host held' that: false ].
+						nil
+					].
+				nil
+			]
+	)
+) : ()

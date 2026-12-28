@@ -207,7 +207,7 @@ Copyright Gilad Bracha 2022-2025 *)
 
 The one bit of fragment protocol a Document carries is the parent slot and #shell: the editor or viewer that shows the document becomes its parent (Evaluator>>displayedIn:), which is what lets navigation (#enterSubject: and friends, inherited from FragmentFactory) work from document code.
 
-The document's code also reaches the IDE's Root namespace, in support of literate programming: #doesNotUnderstand: looks names up there.
+A document has a namespace of its own (namespace), the classes and documents it carries, and a context, the namespace it was opened in (DOCUMENT_NAMESPACES_PLAN_2026-12-25.md). In support of literate programming its code reaches them by name: #doesNotUnderstand: looks a name up in the namespace, then in the context, and so on out to Root.
 
 Its editor (twoViewEditorSubject) shows the source in the raw view and the live editor (AmpleforthEditor) in the live view, each updating the other; its viewer shows it read-only (viewerFragment). It is saved as a zip folder: NAME/NAME.ems, the source; NAME/NAME.ns, its class, as the source of its module (moduleSource; NAME/NAME.class in a zip saved before 2026-12-20, which loads too); its media (createFolderWithAncestors:). Documents>>loadDocument: loads one.
 
@@ -239,10 +239,17 @@ Media resources (image, video or audio) are in the mediaRegistry, keyed by name,
 	) (
 		lazy private ampletKeepers = (* The keepers of the subjects of the amplets being run, innermost last (within:do:): lazy, so that a live document (a hot-load) gains it. *) List new.
 		lazy public contentsChanged = Duct new.
+		lazy public namespace <DocumentNamespace> = (* The document's own namespace: the classes and documents it carries. Its at: and at:ifAbsent: look a name up there, then in the document's context, and so on out to Root: what a name means to the document. The context is its parent. Lazy, so that a live document (a hot-load) gains it. *) theIDE namespacing freshNamespaceOfDocumentIn: Root.
 		public = other ^<Boolean> = (
-			(* Documents are equal iff they have the same name and contents; the viewer/editor update logic relies on this. *)
+			(* Documents are equal iff they have the same name and contents, the same class, and the same context; the viewer/editor update logic and the navigation history rely on this. Documents of one name can be open in several contexts, and may differ only in their classes or in what they carry. *)
 			
-			^name = other name and: [ contents = other contents ]
+			self == other ifTrue: [ ^true ].
+			(other isKindOfDocument and: [
+					name = other name and: [ contents = other contents ]
+				]) ifFalse: [ ^false ].
+			^context == other context and: [
+					mirror getClass reflectee == other mirror getClass reflectee
+				]
 		)
 		public addClassFromSource: src <String> = (
 			| b <MixinBuilder> = mirror getClass mixin asBuilder. |
@@ -478,17 +485,16 @@ media. *)
 				classBody: classBody
 				inheriting: mirror getClass superclass reflectee. |
 			mediaRegistry keysAndValuesDo: [:k :v | clone mediaRegistry at: k put: v ].
+			clone openAs: self.
 			^clone
 		)
 		public cloneNamed: newName <String> ^<Document> = (
-			(* Duplicate: a copy of this document named newName, of a class of its own, a copy of this one's (cloneButDontInstall:), so that its class can change without changing this one's; bound in Root iff this document is. To share the class, make an instance instead (instanceNamed:). *)
+			(* Duplicate: a copy of this document named newName, of a class of its own, a copy of this one's (cloneButDontInstall:), so that its class can change without changing this one's; bound in this document's context iff this document is. To share the class, make an instance instead (instanceNamed:). *)
 			
 			| clone = cloneButDontInstall: newName. |
 			
-			(* Iff this is a top level document, install the clone *)
-			(ide namespacing Root at: name ifAbsent: []) = self ifTrue: [
-					ide namespacing Root at: newName put: clone
-				].
+			(* Iff this document is bound in its context, install the clone there *)
+			isBound ifTrue: [ context at: newName put: clone ].
 			^clone
 		)
 		collapsedClass: klass <Behavior | ClassMirror | ClassDeclarationMirror | MixinMirror | Symbol | Array[Symbol]> = (
@@ -500,6 +506,20 @@ media. *)
 			| toggle = collapsed: (link: klass name action: [ toggle expand ])
 				expanded: (exemplarPresenter: klass). |
 			^toggle
+		)
+		public context ^<Namespace | Map[Symbol, Object]> = (
+			(* The namespace the document was opened in: Root, another namespace, or that of the document that carries it. What it does not find in its own namespace it looks up there. Never saved. *)
+			
+			^namespace parent
+		)
+		public context: ns <Namespace | Map[Symbol, Object]> = (
+			(* The document is opened in ns. Set right after it is made, before its class reads its contents (loadContentsUsingFolder:ifSuccess:ifFail:). *)
+			
+			namespace parent: ns
+		)
+		contextSubject ^<NamespaceSubject> = (
+			^NamespaceSubject onModel: context
+				key: (context == Root ifTrue: [ #Root ] ifFalse: [ #Context ])
 		)
 		public createFolderWithAncestors: ancestors = (
 			(* The zip folder of the document: its source, the modules of its class and of the classes that class inherits from (moduleSources), its
@@ -526,7 +546,8 @@ media (host bytes, by the folder their names say: mediaFolderFor:), and what the
 			^folder
 		)
 		doesNotUnderstand: message = (
-			^Root at: message selector ifAbsent: [ super doesNotUnderstand: message ]
+			^namespace at: message selector
+				ifAbsent: [ super doesNotUnderstand: message ]
 		)
 		editors = (
 			(* The Emmanuel editing modules (AmpleforthEditor's), shared by all documents. *)
@@ -583,7 +604,7 @@ document. *)
 			
 			outer Documents generalize: self
 				to: template
-				into: (NamespaceSubject onModel: Root key: #Root)
+				into: contextSubject
 				ifSuccess: successBlock
 				ifFailure: failureBlock
 		)
@@ -624,16 +645,20 @@ bothered writing code for mortals like you to use?</p>'
 			
 			| instance = class named: newName asSymbol contents: contents. |
 			mediaRegistry keysAndValuesDo: [:k :v | instance mediaRegistry at: k put: v ].
+			instance openAs: self.
 			^instance
 		)
 		public instanceNamed: newName <String> ^<Document> = (
-			(* A new document named newName of this document's own class (instanceButDontInstall:), bound in Root iff this document is, as cloneNamed: binds its copy. *)
+			(* A new document named newName of this document's own class (instanceButDontInstall:), bound in this document's context iff this document is, as cloneNamed: binds its copy. *)
 			
 			| instance = instanceButDontInstall: newName. |
-			(ide namespacing Root at: name ifAbsent: []) = self ifTrue: [
-					ide namespacing Root at: newName put: instance
-				].
+			isBound ifTrue: [ context at: newName put: instance ].
 			^instance
+		)
+		public isBound ^<Boolean> = (
+			(* Whether the document's name is bound to it, this very document and not an equal one, in its context. A slide is not, nor is a document no one has installed. *)
+			
+			^(ide namespacing bindingOf: name in: context ifAbsent: [ nil ]) == self
 		)
 		public isKindOfDocument ^<Boolean> = (
 			^true
@@ -699,7 +724,7 @@ bothered writing code for mortals like you to use?</p>'
 		)
 		mirrorFor: cd <Behavior | ClassMirror | ClassDeclarationMirror | MixinMirror | Symbol | Array[Symbol]> ^<ClassDeclarationMirror> = (
 			cd isKindOfString ifTrue: [
-					^(ClassMirror reflecting: (Root at: cd)) mixin declaration
+					^(ClassMirror reflecting: (namespace at: cd)) mixin declaration
 				].
 			cd isKindOfBehavior ifTrue: [
 					^(ClassMirror reflecting: cd) mixin declaration
@@ -729,7 +754,7 @@ Canonical as classSource is, and for the same reason: a document's code is reass
 			^out
 		)
 		mustBeLoaded: className = (
-			Root at: className
+			namespace at: className
 				ifAbsent: [
 					alert: className , ' is not loaded, but the presentation requires it. Please load it now.'
 				]
@@ -796,6 +821,12 @@ library's styles, and its stylesheet's. *)
 			^({'emphasis'. 'strong'. 'strikethrough'. 'subscript'. 'superscript'. 'code'. } includes: x) or: [
 					stylesheet isStyle: x
 				]
+		)
+		public openAs: d <Document> = (
+			(* Open this document, a new copy or instance of d, as d is: in the same context, its own namespace holding what d's does (the same classes and documents, shared until the copy is saved and loaded). *)
+			
+			context: d context.
+			d namespace keysAndValuesDo: [:k :v | namespace at: k put: v ]
 		)
 		public paperStylesheet = (
 			(* The core library's semantic vocabulary only: a paper's. *)
@@ -953,11 +984,11 @@ editor shows the last one that did, dimmed. *)
 			mutateContentsTo: s from: origin
 		)
 		public specializeAs: newName <String> ifSuccess: successBlock <[:Document | Object]> ifFailure: failureBlock <[:String | Object]> = (
-			(* Give this document a class of its own named newName, a subclass of its class, keeping what it holds (Documents>>specialize:as:into:ifSuccess:ifFailure:); the specialized document replaces this one in Root if this one is bound there. *)
+			(* Give this document a class of its own named newName, a subclass of its class, keeping what it holds (Documents>>specialize:as:into:ifSuccess:ifFailure:); the specialized document replaces this one in its context if this one is bound there. *)
 			
 			outer Documents specialize: self
 				as: newName
-				into: (NamespaceSubject onModel: Root key: #Root)
+				into: contextSubject
 				ifSuccess: successBlock
 				ifFailure: failureBlock
 		)
@@ -987,7 +1018,7 @@ look: [:p :args | p textColor: 'crimson']. *)
 		public transclone: documentName <Symbol> as: newName <Symbol> = (
 			(* Transclude a new document named newName of the class of the document named documentName, a template (instanceNamed:), starting from its source. *)
 			
-			^transclude: ((ide namespacing Root at: documentName) instanceNamed: newName) name
+			^transclude: ((namespace at: documentName) instanceNamed: newName) name
 		)
 		transclude: documentName <String> ^<Fragment> = (
 			(* Eager transclusion. Deploy-aware: the returned WebTransclusionFragment
@@ -1020,7 +1051,7 @@ look: [:p :args | p textColor: 'crimson']. *)
 		     transcludePresenterFor: gives. For the deliberate "show the document as an
 		     object" case. *)
 			
-			^(ObjectSubject onModel: (ObjectMirror reflecting: (ide namespacing Root at: documentName))) presenter
+			^(ObjectSubject onModel: (ObjectMirror reflecting: (namespace at: documentName))) presenter
 		)
 		transcludeEditor: documentName <String> ^<Fragment> = (
 			(* Eager transclusion as a full EDITOR, editable in place. Analogous to
@@ -1036,7 +1067,7 @@ look: [:p :args | p textColor: 'crimson']. *)
 			(* Lazy transclusion as a full EDITOR, editable in place. Analogous to
 	     transcludeFromServer:. *)
 			
-			| live = (ide namespacing Root at: name ifAbsent: [ nil ]) isNil ifFalse: [
+			| live = (namespace at: name ifAbsent: [ nil ]) isNil ifFalse: [
 					transcludeEditorPresenterFor: name
 				]
 				ifTrue: [
@@ -1055,7 +1086,7 @@ look: [:p :args | p textColor: 'crimson']. *)
 			(* The bare live EDITOR of the named document: full editor chrome, editable
      in place. Used by transcludeEditor:/transcludeEditorFromServer:. *)
 			
-			^(DocumentSubject onModel: (ide namespacing Root at: documentName)) presenter
+			^(DocumentSubject onModel: (namespace at: documentName)) presenter
 		)
 		transcludeFromServer: name <String> ^<Fragment> = (
 			(* Lazy transclusion. Present the named document directly if already
@@ -1065,7 +1096,7 @@ look: [:p :args | p textColor: 'crimson']. *)
      bare name is looked up in the folder this document came from (serverPathOf:). Deploy-aware: the returned WebTransclusionFragment
      renders normally, but the web-deploy emits a link to the child's page. *)
 			
-			| local = documentNameOfServerPath: name. live = (ide namespacing Root at: local
+			| local = documentNameOfServerPath: name. live = (namespace at: local
 				ifAbsent: [ nil ]) isNil ifFalse: [ transcludePresenterFor: local ]
 				ifTrue: [
 					asyncContent: [:fill <[:Fragment | Object]> |
@@ -1089,7 +1120,7 @@ look: [:p :args | p textColor: 'crimson']. *)
      a global top-level presenter can dictate it. For editable in-place embedding,
      the author writes transcludeEditor: instead. *)
 			
-			^(DocumentViewerSubject onModel: (ide namespacing Root at: documentName)) presenter
+			^(DocumentViewerSubject onModel: (namespace at: documentName)) presenter
 		)
 		public tree = (
 			(* The tree of the source, interpreted with the document's library
@@ -1105,6 +1136,11 @@ unchanged: a bibliography's is read by the documents that cite it. *)
 		)
 		public twoViewEditorSubject = (
 			^emmanuel EmmanuelEditorSubject onModel: self
+		)
+		public unbind = (
+			(* Remove the document from its context, if its name is bound to it there: Delete. Another document of the same name, there or elsewhere, stays. *)
+			
+			isBound ifTrue: [ context removeKey: name ]
 		)
 		URL = (
 			^outer Documents URL
@@ -1221,6 +1257,13 @@ background when a color is chosen, and a button that removes it. *)
 					respondToDelete
 				]. }. }
 		)
+		documentContextSubject ^<NamespaceSubject> = (
+			(* The context of the document shown, the namespace its commands (New from Template and the like) work in. *)
+			
+			| c = subject document context. |
+			^NamespaceSubject onModel: c
+				key: (c == Root ifTrue: [ #Root ] ifFalse: [ #Context ])
+		)
 		followItems = (
 			(* Whether each of the document's views follows the caret in the
 other. *)
@@ -1283,7 +1326,7 @@ menu of them). *)
 		)
 		respondToDelete = (
 			updateGUI: [
-					Root removeKey: subject name.
+					subject document unbind.
 					enterSubject: NamespaceSubject new
 				]
 		)
@@ -1308,12 +1351,14 @@ menu of them). *)
 				]
 		)
 		respondToGeneralizeTo: templateName <String> = (
-			(* Make this document a document of the class of the document templateName (NamespaceSubject>>generalizeDocumentNamed:to:ifSuccess:ifFailure:), and open it, which replaces this one in Root. *)
+			(* Make this document a document of the class of the document templateName (NamespaceSubject>>generalizeDocumentNamed:to:ifSuccess:ifFailure:), and open it, which replaces this one in its context. *)
 			
 			| n = subject name. |
-			(NamespaceSubject onModel: Root key: #Root) generalizeDocumentNamed: n
+			documentContextSubject generalizeDocumentNamed: n
 				to: templateName
-				ifSuccess: [ enterSubject: (DocumentSubject onModel: (Root at: n asSymbol)) ]
+				ifSuccess: [
+					enterSubject: (DocumentSubject onModel: (subject document context at: n asSymbol))
+				]
 				ifFailure: [:m | ('Generalize: ' , m) out ]
 		)
 		respondToInspectDocument = (
@@ -1347,17 +1392,17 @@ menu of them). *)
 			twoViewEditor respondToMakeSuperscript
 		)
 		respondToNewFromTemplate = (
-			(* Ask for a name, and make a new document of this document's class with it (New from Template, NamespaceSubject>>addDocumentNamed:from:ifSuccess:ifFailure:), in Root, and open it. *)
+			(* Ask for a name, and make a new document of this document's class with it (New from Template, NamespaceSubject>>addDocumentNamed:from:ifSuccess:ifFailure:), in this document's context, and open it. *)
 			
 			| template = subject name. |
 			enterSubject:: ide browsing InteractionSubject prompt: 'A new document of the class of ' , template , ', named:'
 				default: 'MyDocument'
 				onAccept: [:n |
 					(n isNil or: [ n isEmpty ]) ifFalse: [
-							(NamespaceSubject onModel: Root key: #Root) addDocumentNamed: n
+							documentContextSubject addDocumentNamed: n
 								from: template
 								ifSuccess: [
-									enterSubject: (DocumentSubject onModel: (Root at: n asSymbol))
+									enterSubject: (DocumentSubject onModel: (subject document context at: n asSymbol))
 								]
 								ifFailure: [:m | ('New from Template: ' , m) out ]
 						]
@@ -1390,11 +1435,13 @@ print dialog's destinations). *)
 			twoViewEditor respondToShowIt
 		)
 		respondToSpecialize = (
-			(* Give this document a class of its own, named after it, a subclass of its class (NamespaceSubject>>specializeDocumentNamed:ifSuccess:ifFailure:), and open the specialized document, which replaces this one in Root. *)
+			(* Give this document a class of its own, named after it, a subclass of its class (NamespaceSubject>>specializeDocumentNamed:ifSuccess:ifFailure:), and open the specialized document, which replaces this one in its context. *)
 			
 			| n = subject name. |
-			(NamespaceSubject onModel: Root key: #Root) specializeDocumentNamed: n
-				ifSuccess: [ enterSubject: (DocumentSubject onModel: (Root at: n asSymbol)) ]
+			documentContextSubject specializeDocumentNamed: n
+				ifSuccess: [
+					enterSubject: (DocumentSubject onModel: (subject document context at: n asSymbol))
+				]
 				ifFailure: [:m | ('Specialize: ' , m) out ]
 		)
 		respondToStrikethrough = (
@@ -1404,12 +1451,14 @@ print dialog's destinations). *)
 			twoViewEditor respondToUnderline
 		)
 		respondToUpdateFromTemplate: templateName <String> = (
-			(* Give this document the class of the document templateName as it is now (Update from Template, NamespaceSubject>>updateDocumentNamed:fromTemplate:ifSuccess:ifFailure:), and open the updated document, which replaces this one in Root. *)
+			(* Give this document the class of the document templateName as it is now (Update from Template, NamespaceSubject>>updateDocumentNamed:fromTemplate:ifSuccess:ifFailure:), and open the updated document, which replaces this one in its context. *)
 			
 			| n = subject name. |
-			(NamespaceSubject onModel: Root key: #Root) updateDocumentNamed: n
+			documentContextSubject updateDocumentNamed: n
 				fromTemplate: templateName
-				ifSuccess: [ enterSubject: (DocumentSubject onModel: (Root at: n asSymbol)) ]
+				ifSuccess: [
+					enterSubject: (DocumentSubject onModel: (subject document context at: n asSymbol))
+				]
 				ifFailure: [:m | ('Update from Template: ' , m) out ]
 		)
 		saveDocumentButton = (
@@ -1524,16 +1573,15 @@ not offer it: its template's stylesheet lacks it. *)
 	)
 	public class DocumentSubject onModel: m <Document> = Subject onModel: m (
 	) (
-		addRootReferencesIn: src <String> to: names <Set[String]> = (
-			(* Each name the code src reaches with a literal Root at: (#Name, #'Name' or
-     'Name'); a computed one (Root at: n) names nothing. *)
+		addReferencesIn: src <String> by: send <String> to: names <Set[String]> = (
+			(* Each name that follows send, the text of a message up to its argument, in src as a literal (addRootReferencesIn:to:). *)
 			
 			| i |
 			src isNil ifTrue: [ ^self ].
-			i:: src indexOf: 'Root at:' startingAt: 1.
+			i:: src indexOf: send startingAt: 1.
 			[ i > 0 ] whileTrue: [
 					| j start |
-					j:: i + 8.
+					j:: i + send size.
 					[ j <= src size and: [ (src copyFrom: j to: j) = ' ' ] ] whileTrue: [
 							j:: j + 1
 						].
@@ -1546,7 +1594,15 @@ not offer it: its template's stylesheet lacks it. *)
 							j:: j + 1
 						].
 					j > start ifTrue: [ names add: (src copyFrom: start to: j - 1) ].
-					i:: src indexOf: 'Root at:' startingAt: j
+					i:: src indexOf: send startingAt: j
+				]
+		)
+		addRootReferencesIn: src <String> to: names <Set[String]> = (
+			(* Each name the code src reaches with a literal Root at: or namespace at: (#Name, #'Name' or
+     'Name'); a computed one (Root at: n) names nothing. *)
+			
+			{'Root at:'. 'namespace at:'. } do: [:send |
+					addReferencesIn: src by: send to: names
 				]
 		)
 		public cloneNamed: n <String>
@@ -1581,11 +1637,11 @@ not offer it: its template's stylesheet lacks it. *)
 			
 			(* The document's bibliographies (bibliography:) too. *)
 			candidates addAll: document bibliographyNames.
-			^(ide namespacing Root keys select: [:k <String> |
+			^(namesInScope asArray select: [:k <String> |
 					(candidates includes: k) and: [
 							(ide standardPreludeMessages includes: k) not
 						]
-				]) select: [:k <String> | (ide namespacing Root at: k) isKindOfDocument ]
+				]) select: [:k <String> | (document namespace at: k) isKindOfDocument ]
 		)
 		collectEagerTransclusionsOf: frag into: result <List[String]> = (
 			(* A bare presenter of a document in Root (what transcludeEditorPresenterFor:
@@ -1662,9 +1718,9 @@ not offer it: its template's stylesheet lacks it. *)
 			^DocumentPresenter onDocumentSubject: self
 		)
 		dependenciesUsing: exprs <List[String]> ^<List> = (
-			(* Obtain all non-standard entries in the root namespace. *)
+			(* Obtain all non-standard entries in scope in the document. *)
 			
-			| nonstandardNames <List> = ide namespacing Root keys select: [:k <String> |
+			| nonstandardNames <List> = namesInScope asArray select: [:k <String> |
 					(ide standardPreludeMessages includes: k) not
 				]. importedNames <List[String]> = 
 			(* Intersect with any potential imports, yielding a conservative list of the names of the document's non-standard dependencies *)
@@ -1673,13 +1729,13 @@ not offer it: its template's stylesheet lacks it. *)
 				]. |
 			
 			(* Lookup the values of the dependencies and return them *)
-			^importedNames collect: [:k <String> | ide namespacing Root at: k ]
+			^importedNames collect: [:k <String> | document namespace at: k ]
 		)
 		public document ^<Document> = (
 			^model
 		)
 		documentPresentedBy: frag ^<Document | Nil> = (
-			(* The document a presenter frag presents, when it is one in Root: a
+			(* The document a presenter frag presents, when it is the one its name means to this document: a
      DocumentSubject's (its viewer or editor), or an ObjectSubject's on a
      document. Nil for anything else, this document included. *)
 			
@@ -1691,7 +1747,7 @@ not offer it: its template's stylesheet lacks it. *)
 			d isNil ifTrue: [ ^nil ].
 			d isKindOfDocument ifFalse: [ ^nil ].
 			d == document ifTrue: [ ^nil ].
-			(ide namespacing Root at: d name ifAbsent: [ nil ]) == d ifFalse: [ ^nil ].
+			(document namespace at: d name ifAbsent: [ nil ]) == d ifFalse: [ ^nil ].
 			^d
 		)
 		eagerTransclusionsIn: exprs <List[String]> ^<List[String]> = (
@@ -1790,6 +1846,11 @@ not offer it: its template's stylesheet lacks it. *)
 		public name ^<String> = (
 			^document name
 		)
+		namesInScope ^<Set[Symbol]> = (
+			(* Every name the document's code can reach (Document>>namespace). *)
+			
+			^ide namespacing namesVisibleIn: document namespace
+		)
 		potentialImportsUsing: exprs <List[String]> ^<Set[String]> = (
 			| importCandidates <Set[String]> = Set new. |
 			gatherMessagesOf: document mirror getClass mixin declaration
@@ -1829,7 +1890,7 @@ not offer it: its template's stylesheet lacks it. *)
 				].
 			embeddedDocs do: [:dn <String> |
 					(ancestors includes: dn) ifFalse: [
-							| d <Document> = ide namespacing Root at: dn ifAbsent: [ nil ]. |
+							| d <Document> = document namespace at: dn ifAbsent: [ nil ]. |
 							d isNil ifFalse: [
 									| deeper <Set[String]> = Set new. |
 									deeper addAll: ancestors.
@@ -2745,6 +2806,7 @@ PDF (the print dialog's destinations): a view made for printing. *)
 				classBody: (classFile isNil ifTrue: [ '()()' ] ifFalse: [ classFile string ])
 				inheriting: (superclassIn: archive named: n).
 			registry keysAndValuesDo: [:k :v | d mediaRegistry at: k put: v ].
+			d context: namespace model.
 			namespace model at: n put: d.
 			d
 		] on: Error
@@ -3169,7 +3231,9 @@ PDF (the print dialog's destinations): a view made for printing. *)
 	reload: d <Document> withModules: modules <List[String]> into: ns <NamespaceSubject> ifSuccess: successBlock <[:Document | Object]> ifFailure: failureBlock <[:String | Object]> = (
 		(* Remake d with the classes of modules, a chain of module sources, the one nearest Document first (Document>>moduleSources), through its archive: d is written as a save writes it, but with modules as its classes (Document>>createFolderWithModules:), and loaded again, so that everything d keeps (its source, its media, and what its class saves in contents/, a deck's slides) is kept. The new document replaces d in ns if d is bound there, and is answered to successBlock. The continuations may run in JavaScript's callbacks, so they signal nothing and contain no ^. *)
 		
-		| n = d name. previous = ns model at: n ifAbsent: [ nil ]. restore |
+		| n = d name. previous = ide namespacing bindingOf: n
+			in: ns model
+			ifAbsent: [ nil ]. restore |
 		restore:: [
 			previous isNil ifTrue: [ ns model removeKey: n ifAbsent: [ nil ] ]
 				ifFalse: [ ns model at: n put: previous ]

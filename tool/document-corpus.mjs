@@ -17,11 +17,23 @@ const write = (kind, path, ext, data) => {
   writeFileSync(file, data);
 };
 
-// What the name n means to the page's document code: Root's. Leaves in
-// corpusOut nil, or the kind, a newline, and the source.
-const SETUP = `platformHolder js global at: #corpusResolve put: [:n |
+// corpusTop(name) and corpusInto(folder, name) choose a document, as its place in
+// the zip does: the one loaded, then a document carried by the one chosen
+// ('documents'), or a slide of it ('contents'); corpusOut is then 'found' or
+// not. corpusResolve(n) leaves in corpusOut what n means to that document
+// (Document>>namespace): 'absent', or the kind, a newline, and the source.
+const SETUP = `| doc | platformHolder js global at: #corpusTop put: [:n |
+  doc:: namespacing Root at: n asSymbol ifAbsent: [ nil ].
+  platformHolder js global at: #corpusOut put: (doc isNil ifTrue: [ 'none' ] ifFalse: [ 'found' ]). nil ].
+platformHolder js global at: #corpusInto put: [:folder :n |
+  | next |
+  next:: [ folder = 'contents' ifTrue: [ | found | doc presentation slides do: [:s | s name asString = n ifTrue: [ found:: s ] ]. found ]
+    ifFalse: [ doc namespace at: n asSymbol ifAbsent: [ nil ] ] ] on: Error do: [:e | nil ].
+  doc:: next.
+  platformHolder js global at: #corpusOut put: (doc isNil ifTrue: [ 'none' ] ifFalse: [ 'found' ]). nil ].
+platformHolder js global at: #corpusResolve put: [:n |
   | v out |
-  v:: namespacing Root at: n asSymbol ifAbsent: [ nil ].
+  v:: doc isNil ifTrue: [ namespacing Root at: n asSymbol ifAbsent: [ nil ] ] ifFalse: [ doc namespace at: n asSymbol ifAbsent: [ nil ] ].
   out:: [ v isNil ifTrue: [ 'absent' ] ifFalse: [
     v isKindOfClass ifTrue: [ 'class
 ' , (platformHolder mirrors ClassMirror reflecting: v) mixin declaration source ] ifFalse: [
@@ -127,22 +139,26 @@ async function recordDocument(p, job, result) {
   const after = await keys(p);
   result.root = { added: [...after].filter((k) => !before.has(k)).sort(), removed: [...before].filter((k) => !after.has(k)).sort() };
   const t2 = Date.now();
-  // What the names mean, asked before anything is shown.
-  const wanted = new Set(job.carried);
-  for (const words of Object.values(job.words)) for (const w of words) if (after.has(w) && !before.has(w)) wanted.add(w);
-  const found = await resolve(p, [...wanted]);
-  const known = new Set(job.known);
-  const describe = (n) => {
-    const f = found[n];
-    if (!f) return before.has(n) && after.has(n) ? "the IDE's" : "absent";
-    return ide[n] && ide[n][1] === f[1] ? "the IDE's" : f.join(" ");
-  };
-  result.root.changed = job.carried.filter((n) => before.has(n) && describe(n) !== "the IDE's");
+  // What the names mean to each document, asked before anything is shown.
+  const known = new Set(job.known), carried = new Set(job.carried);
+  const describe = (n, found) => !found[n] ? (before.has(n) && after.has(n) && !carried.has(n) ? "the IDE's" : "absent")
+    : ide[n] && ide[n][1] === found[n][1] ? "the IDE's" : found[n].join(" ");
+  // What was the IDE's before the load, and no document brings, is still.
+  const asked = (n) => carried.has(n) || (after.has(n) ? !before.has(n) : known.has(n));
+  const inRoot = await resolve(p, job.carried.filter((n) => before.has(n)));
+  result.root.changed = job.carried.filter((n) => before.has(n) && describe(n, inRoot) !== "the IDE's");
   result.names = {};
   for (const [path, words] of Object.entries(job.words)) {
-    const own = {};
-    for (const w of words) if (after.has(w) || known.has(w)) own[w] = describe(w);
-    result.names[path || job.name] = own;
+    await p.js(`corpusTop(${name})`);
+    let at = await p.js("corpusOut");
+    for (const step of path.split("!").slice(1)) {
+      const cut = step.indexOf("/");
+      if (at === "found") at = await p.js(`corpusInto(${JSON.stringify(step.slice(0, cut))}, ${JSON.stringify(step.slice(cut + 1))}); corpusOut`);
+    }
+    const mine = words.filter((w) => after.has(w) || known.has(w) || carried.has(w));
+    const found = await resolve(p, mine.filter(asked));
+    const own = result.names[path || job.name] = Object.fromEntries(mine.map((w) => [w, describe(w, found)]));
+    if (at !== "found") own["(this document)"] = "not found";
   }
   const t3 = Date.now();
   if (result.load === "loaded " + job.name) {

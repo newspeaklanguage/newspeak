@@ -276,6 +276,20 @@ class HopscotchWebIDE packageUsing: manifest = (
 			
 			^'on ' , aPlatform vmName , ' — ' , BuildInfo version , ', built ' , aPlatform buildTime , BuildInfo dirty
 		)
+		classesReplacedBy: builders <Array[ClassDeclarationBuilder]> in: namespace ^<Map[Symbol, Class]> = (
+			(* The classes of namespace itself that installing builders into it replaces, by the builders' names. A builder made from source replaces the class of its name. One made from a class replaces that class, and no other: if namespace has a different one of the name, the builder's own is changed where it is. *)
+			
+			| result = Map new. |
+			builders do: [:b |
+					| entry = namespacing bindingOf: b name asSymbol
+						in: namespace
+						ifAbsent: [ nil ]. existing = existingMixinOf: b. |
+					(entry isKindOfBehavior and: [
+							existing isNil or: [ namespacing is: entry aClassOf: existing ]
+						]) ifTrue: [ result at: b name asSymbol put: entry ]
+				].
+			^result
+		)
 		computeBaselinesFor: builders <Array[ClassDeclarationBuilder]> inNamespace: namespace prefixes: prefixes <Array[String]> ^<Map[String, Map[String, String]]> = (
 			(* For each top-level builder, look up the LIVE class in namespace.
    If present, walk the live ClassDeclarationMirror into a per-class
@@ -324,6 +338,17 @@ class HopscotchWebIDE packageUsing: manifest = (
 			
 			^replaceIn: (replaceIn: s all: '%2F' with: '/') all: '%25' with: '%'
 		)
+		draftFolderOf: ns <Namespace | Map[Symbol, Object]> ^<String> = (
+			(* Where the classes whose home is ns live in drafts: '' for Root's, and for those of a repository's namespace, whose files are at the top of the repository; 'namespaces/A/B/' for those of the namespace B of the namespace A of Root, so that their history does not mix with that of Root's classes of the same names. *)
+			
+			| path = namespacing pathOf: ns. folder |
+			(path isNil or: [
+					path isEmpty or: [ isRepositoryNamespaceNamed: path first ]
+				]) ifTrue: [ ^'' ].
+			folder:: 'namespaces/'.
+			path do: [:n | folder:: folder , (encodeForFilename: n asString) , '/' ].
+			^folder
+		)
 		public draftPathForClassDeclaration: cdm ^<String> = (
 			(* <TopLevel>/.../<This class>/header.ns -- the class header covers the
      factory params, slot block, superclass clause, and all regular
@@ -360,11 +385,11 @@ class HopscotchWebIDE packageUsing: manifest = (
 				].
 			
 			(* A platform module's members are under platform/<P>/ (draftPrefixFor:in:). *)
-			rawMixin:: [
-				((platformHolder mirrors ObjectMirror reflecting: classes last instanceSide) getSlot: #mixin) reflectee
-			] on: Exception do: [:e | nil ].
+			rawMixin:: namespacing mixinOfDeclaration: classes last.
 			platformName:: platformHolding: rawMixin.
-			path:: nil = platformName ifTrue: [ '' ]
+			path:: nil = platformName ifTrue: [
+					draftFolderOf: (namespacing homeOfDeclaration: classes last)
+				]
 				ifFalse: [ 'platform/' , platformName , '/' ].
 			classes size to: 1
 				by: -1
@@ -372,7 +397,7 @@ class HopscotchWebIDE packageUsing: manifest = (
 			^path
 		)
 		draftPrefixFor: b <ClassDeclarationBuilder> in: namespace ^<String> = (
-			(* Where a top-level class's members live in drafts and in a repository: 'platform/<P>/' for platform P's module -- installed into P's namespace, or held there as well as in Root -- else ''. *)
+			(* Where a top-level class's members live in drafts and in a repository: 'platform/<P>/' for platform P's module -- installed into P's namespace, or held there as well as in Root -- else the folder of the namespace it is installed into (draftFolderOf:). *)
 			
 			| platformName |
 			platformNamespaceNames do: [:name |
@@ -381,18 +406,21 @@ class HopscotchWebIDE packageUsing: manifest = (
 						]
 				].
 			platformName:: platformHolding: (existingMixinOf: b).
-			^nil = platformName ifTrue: [ '' ]
+			^nil = platformName ifTrue: [ draftFolderOf: namespace ]
 				ifFalse: [ 'platform/' , platformName , '/' ]
 		)
 		public encodeForFilename: s <String> ^<String> = (
 			^replaceIn: (replaceIn: s all: '%' with: '%25') all: '/' with: '%2F'
 		)
 		existingMixinOf: b <ClassDeclarationBuilder> ^<Mixin | Nil> = (
-			(* The low-level mixin a builder was made from (its intermediate's existingMixin), or nil for a new class or where mirrors differ. *)
+			(* The low-level mixin a builder was made from (its intermediate's existingMixin; on the JS platform, what its slot prvtExistingMixin wraps), or nil for a new class or where mirrors differ. *)
 			
-			^[
-				((platformHolder mirrors ObjectMirror reflecting: b) getSlot: #intermediate) reflectee existingMixin
-			] on: Exception do: [:e | nil ]
+			| mirror = platformHolder mirrors ObjectMirror reflecting: b. |
+			^[ (mirror getSlot: #intermediate) reflectee existingMixin ] on: Exception
+				do: [:e |
+					[ (mirror getSlot: #prvtExistingMixin) reflectee runtimeMixinObject ] on: Exception
+						do: [:e2 | nil ]
+				]
 		)
 		public freshTypechecker = (
 			(* Returns a freshly-constructed typechecker. Menu actions call this
@@ -400,6 +428,16 @@ class HopscotchWebIDE packageUsing: manifest = (
 	   incremental path. *)
 			
 			^makeTypechecker
+		)
+		homeOfBuilder: b <ClassDeclarationBuilder> in: namespace ^<Namespace | Map[Symbol, Object]> = (
+			(* Where the top-level builder b, given to be installed into namespace, is to be installed: into namespace if it was made from source, or from a class that namespace holds; else into its class's home. *)
+			
+			| existing = existingMixinOf: b. n = b name asSymbol. |
+			(existing isNil or: [
+					namespacing is: (namespacing bindingOf: n in: namespace ifAbsent: [ nil ])
+						aClassOf: existing
+				]) ifTrue: [ ^namespace ].
+			^namespacing homeOfMixin: existing named: n
 		)
 		public imagePathFor: name <String> ^<String> = (
 			(* Where the image named name is saved: the host decides (Host keeps it in the browser under its name; NativeHost writes a file in the working directory). *)
@@ -420,36 +458,46 @@ class HopscotchWebIDE packageUsing: manifest = (
 			(* Make sure all builders are top level *)
 			
 			| routed = 
-			(* A platform module that is not the running platform's lives in its platform's Root namespace, not Root itself (PLATFORM_NAMESPACES_DESIGN_2026-11-18.md): installing it into Root would match Root's module of the same name -- the running platform's -- and replace that one. Such builders install by a recursive send into their platform's namespace; the rest go on here. *)
-			routeToPlatforms: bs from: namespace. builders <Array[ClassDeclarationBuilder]> = (routed at: 2) collect: [:b <ClassDeclartionBuilder> |
+			(* A builder made from a class changes that class, wherever it is: in Root, in a platform's namespace, or in one of the user's. Those whose class has another home than namespace install by a recursive send into it; the rest go on here. *)
+			routeToHomes: bs from: namespace. builders <Array[ClassDeclarationBuilder]> = (routed at: 2) collect: [:b <ClassDeclartionBuilder> |
 					topMostBuilderOf: b
-				]. draftPrefixes = 
+				]. live <Map[Symbol, Class]> = 
+			(* The classes to replace, by name: the installer looks a builder's class up here, so it can find no other class that has the name. *)
+			classesReplacedBy: builders in: namespace. replaced = List withAll: live keys. draftPrefixes = 
 			(* Each class's place in drafts, computed before installing: 'platform/<P>/' for a platform module, else ''. *)
 			builders collect: [:b | draftPrefixFor: b in: namespace ]. baselines = 
 			(* Snapshot the live per-class state BEFORE installing so the drafts
      hook can compare against drafts' latest commit and emit a Baseline
      or Resync commit when needed. Synchronous walk; cheap. *)
-			computeBaselinesFor: builders inNamespace: namespace prefixes: draftPrefixes. typeSnapshots = 
+			computeBaselinesFor: builders inNamespace: live prefixes: draftPrefixes. typeSnapshots = 
 			(* Typechecker hook, part 1: snapshot the declarations about to be
      replaced, so the post-install diff can drive incremental re-checking.
      Guarded: a typechecker failure must never prevent an install --
      including the install of a fix to the typechecker itself. Logged, not
      swallowed. *)
-			[ typechecker typeSnapshotsFor: builders in: namespace ] on: Error
+			[ typechecker typeSnapshotsFor: builders in: live ] on: Error
 				do: [:e <Exception> |
 					noteSwallowed: e in: 'typechecker snapshot before install'.
 					nil
 				]. mixins = 
 			(* Install the code *)
-			atomicInstaller install: builders into: namespace. |
+			atomicInstaller install: builders into: live. |
+			
+			(* The JS platform's installer binds a new class; put it in the namespace too. *)
+			live keysAndValuesDo: [:n :c |
+					((replaced includes: n) or: [
+							(namespacing bindingOf: n in: namespace ifAbsent: [ nil ]) isNil not
+						]) ifFalse: [
+							namespace at: n put: c.
+							namespacing noteHomeOf: c is: namespace
+						]
+				].
 			
 			(* Typechecker hook, part 2: invalidate and re-check dependents of
      whatever changed. Must precede any caller's own re-check. Guarded and
      logged. *)
 			typeSnapshots isNil ifFalse: [
-					[
-						typechecker noteTypeChangesFor: builders from: typeSnapshots in: namespace
-					] on: Error
+					[ typechecker noteTypeChangesFor: builders from: typeSnapshots in: live ] on: Error
 						do: [:e <Exception> |
 							noteSwallowed: e in: 'typechecker re-check after install'
 						]
@@ -484,6 +532,21 @@ class HopscotchWebIDE packageUsing: manifest = (
 			p hopscotch useNewspeakEditing: (TextEditing usingPlatform: p
 					textLayout: (TextLayout usingPlatform: p
 						sceneTree: (SceneTree usingPlatform: p)))
+		)
+		public isPlatformNamespace: ns <Namespace | Map[Symbol, Object]> ^<Boolean> = (
+			(* Whether ns is the namespace of a platform's modules, in Root (platformNamespaceNames). *)
+			
+			^platformNamespaceNames anySatisfy: [:n |
+					(namespacing Root at: n asSymbol ifAbsent: [ nil ]) == ns
+				]
+		)
+		isRepositoryNamespaceNamed: n <Symbol> ^<Boolean> = (
+			(* Whether n names a namespace of Root whose classes are a repository's files: Newspeak's, seeded at startup, or one that a repository in Root is for. *)
+			
+			n = #Newspeak ifTrue: [ ^true ].
+			^namespacing Root values anySatisfy: [:v |
+					v isKindOfRepository and: [ v namespaceKey asSymbol = n ]
+				]
 		)
 		public launch: s <Subject> = (
 			browsing launch: s inWindow: browsing IDEWindow
@@ -660,9 +723,7 @@ class HopscotchWebIDE packageUsing: manifest = (
 					ns:: namespacing Root at: platformName asSymbol ifAbsent: [ nil ].
 					nil = ns ifFalse: [
 							ns keysAndValuesDo: [:name :c |
-									(c isKindOfBehavior and: [ (rawMixinOf: c) == aMixin ]) ifTrue: [
-											^platformName
-										]
+									(namespacing is: c aClassOf: aMixin) ifTrue: [ ^platformName ]
 								]
 						]
 				].
@@ -808,13 +869,6 @@ class HopscotchWebIDE packageUsing: manifest = (
 			| reactions = platformHolder js once: fulfilled or: broken. |
 			^jsPromise then: reactions first onError: reactions last
 		)
-		rawMixinOf: aClass ^<Mixin | Nil> = (
-			(* The low-level mixin of a class: its MixinMirror's (psoup's and Eurasia's mirrors keep it in the slot mixin); nil where mirrors differ. *)
-			
-			^[
-				((platformHolder mirrors ObjectMirror reflecting: (platformHolder mirrors ClassMirror reflecting: aClass) mixin) getSlot: #mixin) reflectee
-			] on: Exception do: [:e | nil ]
-		)
 		recordAcceptForBuilders: builders <Array[ClassDeclarationBuilder]> baselines: baselineMap <Map[String, Map[String, String]]> prefixes: prefixes <Array[String]> = (
 			(* Per-member drafts hook. Builds the Accept files map by walking every
    touched top-level builder, then chains:
@@ -920,30 +974,25 @@ class HopscotchWebIDE packageUsing: manifest = (
 					browsing reopenAfterRestore
 				]
 		)
-		routeToPlatforms: bs <Array[ClassDeclarationBuilder]> from: namespace ^<{List[MixinMirror]. Array[ClassDeclarationBuilder]}> = (
-			(* Install the builders whose existing class is a platform module held only in its platform's Root namespace (not also Root's own entry of that name, as the running platform's modules are) into that namespace. Answers the mirrors installed so and the builders left to install into namespace. Only installs into Root are routed. *)
+		routeToHomes: bs <Array[ClassDeclarationBuilder]> from: namespace ^<{List[MixinMirror]. Array[ClassDeclarationBuilder]}> = (
+			(* Install the builders made from a class whose home (Namespacing homeOf:) is not namespace, which does not hold it either, into that home. Answers the mirrors installed so and the builders left to install into namespace: those made from source, and those of its own classes. *)
 			
-			| installed rest byPlatform |
-			installed:: List new.
-			namespace == namespacing Root ifFalse: [ ^{installed. bs. } ].
-			rest:: List new.
-			byPlatform:: Map new.
+			| installed = List new. rest = List new. others = List new. |
 			bs do: [:b0 |
-					| b existing platformName here |
-					b:: topMostBuilderOf: b0.
-					existing:: existingMixinOf: b.
-					platformName:: platformHolding: existing.
-					here:: namespace at: b name ifAbsent: [ nil ].
-					(nil = platformName or: [
-							here isKindOfBehavior and: [ (rawMixinOf: here) == existing ]
-						]) ifTrue: [ rest add: b0 ]
+					| home = homeOfBuilder: (topMostBuilderOf: b0) in: namespace. group |
+					home == namespace ifTrue: [ rest add: b0 ]
 						ifFalse: [
-							(byPlatform at: platformName ifAbsentPut: [ List new ]) add: b0
+							others do: [:each | (each at: 1) == home ifTrue: [ group:: each ] ].
+							group isNil ifTrue: [
+									group:: {home. List new. }.
+									others add: group
+								].
+							(group at: 2) add: b0
 						]
 				].
-			byPlatform keysAndValuesDo: [:platformName :list |
-					installed addAll: (installFromBuilders: list asArray
-							into: (namespace at: platformName asSymbol))
+			others do: [:each |
+					installed addAll: (installFromBuilders: (each at: 2) asArray
+							into: (each at: 1))
 				].
 			^{installed. rest asArray. }
 		)

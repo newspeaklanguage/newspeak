@@ -86,7 +86,7 @@ Copyright Gilad Bracha 2022-2025 *)
 				ifFalse: [ own newPresenters: htmlClass platform: retainedPlatform ]
 		].
 	lazy private loadedModules <Map[String, List[Array]]> = (* The modules of documents' classes loaded so far, by the source they were compiled from, each with the superclass it was given and its source as it was then (moduleFrom:inheriting:). Lazy, so that a live module gains it on hot-load. *) Map new.
-	lazy serverLoadsInFlight <Map[String, List]> = (* Document name -> the {ifSuccess. ifFailure. } pairs waiting on a load of it that has been started but has not installed yet. loadFromServerNamed:'s only other guard is `Root at: n`, which is not populated until the fetch, the unzip and the install have all completed; two overlapping loads of one document would otherwise each start a fetch. That used to be harmless, because the coordination key was the constant 'document:' , n and the second request simply joined the first's pending list. It is not harmless now: the host mints a per-request key (URL digest plus an ordinal), so a second request is a DIFFERENT resource as far as coordination is concerned, and under Croquet it elects a second initiator and fetches the bytes again. Deduplicating here is the right place regardless - it also stops us unzipping the same archive twice. *) Map new.
+	lazy serverLoadsInFlight <Map[String, List]> = (* Document name -> the {ifSuccess. ifFailure. } pairs waiting on a load of it that has been started but has not installed yet. loadFromServerNamed:'s only other guard is the server's documents (Namespacing>>serverDocuments), where it is not found until the fetch, the unzip and the install have all completed; two overlapping loads of one document would otherwise each start a fetch. That used to be harmless, because the coordination key was the constant 'document:' , n and the second request simply joined the first's pending list. It is not harmless now: the host mints a per-request key (URL digest plus an ordinal), so a second request is a DIFFERENT resource as far as coordination is concerned, and under Croquet it elects a second initiator and fetches the bytes again. Deduplicating here is the right place regardless - it also stops us unzipping the same archive twice. *) Map new.
 	lazy public showsNotices <Boolean> ::= (* Whether an editor says that what its document carries differs from what is around it (DocumentPresenter>>carriedNotice): not in a deployed page, whose readers have no use for it. *) true.
 	lazy private URL = retainedPlatform js global at: 'URL'.
 	public class ArchiveFolder named: n <String> root: r path: p <String> = (
@@ -306,7 +306,7 @@ Media resources (image, video or audio) are in the mediaRegistry, keyed by name,
 		   <a href="docName.html">label</a> (see deployStaticFormOfAmplet:). This
 		   centralizes link policy, so posts carry no deployment details -- an author
 		   just writes: ampleforthLink: 'SomeDoc' labeled: 'the visible text'. The
-		   document is looked up in the folder this one came from (serverPathOf:). *)
+		   document is found as loadDocumentNamed:ifSuccess:ifFailure: finds it. *)
 			
 			(* Following a link is a reading action, so it opens the target in the
 	     chrome-free viewer (not the editor); the viewer's Edit crossing is one
@@ -315,7 +315,7 @@ Media resources (image, video or audio) are in the mediaRegistry, keyed by name,
 			
 			^link: label
 				action: [
-					ide documents loadFromServerNamed: (serverPathOf: docName)
+					loadDocumentNamed: docName
 						ifSuccess: [:d |
 							ide browsing Utilities enterSubject: (ide documents DocumentViewerSubject onModel: d)
 						]
@@ -502,8 +502,8 @@ media. *)
 			
 			| clone = cloneButDontInstall: newName. |
 			
-			(* Iff this document is bound in its context, install the clone there *)
-			isBound ifTrue: [ context at: newName put: clone ].
+			(* Iff this document is installed (isInstalled), install the clone in its context *)
+			isInstalled ifTrue: [ context at: newName put: clone ].
 			^clone
 		)
 		collapsedClass: klass <Behavior | ClassMirror | ClassDeclarationMirror | MixinMirror | Symbol | Array[Symbol]> = (
@@ -613,6 +613,15 @@ document. *)
 					g: 0
 					b: 0)
 		)
+		public folderOfOrigin ^<String> = (
+			(* The folder on the server this document came from: its own (serverFolder), or, for one that another document carries or keeps, such as a slide, that document's. *)
+			
+			(serverFolder isNil or: [ serverFolder isEmpty ]) ifFalse: [ ^serverFolder ].
+			^(context isKindOfDocumentNamespace and: [ context document isNil not ]) ifTrue: [
+					context document folderOfOrigin
+				]
+				ifFalse: [ '' ]
+		)
 		public generalizeTo: template <Document> ifSuccess: successBlock <[:Document | Object]> ifFailure: failureBlock <[:String | Object]> = (
 			(* Make this document, whose own class adds nothing to template's class, a document of template's class, keeping what it holds (Documents>>generalize:to:into:ifSuccess:ifFailure:). *)
 			
@@ -666,13 +675,18 @@ bothered writing code for mortals like you to use?</p>'
 			(* A new document named newName of this document's own class (instanceButDontInstall:), bound in this document's context iff this document is, as cloneNamed: binds its copy. *)
 			
 			| instance = instanceButDontInstall: newName. |
-			isBound ifTrue: [ context at: newName put: instance ].
+			isInstalled ifTrue: [ context at: newName put: instance ].
 			^instance
 		)
 		public isBound ^<Boolean> = (
 			(* Whether the document's name is bound to it, this very document and not an equal one, in its context. A slide is not, nor is a document no one has installed. *)
 			
 			^(ide namespacing bindingOf: name in: context ifAbsent: [ nil ]) == self
+		)
+		public isInstalled ^<Boolean> = (
+			(* Whether the document is kept somewhere by its name: bound in its context, or among the server's documents (serverKey), whose context is Root all the same. *)
+			
+			^isBound or: [ serverKey isNil not ]
 		)
 		public isKindOfDocument ^<Boolean> = (
 			^true
@@ -693,10 +707,25 @@ bothered writing code for mortals like you to use?</p>'
 			
 			^linkTo: uri text: t
 		)
+		public linkedDocumentNamed: n <String> ^<Document | Nil> = (
+			(* The document that n means in a link or a lazy transclusion of this one, if it is loaded: for a path (one with a slash), the server's document of that path and no other; for a bare name, visibleDocumentNamed:. *)
+			
+			^(isServerPath: n) ifTrue: [ ide namespacing serverDocumentAt: n ]
+				ifFalse: [ visibleDocumentNamed: n ]
+		)
 		public loadContentsUsingFolder: folder ifSuccess: successBlock <[]> ifFail: failBlock <[]> = (
 			(* Docu-apps that have specific data representations they need to be able to load should do this here. By default, do nothing *)
 			
 			successBlock value
+		)
+		public loadDocumentNamed: n <String> ifSuccess: successBlock <[:Document | Object]> ifFailure: failureBlock <[:String | Object]> = (
+			(* Give successBlock the document that n means in a link or a lazy transclusion of this one: the one loaded (linkedDocumentNamed:), else the server's, fetched from serverPathOf: (DOCUMENT_NAMESPACES_PLAN_2026-12-25.md, section 5). *)
+			
+			| d = linkedDocumentNamed: n. |
+			d isNil ifFalse: [ ^successBlock value: d ].
+			ide documents loadFromServerNamed: (serverPathOf: n)
+				ifSuccess: successBlock
+				ifFailure: failureBlock
 		)
 		public makeDoItButton: src <String> ^<ButtonFragment> = (
 			^button: src action: [ updateGUI: [ evaluate: src withoutNbsp ] ]
@@ -806,7 +835,7 @@ already. *)
 						ifFalse: [
 							link: label
 								action: [
-									ide documents loadFromServerNamed: target
+									loadDocumentNamed: target
 										ifSuccess: [:d |
 											ide browsing Utilities enterSubject: (ide documents DocumentViewerSubject onModel: d)
 										]
@@ -951,15 +980,22 @@ super PresentersLibrary usingPlatform: p emmanuel: em blocks: bs ( ... ). *)
 			
 			^hyperrealError
 		)
+		public serverKey ^<Symbol | Nil> = (
+			(* The path under which this very document is kept among those loaded from the server (Namespacing>>serverDocuments), or nil if it is not. *)
+			
+			| k = (serverFolder isNil ifTrue: [ '' ] ifFalse: [ serverFolder ]) , name. |
+			^(ide namespacing serverDocumentAt: k) == self ifTrue: [ k asSymbol ]
+				ifFalse: [ nil ]
+		)
 		public serverPathOf: name <String> ^<String> = (
 			(* Where on the server the document named name is that this one links
 	     to or transcludes: a path (one with a slash) is from the server's root,
-	     as it is; a bare name is in the folder this document came from, so that
-	     documents loaded from a folder (emmanuel/, say) link to one another
-	     there. *)
+	     as it is; a bare name is in the folder this document came from
+	     (folderOfOrigin), so that documents loaded from a folder (emmanuel/, say)
+	     link to one another there. *)
 			
-			(name lastIndexOf: '/') > 0 ifTrue: [ ^name ].
-			^(serverFolder isNil ifTrue: [ '' ] ifFalse: [ serverFolder ]) , name
+			(isServerPath: name) ifTrue: [ ^name ].
+			^folderOfOrigin , name
 		)
 		public shell = (
 			^parent isNil ifTrue: [
@@ -1044,6 +1080,12 @@ look: [:p :args | p textColor: 'crimson']. *)
 				lazily: false
 				content: (transcludePresenterFor: documentName)
 		)
+		transcludedNamed: n <String> ^<Document> = (
+			(* The document that an eager transclusion's name means (visibleDocumentNamed:); an error when there is none. *)
+			
+			| d = visibleDocumentNamed: n. |
+			^d isNil ifTrue: [ namespace at: n ] ifFalse: [ d ]
+		)
 		transcludeDocumentObject: documentName <String> ^<Fragment> = (
 			(* Eager transclusion that embeds the target as an object presenter (see
 		     transcludeDocumentObjectPresenterFor:), for authors who deliberately want the
@@ -1065,7 +1107,7 @@ look: [:p :args | p textColor: 'crimson']. *)
 		     transcludePresenterFor: gives. For the deliberate "show the document as an
 		     object" case. *)
 			
-			^(ObjectSubject onModel: (ObjectMirror reflecting: (namespace at: documentName))) presenter
+			^(ObjectSubject onModel: (ObjectMirror reflecting: (transcludedNamed: documentName))) presenter
 		)
 		transcludeEditor: documentName <String> ^<Fragment> = (
 			(* Eager transclusion as a full EDITOR, editable in place. Analogous to
@@ -1081,13 +1123,15 @@ look: [:p :args | p textColor: 'crimson']. *)
 			(* Lazy transclusion as a full EDITOR, editable in place. Analogous to
 	     transcludeFromServer:. *)
 			
-			| live = (namespace at: name ifAbsent: [ nil ]) isNil ifFalse: [
-					transcludeEditorPresenterFor: name
+			| loaded = linkedDocumentNamed: name. live = loaded isNil ifFalse: [
+					(DocumentSubject onModel: loaded) presenter
 				]
 				ifTrue: [
 					asyncContent: [:fill <[:Fragment | Object]> |
-							loadFromServerNamed: (serverPathOf: name)
-								ifSuccess: [:doc | fill value: [ transcludeEditorPresenterFor: name ] ]
+							loadDocumentNamed: name
+								ifSuccess: [:doc |
+									fill value: [ (DocumentSubject onModel: doc) presenter ]
+								]
 								ifFailure: [:msg |
 									fill value: [ label: 'Could not load ' , name , ': ' , msg ]
 								]
@@ -1098,24 +1142,28 @@ look: [:p :args | p textColor: 'crimson']. *)
 		)
 		transcludeEditorPresenterFor: documentName <String> ^<Fragment> = (
 			(* The bare live EDITOR of the named document: full editor chrome, editable
-     in place. Used by transcludeEditor:/transcludeEditorFromServer:. *)
+     in place. Used by transcludeEditor:. *)
 			
-			^(DocumentSubject onModel: (namespace at: documentName)) presenter
+			^(DocumentSubject onModel: (transcludedNamed: documentName)) presenter
 		)
 		transcludeFromServer: name <String> ^<Fragment> = (
 			(* Lazy transclusion. Present the named document directly if already
      loaded, otherwise show a placeholder and fetch/load it, swapping in the
      presentation when ready. The name may be a path on the server
-     (menus/home/2026-01-01/NewYears): the document is the path's last part; a
-     bare name is looked up in the folder this document came from (serverPathOf:). Deploy-aware: the returned WebTransclusionFragment
+     (menus/home/2026-01-01/NewYears), which means the server's document of
+     that path; a bare name is found as loadDocumentNamed:ifSuccess:ifFailure:
+     finds it. Deploy-aware: the returned WebTransclusionFragment
      renders normally, but the web-deploy emits a link to the child's page. *)
 			
-			| local = documentNameOfServerPath: name. live = (namespace at: local
-				ifAbsent: [ nil ]) isNil ifFalse: [ transcludePresenterFor: local ]
+			| loaded = linkedDocumentNamed: name. live = loaded isNil ifFalse: [
+					(DocumentViewerSubject onModel: loaded) presenter
+				]
 				ifTrue: [
 					asyncContent: [:fill <[:Fragment | Object]> |
-							loadFromServerNamed: (serverPathOf: name)
-								ifSuccess: [:doc | fill value: [ transcludePresenterFor: local ] ]
+							loadDocumentNamed: name
+								ifSuccess: [:doc |
+									fill value: [ (DocumentViewerSubject onModel: doc) presenter ]
+								]
 								ifFailure: [:msg |
 									fill value: [ label: 'Could not load ' , name , ': ' , msg ]
 								]
@@ -1126,7 +1174,7 @@ look: [:p :args | p textColor: 'crimson']. *)
 		)
 		transcludePresenterFor: documentName <String> ^<Fragment> = (
 			(* The bare live VIEWER of the named document: chrome-free and read-only.
-     The default embedding for transclude:/transcludeFromServer:, because a
+     The default embedding for transclude:, as for transcludeFromServer:, because a
      transcluding author is composing/reading, not editing the part in place; the
      viewer's Edit menu opens the doc's standalone editor when wanted. Presentation
      policy lives HERE, at the transclusion site: a document has no single "current"
@@ -1134,7 +1182,7 @@ look: [:p :args | p textColor: 'crimson']. *)
      a global top-level presenter can dictate it. For editable in-place embedding,
      the author writes transcludeEditor: instead. *)
 			
-			^(DocumentViewerSubject onModel: (namespace at: documentName)) presenter
+			^(DocumentViewerSubject onModel: (transcludedNamed: documentName)) presenter
 		)
 		public tree = (
 			(* The tree of the source, interpreted with the document's library
@@ -1152,9 +1200,11 @@ unchanged: a bibliography's is read by the documents that cite it. *)
 			^emmanuel EmmanuelEditorSubject onModel: self
 		)
 		public unbind = (
-			(* Remove the document from its context, if its name is bound to it there: Delete. Another document of the same name, there or elsewhere, stays. *)
+			(* Remove the document from its context, if its name is bound to it there, and from the server's documents, if it is one of them: Delete. Another document of the same name, there or elsewhere, stays. *)
 			
-			isBound ifTrue: [ context removeKey: name ]
+			| k = serverKey. |
+			isBound ifTrue: [ context removeKey: name ].
+			k isNil ifFalse: [ ide namespacing serverDocuments removeKey: k ]
 		)
 		URL = (
 			^outer Documents URL
@@ -1169,6 +1219,13 @@ unchanged: a bibliography's is read by the documents that cite it. *)
 (DocumentViewerPresenter). *)
 			
 			^editors viewOn: contents evaluator: (emmanuel Evaluator on: self)
+		)
+		public visibleDocumentNamed: n <String> ^<Document | Nil> = (
+			(* The loaded document that the bare name n means to this one: what it carries, or what is around it, out to Root, under that name; else the one loaded from the server's folder it came from (serverPathOf:). Nil if there is none. *)
+			
+			| d = namespace at: n asSymbol ifAbsent: [ nil ]. |
+			(d isNil not and: [ d isKindOfDocument ]) ifTrue: [ ^d ].
+			^ide namespacing serverDocumentAt: (serverPathOf: n)
 		)
 		public webFeed ^<String | Nil> = (
 			(* The site's feed, when this document is the root of a site that Deploy for Web makes: the text of an Atom (or other) feed, which the bundle holds as feed.atom and which every page of the site names in a <link rel="alternate">. A site has none (nil) unless its root's class body says otherwise, as a blog's does. Asked after the root's page is made, so whatever its amplets noted while they were evaluated for it is known. *)
@@ -1363,6 +1420,19 @@ menu of them). *)
 				[\endList\]
 			\]
 		)
+		holderKey ^<Symbol> = (
+			(* The name of the document shown in the namespace that keeps it (holderSubject): its path among the server's documents, else its name. *)
+			
+			| k = subject document serverKey. |
+			^k isNil ifTrue: [ subject name asSymbol ] ifFalse: [ k ]
+		)
+		holderSubject ^<NamespaceSubject> = (
+			(* The namespace that keeps the document shown: the server's documents, if it is one of them, else its context. *)
+			
+			subject document serverKey isNil ifTrue: [ ^documentContextSubject ].
+			^NamespaceSubject onModel: ide namespacing serverDocuments
+				key: #ServerDocuments
+		)
 		holdings ^<Holdings> = (
 			^Holdings in: subject document namespace
 		)
@@ -1419,11 +1489,11 @@ menu of them). *)
 		respondToGeneralizeTo: templateName <String> = (
 			(* Make this document a document of the class of the document templateName (NamespaceSubject>>generalizeDocumentNamed:to:ifSuccess:ifFailure:), and open it, which replaces this one in its context. *)
 			
-			| n = subject name. |
-			documentContextSubject generalizeDocumentNamed: n
+			| holder = holderSubject. n = holderKey. |
+			holder generalizeDocumentNamed: n
 				to: templateName
 				ifSuccess: [
-					enterSubject: (DocumentSubject onModel: (subject document context at: n asSymbol))
+					enterSubject: (DocumentSubject onModel: (holder namespace at: n))
 				]
 				ifFailure: [:m | ('Generalize: ' , m) out ]
 		)
@@ -1465,8 +1535,8 @@ menu of them). *)
 				default: 'MyDocument'
 				onAccept: [:n |
 					(n isNil or: [ n isEmpty ]) ifFalse: [
-							documentContextSubject addDocumentNamed: n
-								from: template
+							holderSubject addDocumentNamed: n
+								from: holderKey
 								ifSuccess: [
 									enterSubject: (DocumentSubject onModel: (subject document context at: n asSymbol))
 								]
@@ -1509,10 +1579,10 @@ print dialog's destinations). *)
 		respondToSpecialize = (
 			(* Give this document a class of its own, named after it, a subclass of its class (NamespaceSubject>>specializeDocumentNamed:ifSuccess:ifFailure:), and open the specialized document, which replaces this one in its context. *)
 			
-			| n = subject name. |
-			documentContextSubject specializeDocumentNamed: n
+			| holder = holderSubject. n = holderKey. |
+			holder specializeDocumentNamed: n
 				ifSuccess: [
-					enterSubject: (DocumentSubject onModel: (subject document context at: n asSymbol))
+					enterSubject: (DocumentSubject onModel: (holder namespace at: n))
 				]
 				ifFailure: [:m | ('Specialize: ' , m) out ]
 		)
@@ -1525,11 +1595,11 @@ print dialog's destinations). *)
 		respondToUpdateFromTemplate: templateName <String> = (
 			(* Give this document the class of the document templateName as it is now (Update from Template, NamespaceSubject>>updateDocumentNamed:fromTemplate:ifSuccess:ifFailure:), and open the updated document, which replaces this one in its context. *)
 			
-			| n = subject name. |
-			documentContextSubject updateDocumentNamed: n
+			| holder = holderSubject. n = holderKey. |
+			holder updateDocumentNamed: n
 				fromTemplate: templateName
 				ifSuccess: [
-					enterSubject: (DocumentSubject onModel: (subject document context at: n asSymbol))
+					enterSubject: (DocumentSubject onModel: (holder namespace at: n))
 				]
 				ifFailure: [:m | ('Update from Template: ' , m) out ]
 		)
@@ -1795,7 +1865,7 @@ not offer it: its template's stylesheet lacks it. *)
 			d isNil ifTrue: [ ^nil ].
 			d isKindOfDocument ifFalse: [ ^nil ].
 			d == document ifTrue: [ ^nil ].
-			(document namespace at: d name ifAbsent: [ nil ]) == d ifFalse: [ ^nil ].
+			(document visibleDocumentNamed: d name) == d ifFalse: [ ^nil ].
 			^d
 		)
 		eagerTransclusionsIn: exprs <List[String]> ^<List[String]> = (
@@ -1818,9 +1888,9 @@ not offer it: its template's stylesheet lacks it. *)
 			^result
 		)
 		fetchServerZipNamed: dn <String> ^<Promise> = (
-			(* The server's saved <dn>.zip, a promise of its host bytes from the host's fetcher: used to embed an eager dependency that isn't loaded in Root. *)
+			(* The saved <dn>.zip in the server's folder the document came from (Document>>serverPathOf:), a promise of its host bytes from the host's fetcher: used to embed an eager dependency that isn't loaded. *)
 			
-			^retainedPlatform host fetcher fetchBytes: dn , '.zip'
+			^retainedPlatform host fetcher fetchBytes: (document serverPathOf: dn) , '.zip'
 		)
 		gatherMessagesOf: c <ClassDeclarationMirror> into: importCandidates <Set[String]> using: exprs <List[String]> = (
 			| relevantAmplets = exprs select: [:e <String> |
@@ -1947,7 +2017,7 @@ not offer it: its template's stylesheet lacks it. *)
 				].
 			embeddedDocs do: [:dn <String> |
 					(ancestors includes: dn) ifFalse: [
-							| d <Document> = document namespace at: dn ifAbsent: [ nil ]. |
+							| d <Document> = document visibleDocumentNamed: dn. |
 							d isNil ifFalse: [
 									| deeper <Set[String]> = Set new. |
 									deeper addAll: ancestors.
@@ -2958,7 +3028,7 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 		public documentNamed: name <String> ^<Document | Nil> = (
 			(* What name means to the document being written. *)
 			
-			^writing last namespace at: name asSymbol ifAbsent: [ nil ]
+			^writing last visibleDocumentNamed: name
 		)
 		public write: doc <Document> while: action = (
 			(* action writes the prose of doc. *)
@@ -3158,9 +3228,9 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 							| n = page copyFrom: start to: end - 1. d |
 							(n = doc name asString or: [ names includes: n ]) ifFalse: [
 									names add: n.
-									d:: doc namespace at: n asSymbol ifAbsent: [ nil ].
+									d:: doc visibleDocumentNamed: n.
 									inlined do: [:each | each name asString = n ifTrue: [ d:: each ] ].
-									(d isNil not and: [ d isKindOfDocument ]) ifTrue: [
+									d isNil ifFalse: [
 											noteUse: d named: n.
 											out add: d
 										]
@@ -3175,7 +3245,7 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
        load so a name referenced from several pages is never scheduled twice. *)
 			
 			| key = name asString. child |
-			child:: doc namespace at: key asSymbol ifAbsent: [ nil ].
+			child:: doc linkedDocumentNamed: key.
 			(seen includesKey: key) ifTrue: [
 					child isNil ifFalse: [ noteUse: child named: key ].
 					^self
@@ -3188,8 +3258,8 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 			('    fetch: ' , key) out.
 			outstanding:: outstanding + 1.
 			
-			(* Looked up where the root's own links look (serverPathOf:): in the folder it came from. *)
-			loadFromServerNamed: (root serverPathOf: key)
+			(* Looked up where doc's own links look (serverPathOf:): in the folder it came from. *)
+			loadFromServerNamed: (doc serverPathOf: key)
 				ifSuccess: [:d |
 					seen at: key put: d.
 					addToBundle: d named: key asIndex: false.
@@ -3655,6 +3725,11 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 		
 		^('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_' indexOf: c) > 0
 	)
+	isServerPath: n <String> ^<Boolean> = (
+		(* Whether n, a name in a link or a transclusion, is a path on the server (one with a slash), not a bare name. *)
+		
+		^(n lastIndexOf: '/') > 0
+	)
 	judgesContents: doc <Document> ^<Boolean> = (
 		(* Whether doc's class answers contentsAgreeWith: itself, rather than inheriting Document's answer, which is no. *)
 		
@@ -3685,6 +3760,18 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 				keepModuleOfClass: c source: (moduleSourceOfClass: c).
 				c:: c superclass
 			]
+	)
+	keepServerDocument: doc <Document> from: folder <String> ^<Document> = (
+		(* Keep doc, just loaded from the server's folder, under its full path among the server's documents, and answer the one kept there: another, if one was loaded already, under its name in other letters' case, say. *)
+		
+		| path = folder , doc name. kept = ide namespacing serverDocumentAt: path. |
+		kept isNil ifFalse: [ ^kept ].
+		doc serverFolder: folder.
+		ide namespacing serverDocuments at: path asSymbol put: doc.
+		
+		(* No updateGUI: surrounds a load, so what shows the namespaces must be told. *)
+		retainedPlatform hopscotch noteChange.
+		^doc
 	)
 	leadingNumberOf: s <String> ^<Integer> = (
 		(* The number s begins with, 0 if it begins with no digit. *)
@@ -3760,9 +3847,12 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 			ifFailure: failureBlock
 	)
 	public loadFromServerNamed: n <String> ifSuccess: sb <[:Document | Object]> ifFailure: fb <[:String | Object]> = (
-		(* Load the document named n into the Root namespace and report the live
-     Document to sb. On a cache hit (already loaded this session) sb fires
-     immediately.
+		(* Load the document at the path n on the server, and report the live
+     Document to sb. It is kept among the server's documents
+     (Namespacing>>serverDocuments) under its full path, and only there; its
+     context is Root. If it was already loaded, sb fires immediately. A document
+     of its name in Root is another one: what a name in a document means is
+     Document>>loadDocumentNamed:ifSuccess:ifFailure:.
 
      The bytes come from the platform's host fetcher, which is the polymorphic
      seam: a plain GET on the base platform, and on Croquet a coordinated read
@@ -3774,7 +3864,7 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
      is the whole point of the Croquet platform being transparent to the
      applications above it.
 
-     All document knowledge (the <n>.zip URL, unzipping, installing into Root)
+     All document knowledge (the <n>.zip URL, unzipping, keeping the document)
      stays here; the zip is read by the host's zip service (read:ifSuccess:ifFailure:). n may be a path on the server (dir/sub/Name): it is fetched as
      <n>.zip, and the document is its last part, Name (documentNameOfServerPath:). The name used inside the zip is resolved from the zip itself
      (see documentNameIn:matching:), since n may differ from it in case.
@@ -3784,12 +3874,8 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
      contain no ^ (branch with ifTrue:ifFalse:). A failure to obtain the host
      fetcher is logged as well as reported to fb. *)
 		
-		| ns fetcher waiting fresh local |
-		ns:: NamespaceSubject onModel: Root key: #Root.
-		local:: documentNameOfServerPath: n.
-		(Root at: local ifAbsent: [ nil ]) isNil ifFalse: [
-				^sb value: (Root at: local)
-			].
+		| fetcher waiting fresh kept = ide namespacing serverDocumentAt: n. |
+		kept isNil ifFalse: [ ^sb value: kept ].
 		waiting:: serverLoadsInFlight at: n ifAbsent: [ nil ].
 		waiting isNil ifFalse: [ ^waiting add: {sb. fb. } ].
 		fresh:: List new.
@@ -3808,13 +3894,13 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 			fulfilled: [:bytes |
 				read: bytes
 					ifSuccess: [:archive |
-						| dn <String> = documentNameIn: archive matching: local. |
 						loadArchive: archive
-							named: dn
-							into: ns
-							ifSuccess: [
-								(Root at: dn) serverFolder: (serverFolderOfPath: n).
-								settleServerLoadOf: n success: (Root at: dn)
+							named: (documentNameIn: archive matching: (documentNameOfServerPath: n))
+							in: Root
+							carrying: nil
+							ifSuccess: [:doc |
+								settleServerLoadOf: n
+									success: (keepServerDocument: doc from: (serverFolderOfPath: n))
 							]
 							ifFailure: [:errs | settleServerLoadOf: n failure: errs printString ]
 					]
@@ -3999,9 +4085,9 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 			ifFailure: failureBlock
 	)
 	reload: d <Document> withModules: modules <List[String]> into: ns <NamespaceSubject> ifSuccess: successBlock <[:Document | Object]> ifFailure: failureBlock <[:String | Object]> = (
-		(* Remake d with the classes of modules, a chain of module sources, the one nearest Document first (Document>>moduleSources), through its archive: d is written as a save writes it, but with modules as its classes (Document>>createFolderWithModules:), and loaded again, so that everything d keeps (its source, its media, and what its class saves in contents/, a deck's slides) is kept, and what it carries moves to the new document (takeOver:from:). The new document replaces d in ns if d is bound there, and is answered to successBlock. The continuations may run in JavaScript's callbacks, so they signal nothing and contain no ^. *)
+		(* Remake d with the classes of modules, a chain of module sources, the one nearest Document first (Document>>moduleSources), through its archive: d is written as a save writes it, but with modules as its classes (Document>>createFolderWithModules:), and loaded again, so that everything d keeps (its source, its media, and what its class saves in contents/, a deck's slides) is kept, and what it carries moves to the new document (takeOver:from:). The new document replaces d in ns if d is bound there, and among the server's documents if d is one of them, and is answered to successBlock. The continuations may run in JavaScript's callbacks, so they signal nothing and contain no ^. *)
 		
-		| n = d name. |
+		| n = d name. serverKey = d serverKey. |
 		(d createFolderWithModules: modules) whenBytes: [:bytes |
 				read: bytes
 					ifSuccess: [:archive |
@@ -4015,6 +4101,9 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 								(ide namespacing bindingOf: n in: ns model ifAbsent: [ nil ]) == d ifTrue: [
 										ns model at: n put: remade
 									].
+								(serverKey isNil not and: [
+										(ide namespacing serverDocumentAt: serverKey) == d
+									]) ifTrue: [ ide namespacing serverDocuments at: serverKey put: remade ].
 								successBlock value: remade
 							]
 							ifFailure: failureBlock
@@ -4062,7 +4151,8 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 		waiting:: serverLoadsInFlight at: n ifAbsent: [ nil ].
 		waiting isNil ifTrue: [ ^self ].
 		serverLoadsInFlight removeKey: n.
-		waiting do: [:pair | (pair at: 2) value: msg ]
+		waiting do: [:pair | (pair at: 2) value: msg ].
+		showServerDocuments
 	)
 	settleServerLoadOf: n <String> success: doc <Document> = (
 		(* Hand the loaded document to everyone who asked for it while it was in
@@ -4072,7 +4162,17 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 		waiting:: serverLoadsInFlight at: n ifAbsent: [ nil ].
 		waiting isNil ifTrue: [ ^self ].
 		serverLoadsInFlight removeKey: n.
-		waiting do: [:pair | (pair at: 1) value: doc ]
+		waiting do: [:pair | (pair at: 1) value: doc ].
+		showServerDocuments
+	)
+	showServerDocuments = (
+		(* A load from the server is over: if it was the last one under way, and a namespace is on the screen, show it as it is now. A page shown later is made again anyway (keepServerDocument:from:). *)
+		
+		serverLoadsInFlight isEmpty ifTrue: [
+				retainedPlatform hopscotch updateAllGUIsIfShowing: [:f |
+						f isKindOfNamespacePresenter
+					]
+			]
 	)
 	sourceOfModule: module ^<String> = (
 		(* The source of module's class as it is now, edits in this session included. *)

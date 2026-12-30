@@ -2238,7 +2238,7 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			].
 		kind = 'delete_nested_class' ifTrue: [
 				| parentBuilder targetName |
-				segments:: (r at: 'class_name') findTokens: '.'.
+				segments:: classSegmentsOf: (r at: 'class_name').
 				parentBuilder:: navigateToBuilderForSegments: (segments copyFrom: 1
 						to: segments size - 1)
 					withBuilderMap: builderByTopLevel.
@@ -2248,7 +2248,7 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			].
 		
 		(* All remaining kinds operate on a target class identified by class_name. *)
-		segments:: (r at: 'class_name') findTokens: '.'.
+		segments:: classSegmentsOf: (r at: 'class_name').
 		targetClassBuilder:: navigateToBuilderForSegments: segments
 			withBuilderMap: builderByTopLevel.
 		kind = 'set_class_header' ifTrue: [
@@ -2285,7 +2285,7 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 		| kind segments topName snap target side membersKey |
 		kind:: r at: 'kind'.
 		kind = 'add_top_level_class' ifTrue: [ ^self ].
-		segments:: (r at: 'class_name') findTokens: '.'.
+		segments:: classSegmentsOf: (r at: 'class_name').
 		topName:: (segments at: 1) asSymbol.
 		snap:: snapsByTop at: topName ifAbsent: [ ^self ].
 		target:: snap.
@@ -2741,11 +2741,35 @@ class AI_IDE_Support usingPlatform: platform ide: webIde = (
 			]
 	)
 	classDeclarationNamed: name <String> ^<ClassDeclarationMirror> = (
-		| cls |
-		cls:: Root at: name asSymbol
-			ifAbsent: [ Error signal: 'Class not found: ' , name ].
+		(* The top-level class at name, a dotted path through the namespaces and documents that lead to it (topLevelEntryAt:). *)
+		
+		| cls = topLevelEntryAt: name. |
+		cls isNil ifTrue: [ Error signal: 'Class not found: ' , name ].
 		cls isKindOfBehavior ifFalse: [ Error signal: 'Not a class: ' , name ].
 		^(ClassMirror reflecting: cls) mixin declaration
+	)
+	classSegmentsOf: path <String> ^<List[String]> = (
+		(* A dotted class path in parts: first the path of the top-level class, through the namespaces and documents that lead to it (Deck.Account), then the names of the classes nested in it. Nothing is signaled if there is no such class: the first part is then as far as the path was followed. *)
+		
+		| parts = path findTokens: '.'. holder ::= Root. top ::= ''. i ::= 1. out = List new. going ::= true. |
+		(parts size > 1 and: [ (parts at: 1) = 'Root' ]) ifTrue: [ i:: 2 ].
+		[ going and: [ i <= parts size ] ] whileTrue: [
+				| seg = parts at: i. |
+				top:: top isEmpty ifTrue: [ seg ] ifFalse: [ top , '.' , seg ].
+				holder:: ide namespacing entryNamed: seg asSymbol
+					in: holder
+					ifAbsent: [ nil ].
+				going:: holder isNil not and: [
+						holder isKindOfDocument or: [ holder isKindOfNamespace ]
+					].
+				i:: i + 1
+			].
+		out add: top.
+		[ i <= parts size ] whileTrue: [
+				out add: (parts at: i).
+				i:: i + 1
+			].
+		^out
 	)
 	public classStillExists: cdm ^<Boolean> = (
 		^[ (resolveClassPath: (qualifiedNameOf: cdm)) = cdm ] on: Error
@@ -4184,7 +4208,7 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 	)
 	listNamespaceTool ^<Tool> = (
 		^Tool name: 'list_namespace'
-			description: 'List the entries of a Newspeak namespace. With no argument (or an empty path), lists the IDE Root namespace. Use a dotted path to drill into a nested namespace (e.g. "Icons" or "Root.Icons"). Each entry is reported as "name (kind)" where kind is one of: namespace, class, document, string, image, alien, other.'
+			description: 'List the entries of a Newspeak namespace. With no argument (or an empty path), lists the IDE Root namespace. Use a dotted path to drill into a nested namespace (e.g. "Icons" or "Root.Icons"), or into what a document carries (e.g. "MyBook"), whose classes have paths such as "MyBook.Account". Each entry is reported as "name (kind)" where kind is one of: namespace, class, document, string, image, alien, other.'
 			inputSchema: '{"type":"object","properties":{"path":{"type":"string","description":"Optional dotted path to a namespace. Empty or omitted means Root."}}}'
 			handler: [:input |
 				| path ns label result |
@@ -4195,9 +4219,20 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 					ifFalse: [ '' ].
 				ns:: resolveNamespacePath: path.
 				label:: path isEmpty ifTrue: [ 'Root' ] ifFalse: [ path ].
+				ns isKindOfDocument ifTrue: [
+						label:: label , ' (what the document carries)'.
+						ns:: ns namespace
+					].
 				result:: 'Namespace ' , label , ':' , String newline.
 				ns keysAndValuesDo: [:k :v |
 						result:: result , '  ' , k , ' (' , (kindOf: v) , ')' , String newline
+					].
+				ns isKindOfDocumentNamespace ifTrue: [
+						ns nested do: [:slide |
+								slide document isNil ifFalse: [
+										result:: result , '  ' , slide document name , ' (document it keeps, such as a slide)' , String newline
+									]
+							]
 					].
 				result
 			]
@@ -4337,6 +4372,7 @@ Side-effecting expressions (collection mutations, slot assignments via setters, 
 				^ide browsing NamespaceSubject new
 			].
 		ns:: resolveNamespacePath: path.
+		ns isKindOfDocument ifTrue: [ ns:: ns namespace ].
 		ns isKindOfNamespace ifFalse: [
 				Error signal: path , ' is not a namespace (it is a ' , (kindOf: ns) , ')'
 			].
@@ -4597,7 +4633,7 @@ Document also offers addMethodFromSource:, addClassFromSource:, addLazySlotFromS
 
 # Navigating nested classes
 
-Classes nest, often several levels deep, and only top-level (module) classes have a unique simple name. Tool output always reports a class by its *dotted path* from the top-level module — e.g. "PrimordialSoup/WebRuntime.Platform.Images" means the class "Images" nested in "Platform" nested in the top-level class "PrimordialSoup/WebRuntime". Treat the leftmost segment as the module that "owns" the definition. Pass the same dotted path back into get_class_source, get_class_header, list_class_members, get_member_source to read or drill into that class.
+Classes nest, often several levels deep, and only top-level (module) classes have a unique simple name. Tool output always reports a class by its *dotted path* from the top-level module — e.g. "PrimordialSoup/WebRuntime.Platform.Images" means the class "Images" nested in "Platform" nested in the top-level class "PrimordialSoup/WebRuntime". Treat the leftmost segment as the module that "owns" the definition. Pass the same dotted path back into get_class_source, get_class_header, list_class_members, get_member_source to read or drill into that class. A document can carry classes and documents of its own, which are not in Root: their paths begin with the document''s name, e.g. "MyBook.Account" or "MyDeck.slide_2.Account", and changing one changes that document''s copy only.
 
 If you find an inner class by simple name and want to know where it is defined, you can either rely on the dotted path the tools return, or run implementors_of on the class''s own name — the matches will be the enclosing classes'' headers and slots that expose it.
 
@@ -4834,8 +4870,10 @@ When the user asks about an entity in their system, use the IDE tools to look it
 		(parts isEmpty not and: [ (parts at: 1) = 'Root' ]) ifTrue: [ i:: 2 ].
 		[ i < parts size ] whileTrue: [
 				| seg = parts at: i. |
-				current:: current at: seg asSymbol
+				current:: ide namespacing entryNamed: seg asSymbol
+					in: current
 					ifAbsent: [ Error signal: 'Namespace segment not found: ' , seg ].
+				current isKindOfDocument ifTrue: [ current:: current namespace ].
 				current isKindOfNamespace ifFalse: [
 						Error signal: 'Path segment is not a namespace: ' , seg
 					].
@@ -5138,16 +5176,19 @@ Top-level class DELETION is not supported by this tool (different mechanism, not
 	)
 	public qualifiedNameOf: cdm <ClassDeclarationMirror> ^<String> = (
 		(* Walks the enclosing-class chain to produce a dotted path,
-	   e.g. "PrimordialSoup/WebRuntime.Platform.Images". *)
+	   e.g. "PrimordialSoup/WebRuntime.Platform.Images"; a top-level class
+	   that is not in Root is preceded by the names of the namespaces or
+	   documents that lead to it, e.g. "MyBook.Account" (resolveClassPath:). *)
 		
-		| path enclosing |
-		path:: cdm simpleName.
-		enclosing:: cdm enclosingClass.
-		[ enclosing isNil ] whileFalse: [
-				path:: enclosing simpleName , '.' , path.
+		| path ::= ''. enclosing ::= cdm. |
+		[ enclosing enclosingClass isNil ] whileFalse: [
+				path:: '.' , enclosing simpleName , path.
 				enclosing:: enclosing enclosingClass
 			].
-		^path
+		^((ide namespacing pathOfClass: enclosing) inject: ''
+			into: [:acc :n |
+				acc isEmpty ifTrue: [ n asString ] ifFalse: [ acc , '.' , n ]
+			]) , path
 	)
 	registerActivation: anActivationMirror <Object> ^<String> = (
 		(* Register an ActivationMirror under an 'aN' id, deduping against
@@ -5240,8 +5281,10 @@ Top-level class DELETION is not supported by this tool (different mechanism, not
 			]
 	)
 	resolveClassPath: path <String> ^<ClassDeclarationMirror> = (
+		(* The class at the dotted path: through the namespaces and documents that lead to a top-level class, and then through the classes nested in it. *)
+		
 		| parts cdm |
-		parts:: path findTokens: '.'.
+		parts:: classSegmentsOf: path.
 		cdm:: classDeclarationNamed: (parts at: 1).
 		2 to: parts size
 			do: [:i |
@@ -5262,7 +5305,8 @@ Top-level class DELETION is not supported by this tool (different mechanism, not
 	)
 	resolveNamespacePath: path <String> ^<Object> = (
 		(* Navigate the namespace tree starting at Root. A leading 'Root.' segment
-	   is optional. Returns the entry (which may be a Namespace, a class, a
+	   is optional. A document on the way leads to what it carries, and to the
+	   documents it keeps (a deck's slides). Returns the entry (which may be a Namespace, a class, a
 	   Document, an Image, etc.). Signals an error if a segment is not found. *)
 		
 		| parts start current |
@@ -5273,7 +5317,8 @@ Top-level class DELETION is not supported by this tool (different mechanism, not
 		start to: parts size
 			do: [:i |
 				| seg = parts at: i. |
-				current:: current at: seg asSymbol
+				current:: ide namespacing entryNamed: seg asSymbol
+					in: current
 					ifAbsent: [ Error signal: 'Not found in namespace path: ' , seg ]
 			].
 		^current
@@ -5440,10 +5485,10 @@ The Tester instance is captured for subsequent calls to get_test_results, run_fa
 					].
 				^self
 			].
-		topName:: ((r at: 'class_name') findTokens: '.') at: 1.
+		topName:: (classSegmentsOf: (r at: 'class_name')) at: 1.
 		topName:: topName asSymbol.
 		(snapsByTop includesKey: topName) ifTrue: [ ^self ].
-		liveCls:: Root at: topName ifAbsent: [ nil ].
+		liveCls:: topLevelEntryAt: topName.
 		liveCls isNil ifFalse: [
 				snapsByTop at: topName put: (repositories liveSnapshotOf: liveCls)
 			]
@@ -5866,7 +5911,7 @@ The Tester instance is captured for subsequent calls to get_test_results, run_fa
 								yourself)
 					]
 					ifFalse: [
-						liveCls:: Root at: topName ifAbsent: [ nil ].
+						liveCls:: topLevelEntryAt: topName.
 						liveCls isNil ifFalse: [
 								| liveSnap diff |
 								liveSnap:: repositories liveSnapshotOf: liveCls.
@@ -6147,6 +6192,17 @@ The Tester instance is captured for subsequent calls to get_test_results, run_fa
 		
 		^{getClassSourceTool. getMemberSourceTool. getClassHeaderTool. listClassMembersTool. sendersTool. implementorsTool. searchClassesTool. listNamespaceTool. getDocumentTool. createDocumentTool. createChatDocumentTool. setDocumentContentsTool. deleteDocumentTool. listAmpletsTool. addAmpletTool. setAmpletExpressionTool. deleteAmpletTool. listMediaTool. deleteMediaTool. webFetchTool. currentFocusToolForFocus: focus. navigateToClassTool. navigateToNamespaceTool. navigateToDocumentTool. showTestsTool. runTestsTool. getTestResultsTool. getTestFailureDetailsTool. runFailingTestsTool. runErroringTestsTool. runOneTestTool. proposeChangesToolForFocus: focus. applyChangesetToolForFocus: focus. evaluateTool. navigateToObjectTool. inspectObjectTool. listObjectsTool. forgetObjectTool. getCurrentFrameTool. getStackTraceTool. getCurrentExpressionTool. inspectActivationTool. stepTool. returnFromTool. continueThreadTool. listChatSessionsToolForFocus: focus. sendToChatToolForFocus: focus. sendToAgentToolForFocus: focus. }
 	)
+	topLevelEntryAt: path <String> ^<Object | Nil> = (
+		(* What the dotted path leads to from Root through namespaces and documents, nil if it leads nowhere. *)
+		
+		| entry ::= Root. |
+		(path findTokens: '.') do: [:seg |
+				entry:: ide namespacing entryNamed: seg asSymbol
+					in: entry
+					ifAbsent: [ ^nil ]
+			].
+		^entry
+	)
 	turnTimingSectionRequestMs: req <Integer> toolMs: tool <Integer> heartbeat: heartbeat <Boolean> ^<String> = (
 		| secs = [:ms |
 			ms <= 0 ifTrue: [ 'unlimited' ]
@@ -6243,7 +6299,7 @@ Reply first - say what you have found so far and what you are about to do - and 
 			].
 		kind = 'delete_nested_class' ifTrue: [
 				| segments cdm |
-				segments:: (record at: 'class_name') findTokens: '.'.
+				segments:: classSegmentsOf: (record at: 'class_name').
 				segments size < 2 ifTrue: [
 						Error signal: 'delete_nested_class requires a nested class path (got top-level: ' , (record at: 'class_name') , '). Top-level deletion is not supported by this tool.'
 					].

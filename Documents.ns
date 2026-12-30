@@ -87,6 +87,7 @@ Copyright Gilad Bracha 2022-2025 *)
 		].
 	lazy private loadedModules <Map[String, List[Array]]> = (* The modules of documents' classes loaded so far, by the source they were compiled from, each with the superclass it was given and its source as it was then (moduleFrom:inheriting:). Lazy, so that a live module gains it on hot-load. *) Map new.
 	lazy serverLoadsInFlight <Map[String, List]> = (* Document name -> the {ifSuccess. ifFailure. } pairs waiting on a load of it that has been started but has not installed yet. loadFromServerNamed:'s only other guard is `Root at: n`, which is not populated until the fetch, the unzip and the install have all completed; two overlapping loads of one document would otherwise each start a fetch. That used to be harmless, because the coordination key was the constant 'document:' , n and the second request simply joined the first's pending list. It is not harmless now: the host mints a per-request key (URL digest plus an ordinal), so a second request is a DIFFERENT resource as far as coordination is concerned, and under Croquet it elects a second initiator and fetches the bytes again. Deduplicating here is the right place regardless - it also stops us unzipping the same archive twice. *) Map new.
+	lazy public showsNotices <Boolean> ::= (* Whether an editor says that what its document carries differs from what is around it (DocumentPresenter>>carriedNotice): not in a deployed page, whose readers have no use for it. *) true.
 	lazy private URL = retainedPlatform js global at: 'URL'.
 	public class ArchiveFolder named: n <String> root: r path: p <String> = (
 		(* A document's folder for its zip, on every host, written by the host's zip writer (platform host zip writer) and saved with the host's saveBytes:suggestedName:. A root of path '' holds its files at the top of the zip (WebSiteDeployer's bundle). Its protocol is addFolder:, getFolder:, file:contents:, addFile:contents:, addTextFile:contents:, addDocument: (a subdocument, as its own zip), save, and whenBytes:ifFailure:. A file's contents are a string, host bytes, a folder (a document embedded in this one, written as its own zip), or a promise of host bytes (a document's zip from the server): writing waits for them. The folder named n is the root; its subfolders record their files in it. *)
@@ -1223,6 +1224,55 @@ unchanged: a bibliography's is read by the documents that cite it. *)
 				action: [ twoViewEditor respondToAlignRight ]
 				style: 'align:'. }
 		)
+		carriedItems = (
+			(* Show What It Carries, for a document that carries something, and Update All, when some of it can be brought to what its context has. *)
+			
+			| h = holdings. updatable out = List new. |
+			h isEmpty ifTrue: [ ^{} ].
+			updatable:: h updatable.
+			out add: #separator;
+				add: {'Show What It Carries'. [ respondToShowCarried ]. }.
+			updatable isEmpty ifFalse: [
+					out add: {'Update All from ' , h contextName , '…'. [
+							enterSubject: (ide browsing InteractionSubject confirm: (h updateQuestionFor: subject name)
+									yesLabel: 'Update All'
+									onYes: [ h updateAll ]
+									returnTo: subject)
+						]. }
+				].
+			^out asArray
+		)
+		carriedNotice ^<Fragment> = (
+			(* Says, above the document, what it carries that differs from what its context has under the same names, until it is dismissed. It cannot know which is newer. A document that carries another version on purpose says so too. *)
+			
+			| h differing problem text buttons = List new. |
+			(showsNotices and: [ subject document namespace isNoticeDismissed not ]) ifFalse: [
+					^nothing
+				].
+			h:: holdings.
+			differing:: h differing.
+			differing isEmpty ifTrue: [ ^nothing ].
+			text:: 'This document carries ' , (h listed: differing last: ' and ') , (differing size = 1 ifTrue: [
+					', which differs from the one in '
+				]
+				ifFalse: [ ', which differ from those in ' ]) , h contextName , '.'.
+			problem:: h classesDiffer ifTrue: [ h classesProblem ] ifFalse: [ nil ].
+			problem isNil ifFalse: [
+					text:: text , ' Its classes (' , h groupNames , ') can only be updated together, and are left alone: ' , problem , '.'
+				].
+			h updatable isEmpty ifFalse: [
+					buttons add: (button: 'Update All' action: [ updateGUI: [ h updateAll ] ]);
+						add: smallBlank
+				].
+			buttons add: (button: 'Show What It Carries' action: [ respondToShowCarried ]);
+				add: smallBlank;
+				add: (button: 'Dismiss'
+						action: [
+							updateGUI: [ subject document namespace isNoticeDismissed: true ]
+						]).
+			^(padded: (column: {label: text. smallBlank. wrappingRow: buttons asArray. })
+				with: {10. 5. 10. 5. }) color: (Color h: 50 s: 0.15 v: 1)
+		)
 		colorItems = (
 			(* A document whose stylesheet offers textColor: and backgroundColor:
 has a color picker for each, which colors the selection's text or its
@@ -1257,10 +1307,10 @@ background when a color is chosen, and a button that removes it. *)
 			twoViewEditor:: subject document twoViewEditorSubject presenter.
 			
 			(* The editor has a live editor of its own and subscribes itself to the document's contentsChanged duct (EmmanuelEditorPresenter>>definition), so that it shows changes made in any other presentation of the document. *)
-			^column: {helpSection. floating: toolbarToggle. chatSection. twoViewEditor. }
+			^column: {helpSection. carriedNotice. floating: toolbarToggle. chatSection. twoViewEditor. }
 		)
 		docMenu ^<Menu> = (
-			^menuWithLabelsAndActions: {{'Open Viewer'. [ respondToOpenViewer ]. }. } , templateItems , {#separator. {'Deploy for Web'. [
+			^menuWithLabelsAndActions: {{'Open Viewer'. [ respondToOpenViewer ]. }. } , templateItems , carriedItems , {#separator. {'Deploy for Web'. [
 					respondToDeployForWeb
 				]. }. } , pageItems , {#separator. {'Print or Save as PDF'. [
 					respondToPrint
@@ -1312,6 +1362,9 @@ menu of them). *)
 				[\item. paragraph. amplet: [dropDownMenu: [docMenu]]\] A menu with options for viewing, deploying and printing the document, inspecting it in an object presenter, inspecting this presenter or deleting the document.[\endParagraph. endItem\]
 				[\endList\]
 			\]
+		)
+		holdings ^<Holdings> = (
+			^Holdings in: subject document namespace
 		)
 		public isKindOfDocumentPresenter ^<Boolean> = (
 			^true
@@ -1443,6 +1496,12 @@ print dialog's destinations). *)
 						saving: [ retainedPlatform host saveBytes: bytes suggestedName: fileName ]
 				]
 				ifFailure: [:m | updateGUI: [ alert: 'Not saved: ' , m ] ]
+		)
+		respondToShowCarried = (
+			(* The namespace browser on what the document carries. *)
+			
+			enterSubject: (NamespaceSubject onModel: subject document namespace
+					key: subject name)
 		)
 		respondToShowIt = (
 			twoViewEditor respondToShowIt
@@ -2150,6 +2209,245 @@ PDF (the print dialog's destinations): a view made for printing. *)
 			^document contents
 		)
 	) : ()
+	class Holdings in: ns <DocumentNamespace> = (
+		(* What a document carries, whose namespace is ns, beside what its context, the namespace around it, has under the same names (DOCUMENT_NAMESPACES_PLAN_2026-12-25.md, section 4.4): how each compares, and the commands that take the context's or give it these. The classes a document carries may find one another through a manifest, so they are changed as a group: all of them, or none. *)
+		
+		|
+			private own <DocumentNamespace> = ns.
+			private context <Namespace | Map[Symbol, Object]> = ide namespacing parentOf: ns.
+			
+			(* The pairs of documents being compared (document:agreesWith:), which may carry one another. *)
+			private comparing <List> = List new.
+		|
+	) (
+		public addClassesToContext = (
+			(* Bind all the classes in the context, which becomes the home of those at home here. *)
+			
+			classNames do: [:k |
+					| c = own at: k. |
+					context at: k put: c.
+					(ide namespacing homeOf: c) == own ifTrue: [
+							ide namespacing noteHomeOf: c is: context
+						]
+				].
+			context == Root ifTrue: [
+					classNames do: [:k | ide reportRecheckAfterNamespaceName: k ]
+				]
+		)
+		public addDocumentToContext: k <Symbol> = (
+			(* Bind the document k in the context, which becomes its context. *)
+			
+			| d = own at: k. |
+			context at: k put: d.
+			d context == own ifTrue: [ d context: context ]
+		)
+		carriedBy: ns <DocumentNamespace> agreesWith: other <DocumentNamespace> ^<Boolean> = (
+			(* Whether the two hold the same names, and under each classes of one source, documents that agree, or one object. *)
+			
+			ns keys size = other keys size ifFalse: [ ^false ].
+			ns keysAndValuesDo: [:k :v |
+					(other includesKey: k) ifFalse: [ ^false ].
+					(value: v agreesWith: (other at: k)) ifFalse: [ ^false ]
+				].
+			^true
+		)
+		public classesDiffer ^<Boolean> = (
+			(* Whether some class is another version than the context's. *)
+			
+			^classNames anySatisfy: [:k | (statusOf: k) = #differs ]
+		)
+		public classesProblem ^<String | Nil> = (
+			(* Why the classes cannot be replaced with the context's, or nil if they can: the context must have every one, and each of those must find the others from its home, as these do. *)
+			
+			| missing = List new. |
+			classNames do: [:k |
+					(contextValue: k) isKindOfClass ifFalse: [ missing add: k ]
+				].
+			missing isEmpty ifFalse: [
+					^contextName , ' has no class ' , (listed: missing last: ' or ')
+				].
+			classNames do: [:k |
+					| home = ide namespacing homeOf: (contextValue: k). |
+					classNames do: [:n |
+							(ide namespacing lookup: n in: home ifAbsent: [ nil ]) == (contextValue: n) ifFalse: [
+									^'the classes found in ' , contextName , ' do not belong together'
+								]
+						]
+				].
+			^nil
+		)
+		public classNames ^<List[Symbol]> = (
+			^names select: [:k | (own at: k) isKindOfClass ]
+		)
+		classSource: c <Class> ^<String> = (
+			^withoutCategory: (ClassSubject onDeclaration: (ClassMirror reflecting: c) mixin declaration) compilationUnitSource
+		)
+		contentsOf: a <Document> agreeWith: b <Document> ^<Boolean> = (
+			(* Whether what a's class saves in contents/ means what b's does: neither saves anything, or a judges so (contentsAgreeWith:). *)
+			
+			((writesContents: a) or: [ writesContents: b ]) ifFalse: [ ^true ].
+			^(judgesContents: a) and: [ a contentsAgreeWith: b ]
+		)
+		public contextName ^<String> = (
+			^ide namespacing labelOf: context
+		)
+		contextValue: k <Symbol> ^<Object | Nil> = (
+			(* What k means in the context, nil if nothing. *)
+			
+			^ide namespacing lookup: k in: context ifAbsent: [ nil ]
+		)
+		public differing ^<List[Symbol]> = (
+			(* The names under which the context has another version. *)
+			
+			^names select: [:k | (statusOf: k) = #differs ]
+		)
+		public differingDocuments ^<List[Symbol]> = (
+			^differing select: [:k | (own at: k) isKindOfDocument ]
+		)
+		document: a <Document> agreesWith: b <Document> ^<Boolean> = (
+			(* Whether the documents are the same in all a save writes, as the loader judges an archive and a document (Loading, archive:named:agreesWith:then:). *)
+			
+			| same |
+			(comparing anySatisfy: [:p | (p at: 1) == a and: [ (p at: 2) == b ] ]) ifTrue: [
+					^true
+				].
+			comparing add: {a. b. }.
+			same:: [
+				(sameForSite: a as: b) and: [
+						(carriedBy: a namespace agreesWith: b namespace) and: [
+								contentsOf: a agreeWith: b
+							]
+					]
+			] on: Error
+				do: [:e |
+					ide noteSwallowed: e in: 'comparing the documents ' , a name asString.
+					false
+				].
+			comparing removeLast.
+			^same
+		)
+		public groupNames ^<String> = (
+			(* The names of the classes, to read. *)
+			
+			^listed: classNames last: ' and '
+		)
+		public isEmpty ^<Boolean> = (
+			^own keys isEmpty
+		)
+		public listed: ks <List[Symbol]> last: conjunction <String> ^<String> = (
+			(* The names ks to read: A, B and C. *)
+			
+			| s ::= ''. |
+			1 to: ks size
+				do: [:i |
+					s:: s , (i = 1 ifTrue: [ '' ]
+						ifFalse: [ i = ks size ifTrue: [ conjunction ] ifFalse: [ ', ' ] ]) , (ks at: i)
+				].
+			^s
+		)
+		public names ^<List[Symbol]> = (
+			^List withAll: (own keys asArray sort: [:a :b |
+						ide browsing Utilities lexicallyLessOrEqual: a than: b
+					])
+		)
+		namespacesWithin ^<List[DocumentNamespace]> = (
+			(* The document's namespace, and those of the documents opened within it at any depth, which may share what it holds. *)
+			
+			| all = List new. next ::= 1. add |
+			all add: own.
+			add:: [:ns |
+				((all anySatisfy: [:e | e == ns ]) not and: [
+						all anySatisfy: [:e | e == (ide namespacing parentOf: ns) ]
+					]) ifTrue: [ all add: ns ]
+			].
+			[ next <= all size ] whileTrue: [
+					(all at: next) nested do: [:ns | add value: ns ].
+					(all at: next) keysAndValuesDo: [:k :v |
+							v isKindOfDocument ifTrue: [ add value: v namespace ]
+						].
+					next:: next + 1
+				].
+			^all
+		)
+		replace: k <Symbol> with: new <Object> = (
+			(* Bind k to new here, and wherever a document within this one shares what k was. *)
+			
+			| old = own at: k. |
+			old == new ifTrue: [ ^self ].
+			namespacesWithin do: [:ns |
+					| ks = List new. |
+					ns keysAndValuesDo: [:n :v | v == old ifTrue: [ ks add: n ] ].
+					ks do: [:n | ns at: n put: new ]
+				]
+		)
+		public statusOf: k <Symbol> ^<Symbol> = (
+			(* How what is here under k compares with what the context has: the very same (shared), a copy that is the same (same), another one (differs), or none (only). *)
+			
+			| mine = own at: k. there = ide namespacing holderOf: k in: context. |
+			there isNil ifTrue: [ ^#only ].
+			(contextValue: k) == mine ifTrue: [ ^#shared ].
+			^(value: mine agreesWith: (contextValue: k)) ifTrue: [ #same ]
+				ifFalse: [ #differs ]
+		)
+		public statusTextOf: k <Symbol> ^<String> = (
+			(* statusOf: k, to read. *)
+			
+			| s = statusOf: k. where |
+			s = #only ifTrue: [ ^'only here' ].
+			where:: ide namespacing labelOf: (ide namespacing holderOf: k in: context).
+			s = #shared ifTrue: [ ^'shared with ' , where ].
+			s = #same ifTrue: [ ^'a copy, the same as in ' , where ].
+			^'differs from the one in ' , where
+		)
+		public takenNames: ks <List[Symbol]> ^<List[Symbol]> = (
+			(* Those of ks that are taken in the context itself by something else. *)
+			
+			| absent = List new. |
+			^ks select: [:k |
+					| there = ide namespacing bindingOf: k in: context ifAbsent: [ absent ]. |
+					(there == absent or: [ there == (own at: k) ]) not
+				]
+		)
+		public updatable ^<List[Symbol]> = (
+			(* The names that updateAll would change. *)
+			
+			| classes = classesDiffer and: [ classesProblem isNil ]. |
+			^differing select: [:k | (own at: k) isKindOfDocument or: [ classes ] ]
+		)
+		public updateAll = (
+			(* Use the context's version of every document that differs, and of the classes, if one differs and they can be replaced together (classesProblem). *)
+			
+			| ks = updatable. |
+			(ks anySatisfy: [:k | (own at: k) isKindOfClass ]) ifTrue: [
+					useClassesOfContext
+				].
+			ks do: [:k |
+					(own at: k) isKindOfDocument ifTrue: [ useDocumentOfContext: k ]
+				]
+		)
+		public updateQuestionFor: n <String> ^<String> = (
+			(* What to ask before updateAll, of the document n whose holdings these are. *)
+			
+			^'Replace what ' , n , ' carries under ' , (listed: updatable last: ' and ') , ' with what ' , contextName , ' has?'
+		)
+		public useClassesOfContext = (
+			(* Replace all the classes with the context's (classesProblem must be nil). *)
+			
+			classNames do: [:k | replace: k with: (contextValue: k) ]
+		)
+		public useDocumentOfContext: k <Symbol> = (
+			replace: k with: (contextValue: k)
+		)
+		value: a <Object> agreesWith: b <Object> ^<Boolean> = (
+			a == b ifTrue: [ ^true ].
+			(a isKindOfClass and: [ b isKindOfClass ]) ifTrue: [
+					^(classSource: a) = (classSource: b)
+				].
+			^(a isKindOfDocument and: [ b isKindOfDocument ]) and: [
+					document: a agreesWith: b
+				]
+		)
+	) : ()
 	class Loading new = (
 		(* One loading of a document from its archive, with all it carries (DOCUMENT_NAMESPACES_PLAN_2026-12-25.md, section 2.2): the classes (classes/) and the documents (documents/) it carries go into its own namespace, its context being the namespace it is opened in, and it is bound nowhere: the caller binds it, once it is loaded. So a load that fails leaves nothing behind (undo).
 
@@ -2337,18 +2635,6 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 						]
 				].
 			^out
-		)
-		judgesContents: doc <Document> ^<Boolean> = (
-			(* Whether doc's class answers contentsAgreeWith: itself, rather than inheriting Document's answer, which is no. *)
-			
-			| c ::= doc mirror getClass. |
-			[ c isNil or: [ c reflectee == Document ] ] whileFalse: [
-					(c mixin methods findMirrorNamed: #contentsAgreeWith:) isNil ifFalse: [
-							^true
-						].
-					c:: c superclass
-				].
-			^false
 		)
 		public load: n <String> from: archive in: context <Namespace | Map[Symbol, Object]> carrying: others <DocumentNamespace | Nil> ifSuccess: successBlock <[:Document | Object]> ifFailure: failureBlock <[:String | Object]> = (
 			(* Load the document whose folder in archive is n, opened in context: its classes and the documents it carries, then the document itself, whose source is NAME/NAME.ems and whose class is NAME/NAME.ns (or, saved before 2026-12-20, NAME/NAME.class), with its media; answered to successBlock. What others holds, if it is not nil, is bound in its namespace first. A folder with a NAME/NAME.html instead is an HTML document, which is not loaded: it must be converted first. *)
@@ -2636,20 +2922,6 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 							ide namespacing removeKey: n
 						]
 				]
-		)
-		withoutCategory: unit <String> ^<String> = (
-			(* The text of a compilation unit from the word class on. *)
-			
-			| i = unit indexOf: 'class '. |
-			^i > 0 ifTrue: [ (unit copyFrom: i to: unit size) withBlanksTrimmed ]
-				ifFalse: [ unit ]
-		)
-		writesContents: doc <Document> ^<Boolean> = (
-			(* Whether a save of doc would write anything in contents/: it is asked to write to a folder that is thrown away. *)
-			
-			| folder = ArchiveFolder named: doc name asString. |
-			doc addContentsUsingFolder: (folder addFolder: 'contents').
-			^folder hasFiles
 		)
 		zipsIn: archive under: prefix <String> ^<List[String]> = (
 			(* The names of the zips directly in archive's folder prefix. *)
@@ -2965,23 +3237,6 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 		)
 		reportErrors = (
 			errors isEmpty ifFalse: [ errors do: [:e | ('deploy warning: ' , e) out ] ]
-		)
-		sameForSite: a <Document> as: b <Document> ^<Boolean> = (
-			(* Whether a and b are one document, or copies that would give the same page: the same source, classes and media. *)
-			
-			| as bs |
-			a == b ifTrue: [ ^true ].
-			a contents = b contents ifFalse: [ ^false ].
-			as:: a moduleSources.
-			bs:: b moduleSources.
-			as size = bs size ifFalse: [ ^false ].
-			1 to: as size do: [:i | (as at: i) = (bs at: i) ifFalse: [ ^false ] ].
-			a mediaRegistry size = b mediaRegistry size ifFalse: [ ^false ].
-			a mediaRegistry keysAndValuesDo: [:file :bytes |
-					| other = b mediaRegistry at: file ifAbsent: [ ^false ]. |
-					(retainedPlatform host sameBytes: bytes as: other) ifFalse: [ ^false ]
-				].
-			^true
 		)
 		withFeedLink: page <String> ^<String> = (
 			(* The page, naming the site's feed in its head when the site has one, so that a feed reader given any page of the site finds it. *)
@@ -3351,6 +3606,11 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 			]) ifTrue: [ ^nil ].
 		^d name , '''s class adds to the class of ' , t name , ', so it cannot be generalized to it'
 	)
+	public holdingsOf: ns <DocumentNamespace> ^<Holdings> = (
+		(* What the document whose namespace is ns carries, compared with its context. *)
+		
+		^Holdings in: ns
+	)
 	hostZip = (
 		(* The host's zip service (platform host zip), the same on every host: read: answers a promise of an archive, writer an archive writer. Its bytes are the host's (a ByteArray natively, a Uint8Array on the web), which Documents passes on and never looks into. *)
 		
@@ -3394,6 +3654,18 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 		(* Whether the one-character string c can occur in a document's name. *)
 		
 		^('abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_' indexOf: c) > 0
+	)
+	judgesContents: doc <Document> ^<Boolean> = (
+		(* Whether doc's class answers contentsAgreeWith: itself, rather than inheriting Document's answer, which is no. *)
+		
+		| c ::= doc mirror getClass. |
+		[ c isNil or: [ c reflectee == Document ] ] whileFalse: [
+				(c mixin methods findMirrorNamed: #contentsAgreeWith:) isNil ifFalse: [
+						^true
+					].
+				c:: c superclass
+			].
+		^false
 	)
 	keepModuleOfClass: c <ClassMirror> source: src <String> = (
 		(* Keep the module of the document class c (its enclosing object) under src, the source a save writes for it now, so that a document loaded with that source gets c itself (moduleFrom:inheriting:), even when c has been edited since it was loaded. *)
@@ -3751,6 +4023,23 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 			]
 			ifFailure: failureBlock
 	)
+	sameForSite: a <Document> as: b <Document> ^<Boolean> = (
+		(* Whether a and b are one document, or copies that would give the same page: the same source, classes and media. *)
+		
+		| as bs |
+		a == b ifTrue: [ ^true ].
+		a contents = b contents ifFalse: [ ^false ].
+		as:: a moduleSources.
+		bs:: b moduleSources.
+		as size = bs size ifFalse: [ ^false ].
+		1 to: as size do: [:i | (as at: i) = (bs at: i) ifFalse: [ ^false ] ].
+		a mediaRegistry size = b mediaRegistry size ifFalse: [ ^false ].
+		a mediaRegistry keysAndValuesDo: [:file :bytes |
+				| other = b mediaRegistry at: file ifAbsent: [ ^false ]. |
+				(retainedPlatform host sameBytes: bytes as: other) ifFalse: [ ^false ]
+			].
+		^true
+	)
 	public serverFolderOfPath: n <String> ^<String> = (
 		(* The folder of a server path, up to and with its last slash ('' for
      a bare name): menus/home/ of menus/home/Dinner. *)
@@ -4010,5 +4299,19 @@ The continuations may run in JavaScript's callbacks, so they signal nothing and 
 		(* The stylesheet a document's view puts in the page, which a deployed page includes with its static prose: the HTML presenters' (viewStyleText), on any host. *)
 		
 		^htmlPresenters viewStyleText
+	)
+	withoutCategory: unit <String> ^<String> = (
+		(* The text of a compilation unit from the word class on. *)
+		
+		| i = unit indexOf: 'class '. |
+		^i > 0 ifTrue: [ (unit copyFrom: i to: unit size) withBlanksTrimmed ]
+			ifFalse: [ unit ]
+	)
+	writesContents: doc <Document> ^<Boolean> = (
+		(* Whether a save of doc would write anything in contents/: it is asked to write to a folder that is thrown away. *)
+		
+		| folder = ArchiveFolder named: doc name asString. |
+		doc addContentsUsingFolder: (folder addFolder: 'contents').
+		^folder hasFiles
 	)
 ) : ()
